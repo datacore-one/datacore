@@ -278,10 +278,18 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
             # The cadence ran recently and was stopped. It is active, just stuck —
             # amber, regardless of how long the streak is. The log shows the streak.
             return ("amber", 0, f"{last['result']}: {last.get('reason', '')[:80]}")
-        # The last recorded stop is old — nothing was recorded recently. The agent
-        # may have stopped trying (a ledger refusal stops before any record), or
-        # the cadence stopped running. Either way: red.
-        #
+        # The last recorded stop is old — nothing was recorded recently. But
+        # before calling it red, check whether the owner's scheduler is down
+        # (CAD-7 extension).  A scheduler outage that silences every cadence
+        # of one owner is one cause, not one per cadence; the count should
+        # not climb.  The "ok" path below catches the case where the last run
+        # was green; this catches the case where the last run was a stop.
+        all_runs = _attests(space, owner, "cadence.run")
+        if not any((now - t) <= limit for t, p in all_runs):
+            return ("amber", 0,
+                    f"{last['result']} but no runs at all since {ends[-1][0].date().isoformat()}: "
+                    f"scheduler appears down ({owner})")
+        # The agent has produced recent runs but this cadence is stale: red.
         # Days overdue is measured from the LAST RUN (when the agent stopped
         # trying), not from anchor (last_ok or since_reg).  A forever-blocked
         # cadence whose since_reg is months old would otherwise carry a large
