@@ -905,7 +905,14 @@ def plan(state, events, actor: str, runner: str | None = None) -> Plan:
     # delegated ahead and waits here. An unreadable time is held, never run.
     later = [i for i in pending if not _start_time_reached((i.payload or {}).get("not_before"))]
     pending = [i for i in pending if i not in later]
-    pending.sort(key=lambda i: i.id)
+    # REQUESTED WORK BEFORE SELF-REPAIRS (2026-11-28). In plain id order the
+    # `autofix-` items job_verify files -- each retried up to three times --
+    # sorted ahead of everything a person or an agent asked for, and a task
+    # Winston filed for the owner waited hours behind them. (`repair-` items
+    # are Winston's delegations and stay with requested work: AGT-12 counts
+    # them.) Id order still decides within each group: the queue is
+    # deterministic.
+    pending.sort(key=lambda i: (i.id.startswith("autofix-"), i.id))
     return Plan(ready=pending, exhausted=exhausted, later=later, mirrored=mirrored,
                 ambiguous=ambiguous, addressed=addressed, siblings=siblings,
                 unaddressed=unaddressed, left_to_runner=left_to_runner, attempts=attempts,
@@ -1288,11 +1295,17 @@ def _claim_pass(argv, *, transport=_FROM_ENV) -> int:
             # fails after the merge, a retry's check still fails) -> to the
             # agent as an ordinary attempt.
             rc, sha, _ = _isolated_check_explained(space, check, baseline)
+            # A WAITING ITEM WAS NOT TAKEN: give its slot back. Counted above
+            # before this check, two repairs waiting for the owner's merge
+            # filled Miles's --limit 2 on every run and blocked every
+            # delegation behind them from 2026-11-16 (found 2026-11-28).
             if is_waiting and rc == WAITING_ON_JOB:
+                taken -= 1
                 print(f"WAITING  [{route}] {title[:70]}\n         -> the repaired job has not run yet; "
                       f"checked again next time")
                 continue
             if is_waiting and rc == WAITING_ON_OWNER:
+                taken -= 1
                 print(f"WAITING  [{route}] {title[:70]}\n         -> still waiting for you "
                       f"(the owner merges); the agent is not re-run")
                 waiting_n += 1
