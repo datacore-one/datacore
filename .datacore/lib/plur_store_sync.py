@@ -632,8 +632,14 @@ def _reindex(store: Path, cli: str, state: dict) -> None:
     env = dict(os.environ)
     if os.sep in cli:  # an nvm plur needs its own node next to it
         env["PATH"] = str(Path(cli).parent) + os.pathsep + env.get("PATH", "")
-    r = subprocess.run([cli, "--path", str(store), "--json", "sync"], capture_output=True,
-                       text=True, timeout=900, env=env)
+    try:
+        r = subprocess.run([cli, "--path", str(store), "--json", "sync"], capture_output=True,
+                           text=True, timeout=900, env=env)
+    except PermissionError as e:
+        state["index"] = "failed"
+        raise SyncError(f"plur CLI {cli!r} is not executable by this user ({e.strerror}); a 'plur' on PATH "
+                        "may be a symlink into a home this user cannot enter -- install plur for this "
+                        "user (~/.local/bin) or set DATACORE_PLUR_CLI") from e
     if r.returncode != 0:
         state["index"] = "failed"
         raise SyncError(f"plur sync (reindex) failed rc={r.returncode}: {r.stderr.strip()[-200:]}")
@@ -688,8 +694,12 @@ def _default_cli() -> str:
     import shutil
     if os.environ.get("DATACORE_PLUR_CLI"):
         return os.environ["DATACORE_PLUR_CLI"]
+    # A per-user install comes before /usr/local/bin: on dayshift and nightshift
+    # /usr/local/bin/plur became a symlink into another user's 0750 home
+    # (2026-11-19), so it exists but this user cannot run it.
     found = shutil.which("plur") or next(
-        (c for c in ("/usr/local/bin/plur", "/opt/homebrew/bin/plur",
+        (c for c in (os.path.expanduser("~/.local/bin/plur"), os.path.expanduser("~/.npm-global/bin/plur"),
+         "/usr/local/bin/plur", "/usr/bin/plur", "/opt/homebrew/bin/plur",
          os.path.expanduser("~/.hermes/node/bin/plur")) if os.access(c, os.X_OK)), None)
     if found:
         return found
