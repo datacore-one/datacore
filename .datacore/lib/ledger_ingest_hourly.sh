@@ -69,7 +69,24 @@ for d in "$DATACORE_ROOT"/[0-9]*-*; do
   [ -d "$d" ] || continue
   case "$skipped" in *" $name "*) continue;; esac
   if "$PY" "$LIB/ledger_resolve_conflict.py" --space "$d" --all --apply 2>/dev/null; then
-    : # resolved or no conflicts present
+    # POST-CHECK: a space whose conflicts the resolver claimed to clear may
+    # still fail project() during ingest — the two folds can disagree when
+    # events land between them or when the resolution event's own fold
+    # re-introduces a conflict the pre-check let through. Verify that no
+    # edit conflicts remain before the space reaches ingest.
+    if "$PY" -c "
+import sys; sys.path.insert(0, '$LIB')
+from pathlib import Path
+from ledger.hub import authoritative_state
+state = authoritative_state(Path('$d'))
+if any(it.edit_conflicts for it in state.items.values()):
+    sys.exit(1)
+" 2>/dev/null; then
+      : # verified: no edit conflicts remain
+    else
+      echo "ingest $name: SKIPPED, edit conflicts remain after resolution"
+      skipped="$skipped $name "
+    fi
   else
     echo "ingest $name: SKIPPED, edit conflict resolution failed"
     skipped="$skipped $name "
