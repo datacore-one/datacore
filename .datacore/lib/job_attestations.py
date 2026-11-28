@@ -45,6 +45,10 @@ def latest_jobs(root: Path, now: float, *, registry: Path | None = None,
         return principal is None or _owner(writer) == principal
 
     latest: dict[str, dict[str, Attestation]] = {}
+    broken: set[tuple[Path, str]] = set()
+    broken_owners: set[str | None] = set()
+    intact_owners: set[str | None] = set()
+    collected: list[tuple[Path, list]] = []
     root = Path(root)
     spaces = [root, *sorted(p for p in root.glob('[0-9]*-*') if p.is_dir())]  # 10-… too (SPC-9)
     for space in spaces:
@@ -99,10 +103,27 @@ def latest_jobs(root: Path, now: float, *, registry: Path | None = None,
             if any(type(event.seq) is not int for event in chain):
                 raise CorruptLogError('invalid event sequence')
             chain.sort(key=lambda event: event.seq)
+            owner = _owner(base_writer(log_name.removesuffix(TELEMETRY_SUFFIX)))
             if verify_events(list(enumerate(chain, 1)), voids=space_voids, log=log_name):
-                raise CorruptLogError('invalid verification event chain')
+                broken.add((space, log_name))
+                broken_owners.add(owner)
+            else:
+                intact_owners.add(owner)
+        collected.append((space, evidence))
+    # A principal whose evidence chains ALL fail is unknown, and the reader is
+    # told (the guarantee). One whose other evidence chain verifies is answered
+    # from that chain alone; the broken chain's attestations are dropped, never
+    # trusted (owner decision 2026-11-28: winston's main log holds one record
+    # from 2026-11-05 signed with a foreign key, voids are retired and a
+    # forward correction does not repair a signature, so that chain can never
+    # verify again). The broken chain itself stays `v2_verify`'s to report.
+    if broken_owners - intact_owners:
+        raise CorruptLogError('invalid verification event chain')
+    for space, evidence in collected:
         for event in evidence:
             if event.type != 'metric.attest':
+                continue
+            if (space, event.log) in broken:
                 continue
             if not _ours(event.actor):
                 continue
