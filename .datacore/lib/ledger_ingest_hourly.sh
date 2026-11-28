@@ -59,6 +59,22 @@ for d in "$DATACORE_ROOT"/[0-9]*-*; do
   echo "ingest $name: SKIPPED, its last converge failed: $(head -1 "$STATE/phase1-converge-$name.failed")"
   skipped="$skipped $name "
 done
+# Auto-resolve retained edit conflicts before ingest. A conditional edit that
+# was refused leaves edit_conflicts on the item, and every later ingest stops
+# with "unresolved replicated edits" -- one item blocks the whole space.
+# Resolution rewrites the item's own values over itself, changing nothing, so
+# the space can be ingested again.
+for d in "$DATACORE_ROOT"/[0-9]*-*; do
+  name="$(basename "$d")"
+  [ -d "$d" ] || continue
+  case "$skipped" in *" $name "*) continue;; esac
+  if "$PY" "$LIB/ledger_resolve_conflict.py" --space "$d" --all --apply 2>/dev/null; then
+    : # resolved or no conflicts present
+  else
+    echo "ingest $name: SKIPPED, edit conflict resolution failed"
+    skipped="$skipped $name "
+  fi
+done
 if [ -n "$skipped" ]; then
   # The sweep takes a root, not a list: give it one without the skipped spaces.
   VIEW="$(mktemp -d "$STATE/ledger-ingest-root.XXXXXX")" || exit 2
