@@ -654,8 +654,30 @@ class EventLog:
         # safe on their own; the actual hazard -- two processes reading the
         # same "last event" and computing the same next seq/prev -- is what
         # the flock below prevents.
-        with open(path, "a+b") as f:
+        #
+        # A REFUSED FIRST APPEND LEAVES NO FILE. "a+b" creates the file before
+        # any guard below has run, so a first append they refused (a rewound-
+        # log witness, a signing or stamping failure) left an EMPTY
+        # <actor>.jsonl behind in the real space. 2-datacore picked up
+        # promise-eval.jsonl from eval runs that way again and again (removed
+        # by hand 2026-11-08 and 2026-11-10), and ledger_invariants reported it
+        # every night as a writer of no declared principal, unpublished past
+        # the grace window. A file this call created and wrote nothing into is
+        # unlinked while the lock is still held; a writer that was waiting on
+        # that lock sees its inode is gone and reopens the path.
+        created = not path.exists()
+        while True:
+            f = open(path, "a+b")
             fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                if os.fstat(f.fileno()).st_ino == os.stat(path).st_ino:
+                    break
+            except FileNotFoundError:
+                pass
+            fcntl.flock(f, fcntl.LOCK_UN)
+            f.close()
+            created = True
+        with f:
             try:
                 f.seek(0)
                 raw = f.read()
@@ -775,6 +797,14 @@ class EventLog:
                 # stop the work.
                 advance_witness(hwm_path, seq, event_hash)
                 return event
+            except BaseException:
+                if created:
+                    try:
+                        if os.fstat(f.fileno()).st_size == 0:
+                            path.unlink()
+                    except OSError:
+                        pass
+                raise
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
