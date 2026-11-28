@@ -51,6 +51,16 @@ OUT = Path.home() / ".datacore" / "state" / "cadence-liveness.log"
 #: that pages someone. The grace is what separates "due" from "broken".
 DEFAULT_GRACE = 3
 
+#: SCHEDULER-SILENCE WINDOW (CAD-7). When checking whether an owner's
+#: scheduler has stopped producing ANY cadence.run events at all, use a
+#: consistent window regardless of cadence frequency.  A scheduler that
+#: stopped 5 days ago is just as down for weekly cadences as for daily
+#: ones, but `limit` (= frequency + grace) grows with the cadence — 1.25d
+#: for daily, 8.75d for weekly — so the same silent scheduler would mark
+#: daily cadences amber and weekly cadences red.  This fixed 26h window
+#: makes the answer the same for every cadence of the same owner.
+SCHEDULER_SILENCE = timedelta(hours=26)
+
 
 def sunset_reviews(root: Path, today: date | None = None) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
     """Stage 7: every recurring commitment has a review date and sunsets by
@@ -272,7 +282,11 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
             return ("amber", 0, f"waiting on quota until {reset:%Y-%m-%d %H:%MZ} (usage limit, not a failure)")
         if now - reset <= limit:
             return ("amber", 0, f"usage limit reset at {reset:%Y-%m-%d %H:%MZ}; waiting for its next run")
-        return ("red", days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
+        # Days overdue measured from the RESET, not the anchor (which may be
+        # ancient if the cadence was quota-blocked for weeks).  The error
+        # message says "no real run since the reset" — the count should too.
+        reset_days = max(0, (now - reset - window).days)
+        return ("red", reset_days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
     if last.get("result") in STOP_RESULTS and ends:
         if (now - ends[-1][0]) <= limit:
             # The cadence ran recently and was stopped. It is active, just stuck —
@@ -285,7 +299,7 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
         # not climb.  The "ok" path below catches the case where the last run
         # was green; this catches the case where the last run was a stop.
         all_runs = _attests(space, owner, "cadence.run")
-        if not any((now - t) <= limit for t, p in all_runs):
+        if not any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs):
             return ("amber", 0,
                     f"{last['result']} but no runs at all since {ends[-1][0].date().isoformat()}: "
                     f"scheduler appears down ({owner})")
@@ -309,7 +323,7 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
     # should not climb for a scheduler outage.
     if last.get("result") == "ok" and ends:
         all_runs = _attests(space, owner, "cadence.run")
-        recent_any = any((now - t) <= limit for t, p in all_runs)
+        recent_any = any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs)
         if not recent_any:
             return ("amber", 0,
                     f"ok but no runs at all since {ends[-1][0].date().isoformat()}: "
@@ -571,7 +585,6 @@ def main() -> int:
         lines.append(f"  past review: {_sp} {_c} (review due {_d})")
     lines.append(f"{len(rows)} cadence(s) overdue; sunset review: {len(_past)} past due, {len(_undated)} without a review date")
     OUT.write_text("\n".join(lines) + "\n")
-    print(lines[-1])
     return 0
 
 
