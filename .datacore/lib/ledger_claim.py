@@ -488,6 +488,49 @@ def _repo_root(space) -> Path | None:
     return None if root.returncode else Path(root.stdout.strip()).resolve()
 
 
+# THE LIVE CHECKOUT IS NOT THE AGENT'S TO MOVE. 2026-11-28, Miles on dayshift:
+# a repair run checked out its own branch in ~/Data (told to open a pull
+# request, it branched where it stood) and left it there. Off main, every later
+# pull failed and Miles silently stopped receiving updates. The branch and its
+# commits are the agent's work and stay; the checkout goes back to the branch
+# the run found it on. Uncommitted tracked changes are never moved or
+# discarded: that checkout is left as it is and the run asks for attention.
+def _checkout_snapshot(space) -> dict[Path, str]:
+    import os
+    repos = {_repo_root(space)}
+    code = Path(os.environ.get("DATACORE_ROOT") or Path(__file__).resolve().parents[2])
+    if (code / ".git").exists():
+        repos.add(_repo_root(code))
+    snap = {}
+    for repo in repos - {None}:
+        rc, branch, _ = _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        branch = branch.strip()
+        if rc == 0 and branch:
+            snap[repo] = branch
+    return snap
+
+
+def _put_checkouts_back(snap: dict[Path, str]) -> list[str]:
+    """Return the checkouts that could not be put back, each with why."""
+    left = []
+    for repo, branch in snap.items():
+        rc, now, _ = _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        now = now.strip()
+        if rc == 0 and now == branch:
+            continue
+        now = now or "a detached HEAD"
+        _, dirty, _ = _git_out(repo, "status", "--porcelain", "--untracked-files=no")
+        if dirty.strip():
+            left.append(f"{repo.name} left on {now} (not {branch}): it has uncommitted changes")
+            continue
+        rc, _, err = _git_out(repo, "checkout", "-q", branch)
+        if rc:
+            left.append(f"{repo.name} left on {now} (not {branch}): {err.strip()[:120]}")
+        else:
+            print(f"         (put {repo.name} back on {branch}; the agent had left it on {now})")
+    return left
+
+
 def _ledger_prefixes(space, root: Path) -> tuple[str, ...] | None:
     try:
         rel = Path(space).resolve().relative_to(root)
@@ -1215,7 +1258,10 @@ def _claim_pass(argv, *, transport=_FROM_ENV) -> int:
     # of them fill every run and block all the work behind them for good.
     taken = 0
     stopped = False
+    checkouts = _checkout_snapshot(space)
+    left_off: list[str] = []
     for item in pending:
+        left_off += _put_checkouts_back(checkouts)
         if taken >= limit:
             break
         title = (item.payload or {}).get("title") or item.id
@@ -1491,8 +1537,10 @@ def _claim_pass(argv, *, transport=_FROM_ENV) -> int:
     # run that stopped, or an item that needs a person and will be refused again
     # next time, is the loop NOT working -- and until 2026-11-15 the job's
     # contract could not tell: it asked only for a log that was recent.
+    left_off += _put_checkouts_back(checkouts)
     attention = (["stopped: the working tree could not be read"] if stopped else []) \
-        + ([f"refused={refused}: item(s) that need a person stay in the queue"] if refused else [])
+        + ([f"refused={refused}: item(s) that need a person stay in the queue"] if refused else []) \
+        + sorted(set(left_off))
     print(_claim_status(space, attention, dispatched=dispatched, failed=failed, review=review,
                         waiting=waiting_n, stale_released=stale_released))
     if attention:
