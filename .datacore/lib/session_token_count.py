@@ -139,13 +139,152 @@ def fmt_int(n: int) -> str:
     return f'{n:,}'
 
 
+def _price_for(model: str) -> tuple[float, float]:
+    """(input, output) USD per 1M tokens, from agent_task_cost_model.PRICES."""
+    try:
+        from agent_task_cost_model import PRICES
+    except ImportError:
+        PRICES = {'opus': (5.0, 25.0), 'sonnet': (3.0, 15.0), 'haiku': (1.0, 5.0), 'fable': (10.0, 50.0)}
+    m = (model or '').lower()
+    for family in ('fable', 'opus', 'sonnet', 'haiku'):
+        if family in m:
+            for key, val in PRICES.items():
+                if key.startswith(family):
+                    return val
+    return (0.0, 0.0)  # <synthetic> and unknown models carry no cost
+
+
+def usage_breakdown(days: float, group: str = 'project') -> dict:
+    """Usage over the last `days`, grouped by project / day / hour / model.
+
+    Unlike count_session(), this de-duplicates on (message.id, requestId) —
+    Claude Code writes one JSONL line per content block, each repeating the
+    same usage — and includes subagent transcripts (<session>/subagents/).
+    Cost is API-list-price equivalent: a proxy for plan-limit consumption.
+    """
+    from datetime import timedelta, timezone
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    cutoff_ts = cutoff.timestamp()
+    seen: set = set()
+    groups: dict = {}
+    labels: dict = {}       # sessionId -> first human prompt (group='session')
+    first_seen: dict = {}   # sessionId -> (first timestamp, project)
+    for p in PROJECTS_DIR.rglob('*.jsonl'):
+        try:
+            if p.stat().st_mtime < cutoff_ts:
+                continue
+        except OSError:
+            continue
+        project = p.relative_to(PROJECTS_DIR).parts[0]
+        try:
+            fh = p.open()
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if group == 'session' and '"usage"' not in line:
+                    if '"type":"user"' in line or '"type": "user"' in line:
+                        try:
+                            rec = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        sid = rec.get('sessionId')
+                        if sid and sid not in labels and not rec.get('isSidechain'):
+                            content = (rec.get('message') or {}).get('content')
+                            if isinstance(content, list):
+                                content = ' '.join(c.get('text', '') for c in content
+                                                   if isinstance(c, dict) and c.get('type') == 'text')
+                            if isinstance(content, str) and content.strip() \
+                                    and not content.lstrip().startswith('<'):
+                                labels[sid] = ' '.join(content.split())[:70]
+                    continue
+                if '"usage"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msg = rec.get('message') or {}
+                usage = msg.get('usage')
+                ts = rec.get('timestamp')
+                if not isinstance(usage, dict) or not ts:
+                    continue
+                key = (msg.get('id'), rec.get('requestId'))
+                if key != (None, None):
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                try:
+                    when = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+                except ValueError:
+                    continue
+                if when < cutoff:
+                    continue
+                model = msg.get('model') or '?'
+                if group == 'day':
+                    g = when.strftime('%Y-%m-%d')
+                elif group == 'hour':
+                    g = when.strftime('%Y-%m-%d %H:00Z')
+                elif group == 'model':
+                    g = model
+                elif group == 'session':
+                    g = rec.get('sessionId') or p.stem
+                    first_seen.setdefault(g, (when, project))
+                else:
+                    g = project
+                row = groups.setdefault(g, {'calls': 0, 'input': 0, 'output': 0,
+                                            'cache_write': 0, 'cache_read': 0,
+                                            'usd_equiv': 0.0, 'sessions': set()})
+                inp = usage.get('input_tokens', 0) or 0
+                out = usage.get('output_tokens', 0) or 0
+                cw = usage.get('cache_creation_input_tokens', 0) or 0
+                cr = usage.get('cache_read_input_tokens', 0) or 0
+                pin, pout = _price_for(model)
+                row['calls'] += 1
+                row['input'] += inp
+                row['output'] += out
+                row['cache_write'] += cw
+                row['cache_read'] += cr
+                row['usd_equiv'] += (inp * pin + cw * pin * 1.25 + cr * pin * 0.10 + out * pout) / 1e6
+                row['sessions'].add(rec.get('sessionId'))
+    for row in groups.values():
+        row['sessions'] = len(row['sessions'])
+    if group == 'session':
+        relabelled = {}
+        for sid, row in groups.items():
+            when, project = first_seen.get(sid, (None, ''))
+            stamp = when.strftime('%m-%d %H:%M') if when else '?'
+            relabelled[f'{stamp} {project[-18:]} | {labels.get(sid, sid[:8])}'] = row
+        groups = relabelled
+    return groups
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', help='Session UUID (basename of .jsonl, no extension)')
     parser.add_argument('--today',   action='store_true', help='Sum all sessions modified today')
     parser.add_argument('--json',    action='store_true', help='Output JSON')
     parser.add_argument('--no-cache', action='store_true', help='Hide cache-detail rows')
+    parser.add_argument('--breakdown', type=float, metavar='DAYS',
+                        help='Usage over the last DAYS across all projects (deduplicated, with subagents)')
+    parser.add_argument('--by', choices=['project', 'day', 'hour', 'model', 'session'], default='project',
+                        help='Grouping for --breakdown (default: project)')
     args = parser.parse_args()
+
+    if args.breakdown is not None:
+        groups = usage_breakdown(args.breakdown, args.by)
+        if args.json:
+            print(json.dumps(groups, indent=2))
+            return 0
+        total = sum(r['usd_equiv'] for r in groups.values()) or 1.0
+        order = sorted(groups.items(), key=(lambda kv: kv[0]) if args.by in ('day', 'hour')
+                       else (lambda kv: -kv[1]['usd_equiv']))
+        print(f'{"group":<70} {"$equiv":>9} {"share":>6} {"calls":>7} {"sess":>5} {"output":>12} {"cache_read":>15}')
+        for g, r in order:
+            print(f'{g[-70:]:<70} {r["usd_equiv"]:>9.2f} {100 * r["usd_equiv"] / total:>5.1f}% '
+                  f'{r["calls"]:>7} {r["sessions"]:>5} {r["output"]:>12,} {r["cache_read"]:>15,}')
+        print(f'{"TOTAL":<70} {total:>9.2f}')
+        return 0
 
     sessions: list[tuple[str, Path]] = []
     if args.today:
