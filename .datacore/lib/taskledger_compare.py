@@ -5,10 +5,12 @@ Read-only. Copies every space's old event files, then for each space:
   2. prints the one task list and compares it, task by task, with the old printer's list for
      the same moment (ledger.projector.projected_items);
   3. replays every old event through the task ledger's rules (the proof of concept's replay
-     translation, 2-datacore/2-projects/ledger-poc/migrate/replay.py) and compares task states.
+     translation, <poc>/migrate/replay.py) and compares task states.
 Each difference is put in a known, explained class or counted as unexplained.
 
-    taskledger_compare.py [--root ~/Data] [--out FILE.json]
+    taskledger_compare.py --poc DIR [--root ~/Data] [--out FILE.json]
+
+--poc is the ledger proof of concept's folder (or $DATACORE_LEDGER_POC).
 
 Exit 0 when nothing is unexplained. Deleted with the old ledger (phase G).
 """
@@ -16,6 +18,7 @@ import argparse
 import collections
 import datetime
 import json
+import os
 import sys
 import tempfile
 import time
@@ -23,8 +26,9 @@ from pathlib import Path
 
 import taskledger as L
 import taskledger_migrate as M
+from spaces import LEGACY_GLOB  # spaces numbered 10 and up are found too
 
-POC = Path.home() / "Data" / "2-datacore" / "2-projects" / "ledger-poc"
+POC = None  # set from --poc
 
 # Differences already explained, with where each explanation is recorded.
 KNOWN = {
@@ -125,12 +129,19 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=str(Path.home() / "Data"))
     ap.add_argument("--out")
+    ap.add_argument("--poc", default=os.environ.get("DATACORE_LEDGER_POC"),
+                    help="the ledger proof of concept's folder (holds migrate/replay.py)")
     a = ap.parse_args(argv)
+    global POC
+    if not a.poc or not (Path(a.poc) / "migrate" / "replay.py").exists():
+        print("--poc must name the proof of concept's folder (with migrate/replay.py)", file=sys.stderr)
+        return 2
+    POC = Path(a.poc)
     now = time.time()
     result = {"run": datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat(timespec="seconds"),
               "known differences": KNOWN, "spaces": {}}
     with tempfile.TemporaryDirectory() as tmp:
-        for src in sorted(Path(a.root).glob("[0-9]-*")):
+        for src in sorted(Path(a.root).glob(LEGACY_GLOB)):
             if (src / ".datacore" / "events").is_dir():
                 res = space_run(src, Path(tmp), now)
                 result["spaces"][src.name] = res
