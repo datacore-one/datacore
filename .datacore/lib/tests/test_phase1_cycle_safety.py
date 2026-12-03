@@ -62,6 +62,8 @@ print('stage succeeded')
 
 @pytest.mark.parametrize('reason,ok', [
     ('fetch failed (offline?)', True),
+    ('fetch failed (offline?) -- git said: fatal: Could not read from remote repository.', True),
+    ('push fetch failed (offline?) -- git said: fatal: unable to access', True),
     ('auth denied (key rejected — check the key, or a VPN/exit node)', False),
     ('remote repo missing', False),
 ])
