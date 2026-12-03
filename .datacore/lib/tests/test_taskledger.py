@@ -507,3 +507,52 @@ def test_an_area_inside_an_area_keeps_both_headings_when_work_sits_under_it(tmp_
     a.add("Renew the certificate", state="NEXT", parent=inner)
     text = L.render(L.state_of(tmp_path)[0])
     assert "\n* Engineering\n" in text and "\n** Infrastructure\n" in text and "*** NEXT Renew" in text
+
+
+# Review of 3 December: what going live needs ------------------------------
+
+def test_the_door_refuses_a_date_the_list_cannot_print(tmp_path):
+    """One unreadable date would stop the whole printed list; it is refused at the door, nothing written."""
+    g = L.Ledger(tmp_path, "gregor@mac")
+    with pytest.raises(ValueError):
+        g.add("Call the bank", scheduled="next friday")
+    t = g.add("Call the bank", scheduled="<2026-12-11 Fri 9:30>")
+    assert L.state_of(tmp_path)[0][t]["scheduled"] == "2026-12-11T09:30"
+    with pytest.raises(ValueError):
+        g.set(t, deadline="<2026-12-11 Fri +1w>")
+    assert len((tmp_path / "ledger" / "gregor@mac.jsonl").read_text().splitlines()) == 1
+    g.set(t, deadline=None)  # clearing a date is allowed
+
+
+def test_a_writer_is_named_actor_at_machine_and_stays_inside_the_ledger_folder(tmp_path):
+    for bad in ("gregor", "../x@mac", "a@b/c", "a b@mac", ""):
+        with pytest.raises(ValueError):
+            L.Ledger(tmp_path, bad)
+        with pytest.raises(ValueError):
+            L.Log(tmp_path, bad)
+    assert not (tmp_path / "x@mac.jsonl").exists()
+
+
+def test_the_log_drops_a_crash_tail_before_appending(tmp_path):
+    log = L.Log(tmp_path, "miles@dayshift", clock=lambda: "2026-12-03T03:05:00+00:00")
+    log.write("run.started", {"job": "overnight"})
+    path = tmp_path / "log" / "miles@dayshift" / "2026-12.jsonl"
+    path.write_text(path.read_text() + '{"id": "half')
+    log.write("run.finished", {"job": "overnight"})
+    assert L.check(tmp_path) == []
+    assert [e["type"] for e in lines(path)] == ["run.started", "run.finished"]
+
+
+def test_print_replaces_the_list_in_one_step(tmp_path, monkeypatch):
+    """Readers (the app, the GTD tools) must never see half a list."""
+    L.Ledger(tmp_path, "gregor@mac").add("One")
+    out = tmp_path / "org" / "next_actions.org"
+    out.parent.mkdir()
+    out.write_text("old list\n")
+    replaced = []
+    real = L.os.replace
+    monkeypatch.setattr(L.os, "replace", lambda a, b: (replaced.append((str(a), str(b))), real(a, b)))
+    assert L.main(["--space", str(tmp_path), "print", "--out", str(out)]) == 0
+    assert replaced and replaced[0][1] == str(out)
+    assert "* TODO One" in out.read_text()
+    assert [p.name for p in out.parent.iterdir()] == ["next_actions.org"]

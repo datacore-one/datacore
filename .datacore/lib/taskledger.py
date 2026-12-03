@@ -43,19 +43,25 @@ def task_id(create):
 
 
 DATES = ("scheduled", "deadline")
-ORG_STAMP = re.compile(r"^[<\[](\d{4}-\d{2}-\d{2})(?: \w+)?(?: (\d{1,2}:\d{2}))?[>\]]$")
+ORG_STAMP = re.compile(r"^[<\[](\d{4}-\d{2}-\d{2})(?: \w+)?(?: (\d{1,2}):(\d{2}))?[>\]]$")
+ISO = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$")
+WRITER = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
 
 
 def iso_date(value):
     """A date field as ISO: org stamps (<2026-09-09 Wed>, <2026-08-10 Mon 15:00>) are converted."""
-    m = ORG_STAMP.match(str(value).strip()) if isinstance(value, str) else None
-    if not m:
-        return value
-    return m.group(1) + (f"T{int(m.group(2).split(':')[0]):02d}:{m.group(2).split(':')[1]}" if m.group(2) else "")
+    m = ORG_STAMP.match(value.strip()) if isinstance(value, str) else None
+    return (m.group(1) + (f"T{int(m.group(2)):02d}:{m.group(3)}" if m.group(2) else "")) if m else value
 
 
 def dates(fields):
-    return {k: iso_date(v) if k in DATES else v for k, v in fields.items()}
+    """Date fields as ISO. A date the printed list could not show is refused (ValueError), so one
+    bad value can never stop the whole list from printing."""
+    out = {k: iso_date(v) if k in DATES else v for k, v in fields.items()}
+    for k in DATES:
+        if out.get(k) is not None and not (isinstance(out[k], str) and ISO.match(out[k])):
+            raise ValueError(f"{k}: {fields[k]!r} is not a date (YYYY-MM-DD, optionally THH:MM)")
+    return out
 
 
 def dump(event):
@@ -287,6 +293,8 @@ class Ledger:
     """The four commands. Every writer (owner, app, agent) uses these."""
 
     def __init__(self, repo, writer, clock=None):
+        if not WRITER.match(writer or ""):
+            raise ValueError(f"writer {writer!r} is not actor@machine")
         self.repo, self.writer = Path(repo), writer
         self.path = self.repo / DIR / f"{writer}.jsonl"
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -352,6 +360,8 @@ class Log:
     """The log beside the ledger: log/<writer>/<YYYY-MM>.jsonl, same line format, never replayed."""
 
     def __init__(self, repo, writer, clock=None):
+        if not WRITER.match(writer or ""):
+            raise ValueError(f"writer {writer!r} is not actor@machine")
         self.repo, self.writer = Path(repo), writer
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
@@ -359,7 +369,10 @@ class Log:
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        rows = complete(path.read_text()).splitlines() if path.exists() else []
+        text = path.read_text() if path.exists() else ""
+        if text != complete(text):  # a crash left half a line: drop it
+            path.write_text(complete(text))
+        rows = complete(text).splitlines()
         entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                  "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
                  "task": task, "ref": ref, "data": data}
@@ -586,8 +599,10 @@ def main(argv=None):
         return 0
     if args.cmd == "print":
         text = render(state_of(repo)[0], header=args.header)
-        if args.out:
-            Path(args.out).write_text(text)
+        if args.out:  # one step: a reader never sees half a list
+            tmp = Path(args.out).with_name(f".{Path(args.out).name}.{os.getpid()}.tmp")
+            tmp.write_text(text)
+            os.replace(tmp, args.out)
         else:
             sys.stdout.write(text)
         return 0
@@ -595,8 +610,8 @@ def main(argv=None):
     if not args.writer:
         print("a writer is required: --writer actor@machine or $DATACORE_LEDGER_WRITER", file=sys.stderr)
         return 1
-    ledger = Ledger(repo, args.writer)
     try:
+        ledger = Ledger(repo, args.writer)
         if args.cmd == "add":
             task = ledger.add(args.title, state=args.state, **pairs(args.field))
             print(task)
