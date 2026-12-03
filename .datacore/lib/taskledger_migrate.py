@@ -57,6 +57,9 @@ def fields(item, task_state):
         last = item.closed_at or (item.history[-1].split(" ", 1)[0] if item.history else None)
         if last:
             data["closed"] = iso(last)
+    born = (item.history[0].split(" ") if item.history else [])
+    if len(born) > 2 and born[2] == "item.create:":
+        data["author"] = born[1]  # who created it; the migration writes the create
     if item.status in WORKING and item.owner:
         data["worker"] = f"{item.owner}@legacy"
     return data

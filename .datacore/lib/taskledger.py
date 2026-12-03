@@ -25,7 +25,7 @@ from pathlib import Path
 DIR = "ledger"
 FINAL = {"DONE", "CANCELLED"}
 ORDER = ["NEXT", "TODO", "WAITING", "REVIEW", "DEFERRED", "DONE", "CANCELLED"]
-FIXED = {"id", "holder", "created_by", "worker", "created", "closed"}  # never changed by `set`
+FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"}  # never changed by `set`
 LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here

@@ -79,3 +79,10 @@ def test_a_closed_area_heading_stays_closed():
     assert M.fields(area, lambda i: None)["state"] == "CANCELLED"
     live = item("org-live", "Engineering", state=None, section=True)
     assert M.fields(live, lambda i: None)["state"] is None
+
+
+def test_a_migrated_task_keeps_who_created_it():
+    """The overnight runner decides plan-only by whether a person created the task; seen in production."""
+    old = item("org-7", "Owner's idea")
+    old.history = [f"{T0} gregor item.create: applied", f"{T1} miles item.update: applied"]
+    assert M.fields(old, lambda i: "TODO")["author"] == "gregor"

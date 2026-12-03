@@ -556,3 +556,11 @@ def test_print_replaces_the_list_in_one_step(tmp_path, monkeypatch):
     assert replaced and replaced[0][1] == str(out)
     assert "* TODO One" in out.read_text()
     assert [p.name for p in out.parent.iterdir()] == ["next_actions.org"]
+
+
+def test_who_created_a_task_cannot_be_changed_later(tmp_path):
+    t = L.Ledger(tmp_path, "migration@mac").add("Migrated", author="gregor")
+    L.Ledger(tmp_path, "miles@dayshift").set(t, author="miles")
+    state, problems = L.state_of(tmp_path)
+    assert state[t]["author"] == "gregor"
+    assert any("author cannot be set" in p for p in problems)
