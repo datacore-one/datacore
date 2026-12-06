@@ -434,3 +434,20 @@ def test_a_sync_conflict_in_a_switched_space_files_one_task_under_its_key(tmp_pa
     t = st[first[0]]
     assert t["title"].startswith("Resolve the sync conflict") and t["assignee"] == "gregor" and t.get("deadline")
     assert not (tmp_path / ".datacore" / "events").exists()
+
+
+def test_the_git_relay_holds_back_a_broken_or_rewritten_task_ledger(tmp_path):
+    import git_relay as G
+    space, origin, g = bare_and_clone(tmp_path)
+    led = L.Ledger(space, "mac@mac")
+    led.add("One", state="NEXT")
+    led.add("Two", state="NEXT")
+    L.cycle(space, writer="mac@mac")
+    base = g("rev-parse", "HEAD").stdout.strip()
+    assert G.ledger_forks(space) == [] and G.publication_forks(space, base, base) == []
+    path = space / L.DIR / "mac@mac.jsonl"
+    path.write_text(path.read_text().replace('"One"', '"Changed"'))  # a rewritten line
+    assert G.ledger_forks(space)
+    g("add", "--", str(path))
+    g("commit", "-q", "-m", "rewrite")
+    assert G.publication_forks(space, g("rev-parse", "HEAD").stdout.strip(), base)
