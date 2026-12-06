@@ -20,7 +20,7 @@ def landing(task, workdir, inbox):
     root = Path(workdir).resolve()
     for word in re.findall(r"[\w.\-/]+/", prop(task, "surface") or ""):
         p = Path(word)
-        if (not p.parts or p.is_absolute() or any(x == ".." or x.startswith(".") for x in p.parts)
+        if (not p.parts or p.is_absolute() or any(x in ("..", "ledger", "log") or x.startswith(".") for x in p.parts)
                 or not (Path(workdir) / p).is_dir()):
             continue
         if (Path(workdir) / p).resolve().is_relative_to(root):

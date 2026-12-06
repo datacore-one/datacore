@@ -6,10 +6,12 @@ and what done means are first assigned to the agent (owner, 17 November: the tag
 Each task is claimed, its attempt recorded, handed to the executor, checked, and given back:
 REVIEW on success, held for a person when the outcome is unknown. One run record per space.
 
-Approval is read from who wrote what in the ledger, never from a field a writer sets: a person
-created or assigned the task, or a person set APPROVED_BY, after the last change by anyone else
-to what the work is. Without it the work runs as a plan only. Agent commits are never pushed:
-a space where they appear is held for a person (.datacore/taskrun-held) and sits out until cleared.
+Approval (owner, 17 November) is read from who wrote what in the ledger: a person created the task
+or assigned it to this agent, or it carries an APPROVED_BY naming a person, at or after the last
+change to the work by anyone not a person. A repeat takes the approval of the occurrence it was
+copied from, as that stood at its close. Without approval the work runs as a plan only. Commits made
+during a task are never pushed: the space is held for a person (marker inside .git, see held_marker)
+and sits out until a person removes it. No space is synced off main or with unpushed work.
 
     taskrun.py run --writer AGENT@MACHINE --space DIR [--space DIR ...] --executor NAME [--limit N]
                    [--offline] [--today YYYY-MM-DD] [--people a,b]
@@ -96,6 +98,11 @@ def names_a_person(value, is_person):
 
 
 def approved(events, task, is_person, agent=None, runner=None):
+    """See the module docstring; the reasons are in the tests' names (owner 17 November, reviews 6 December)."""
+    return _approved(events, task, is_person, agent, runner)
+
+
+def _approved(events, task, is_person, agent, runner):
     """Approved as the work now stands (owner, 17 November): a person created it or assigned it, or it carries
     an APPROVED_BY naming a person, at or after the last change to what the work is by anyone not a person.
     A create's author field counts only on a migration's create (independent review, 6 December). A person's
@@ -110,12 +117,14 @@ def approved(events, task, is_person, agent=None, runner=None):
         token = data.get("approved_by") or props.get("APPROVED_BY")
         if e["type"] == "create":
             changed_at = i
+            if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
+                source = data.get("previous")              # counts, as it stood when it closed (third pass T1)
+                earlier = [x for x in events if L.order(x) < L.order(e)]
+                if source and source != task and _approved(earlier, source, is_person, agent, runner):
+                    approved_at = i
+                continue
             creator = data.get("author") if who == "migration" else who
             if is_person(L.actor(creator) if isinstance(creator, str) else None):
-                approved_at = i
-            series = data.get("series")
-            if (series and series != task and (e["writer"] == runner or is_person(who))
-                    and approved(events, series, is_person, agent, runner)):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
@@ -145,6 +154,11 @@ def roster():
 def lock_path(writer):
     """The same place for a shell run and a scheduled one (the temp folder differs between them)."""
     return Path.home() / ".cache" / "datacore" / f"taskrun-{writer}.lock"
+
+
+def refusals_path(writer):
+    """A refused run is noted here, not in the spaces' logs, which the running run is writing (third pass T5)."""
+    return lock_path(writer).with_suffix(".refused.log")
 
 
 @contextlib.contextmanager
@@ -213,12 +227,14 @@ def safe_to_sync(space):
     branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != "main":
         return f"on branch {branch}, not main"
-    if git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
-        other = [p for p in (git(space, "diff", "--name-only", "origin/main...HEAD") or "").splitlines()
-                 if p and not p.startswith(OUTSIDE_MAIN_OK)]
-        if other:
-            return "unpushed work outside the ledger: " + ", ".join(other[:5])
-    return ""
+    if not git(space, "remote", "get-url", "origin"):
+        return ""  # nothing to push to
+    git(space, "fetch", "-q", "origin")
+    if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
+        return "origin/main is unknown: cannot tell what a push would publish"
+    other = [p for p in (git(space, "diff", "--name-only", "origin/main...HEAD") or "").splitlines()
+             if p and not p.startswith(OUTSIDE_MAIN_OK)]
+    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
 
 
 def commit_log(space, writer):
@@ -353,7 +369,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
         lock.__enter__()
     except BlockingIOError as err:
         rec["stopped"] = str(err)
-        write_records()
+        with refusals_path(writer).open("a") as h:
+            h.write(f"{now()} {rec['run']} {', '.join(map(str, spaces))}: {err}\n")
         return rec
     try:
         try:

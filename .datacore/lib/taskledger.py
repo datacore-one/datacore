@@ -317,7 +317,7 @@ class Ledger:
             keep = {k: v for k, v in {**before, **fields}.items()  # a run's bookkeeping stays with this occurrence
                     if k not in FIXED | RUN | {"state", "title", "scheduled"} and v is not None}
             self.add(before["title"], scheduled=next_date(before["scheduled"], rule, self.now()[:10]),
-                     **{**keep, "series": before.get("series") or task})
+                     **{**keep, "series": before.get("series") or task, "previous": task})
         return event
 
     def claim(self, task):
@@ -327,6 +327,8 @@ class Ledger:
         return self.append("release", task, {})
 
     def append(self, kind, task, data, event_id=None):
+        if not isinstance(data, dict):
+            raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         text = self.path.read_text() if self.path.exists() else ""
         if text != complete(text):  # a crash left half a line: drop it

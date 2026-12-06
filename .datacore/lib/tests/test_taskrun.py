@@ -609,18 +609,60 @@ def test_the_lock_is_held_through_the_final_sync_and_a_refused_run_leaves_a_reco
             seen.append(go([tmp_path], Stand(), sync=lambda s: True)["stopped"])
         seen.append("sync")
         return True
+    before = len(records(tmp_path))
     go([tmp_path], Stand(), sync=sync)
     assert seen[1] and "another run" in seen[1]
-    assert any(r["data"]["stopped"] and "another run" in r["data"]["stopped"] for r in records(tmp_path))
+    assert len(records(tmp_path)) == before + 1  # only the running run writes the space's log (third pass T5)
+    assert "another run" in R.refusals_path(AGENT).read_text().splitlines()[-1]
     assert str(R.lock_path("x@y")).startswith(str(Path.home()))
 
 
 def test_a_ledger_line_whose_data_is_not_a_mapping_is_refused_at_the_door(tmp_path):
     led = L.Ledger(tmp_path, OWNER)
     work(tmp_path, "Good")
-    led.append("set", "whatever", ["not", "a", "mapping"])
+    with pytest.raises(ValueError):
+        led.append("set", "whatever", ["not", "a", "mapping"])  # the writer refuses it (third pass T6)
+    path = tmp_path / L.DIR / f"{OWNER}.jsonl"
+    rows = path.read_text().splitlines()
+    raw = {"id": "x", "writer": OWNER, "n": len(rows) + 1, "prev": L.sha(rows[-1]), "lc": 99, "at": "2026-12-06",
+           "type": "set", "task": "whatever", "data": ["not", "a", "mapping"]}
+    path.write_text(path.read_text() + L.dump(raw) + "\n")  # and the reader refuses one written by hand
     problems = L.state_of(tmp_path)[1]
     assert any("data" in p for p in problems)
     stand = Stand()
     go([tmp_path], stand)
     assert stand.calls == [("Good", False)]
+
+
+# --- found by the third review pass (6 December 2026), each written before its fix -----------------
+
+def test_closing_a_tampered_occurrence_never_approves_the_next_one(tmp_path):
+    """T1: a machine edits week 2's check; the owner declines it (CANCELLED or DONE); week 3 is a copy of
+    week 2 and must take week 2's approval as it stood at its close, not the closer's."""
+    for close in ("CANCELLED", "DONE"):
+        space = tmp_path / close
+        t = work(space, "Weekly", repeat="+1w", scheduled=TODAY)
+        go([space], Stand())
+        week2 = [s for s in state(space).values() if s.get("series") == t][0]
+        L.Ledger(space, MACHINE).set(week2["id"], check="touch INJECTED")
+        L.Ledger(space, OWNER).set(week2["id"], state=close)
+        week3 = [s for s in state(space).values() if s.get("series") == t and s["id"] != week2["id"]][0]
+        stand = Stand()
+        go([space], stand, today=week3["scheduled"][:10])
+        assert stand.calls == [("Weekly", True)], close
+        assert not (space / "INJECTED").exists()
+
+
+def test_a_space_whose_origin_main_is_unknown_is_never_synced(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "trunk", str(origin)], check=True)
+    space = tmp_path / "space"
+    g = repo(space)
+    g("remote", "add", "origin", str(origin))
+    assert "origin/main" in R.safe_to_sync(space)
+
+
+def test_a_series_loop_never_hangs_the_approval_check(tmp_path):
+    led = L.Ledger(tmp_path, OWNER)
+    a = led.add("A", state="NEXT", tags=["AI"], assignee="miles", previous="b-id", series="b-id")
+    assert R.approved(L.load(tmp_path)[0], a, lambda x: x == "gregor", "miles", AGENT) is False

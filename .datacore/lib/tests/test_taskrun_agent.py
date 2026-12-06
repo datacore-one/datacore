@@ -183,3 +183,10 @@ def test_the_ledger_and_log_are_never_a_delivery(tmp_path):
             (tmp_path / "sp" / "ledger" / "w@x.jsonl").write_text("{}")
             return super().run(prompt, **kw)
     assert T.live(Logs(text="done"), workdir=str(tmp_path), inbox=None, spent=[].append)(task, False, 60)[0] == "unknown"
+
+
+def test_a_surface_naming_the_ledger_or_log_folder_lands_in_the_inbox(tmp_path):
+    (tmp_path / "sp" / "log").mkdir(parents=True)
+    (tmp_path / "sp" / "ledger").mkdir()
+    for s in ("sp/log/", "sp/ledger/"):
+        assert T.landing({**TASK, "properties": {"SURFACE": s}}, str(tmp_path), "sp/0-inbox") == "sp/0-inbox", s
