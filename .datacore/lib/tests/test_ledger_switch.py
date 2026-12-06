@@ -831,4 +831,8 @@ def test_the_cycle_reports_an_older_host_writing_the_old_ledger_after_the_switch
     g("add", ".datacore/events")
     g("commit", "-q", "-m", "ledger: autosave (an older host)")
     out = L.cycle(space, writer="mac@mac")
-    assert any("old ledger" in p for p in out["problems"]), out
+    # a warning, reported once: as a problem it would stop the print and the overnight run every hour, for good,
+    # since the commit stays in history (verification after a2beb95a)
+    assert any("old ledger" in w for w in out["warnings"]) and out["problems"] == [], out
+    again = L.cycle(space, writer="mac@mac")
+    assert again["warnings"] == [] and again["problems"] == [], again

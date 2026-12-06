@@ -551,19 +551,27 @@ def old_ledger_writes(repo):
     if not marker:
         return []
     found = _out(repo, "log", "--format=%h %an: %s", f"{marker}..HEAD", "--", ".datacore/events") or ""
-    return [line for line in found.splitlines() if line.strip()]
+    found = [line for line in found.splitlines() if line.strip()]
+    # Each commit is reported once: it stays in history, so a repeat would only be noise (verification).
+    seen_file = Path(repo) / (_out(repo, "rev-parse", "--git-dir") or ".git") / "taskledger-old-writes-seen"
+    seen = set(seen_file.read_text().split()) if seen_file.exists() else set()
+    new = [line for line in found if line.split()[0] not in seen]
+    if new:
+        seen_file.write_text("".join(f"{line.split()[0]}\n" for line in found))
+    return new
 
 
 def cycle(repo, online=True, writer=None):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
     the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
     if not is_work_tree(repo):
-        return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": []}
+        return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": [],
+                "warnings": []}
     stale = [f"the old ledger was written after the switch (a host still on an older core?): {c}"
              for c in old_ledger_writes(repo)]
     why = safe_to_sync(repo, online)
     if why:
-        return {"synced": [], "refused": why, "problems": stale}
+        return {"synced": [], "refused": why, "problems": [], "warnings": stale}
     with _repo_lock(repo):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
         writers = changed_writers(repo)
         problems = []
@@ -573,7 +581,8 @@ def cycle(repo, online=True, writer=None):
         # taken keeps its lines where they are, and the next cycle commits them.
         r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
         problems += r["problems"] + r["refused"]
-    return {"synced": writers, "refused": "", "problems": stale + problems}
+    # The old-ledger writes are a warning: a problem would stop the print and the night's run (verification).
+    return {"synced": writers, "refused": "", "problems": problems, "warnings": stale}
 
 
 def _repo_lock(repo):
