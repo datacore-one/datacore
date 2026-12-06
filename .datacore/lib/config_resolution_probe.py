@@ -74,7 +74,7 @@ def probe() -> list[dict]:
 
     # -- policy ---------------------------------------------------------
     try:
-        from ledger.policy import load_policy, DEFAULT_POLICY_PATH
+        from approvals_policy import load_policy, DEFAULT_POLICY_PATH
         policy = load_policy()
         has_principals = getattr(policy, "principals", None) is not None
         used = DEFAULT_POLICY_PATH if Path(DEFAULT_POLICY_PATH).exists() else (
@@ -102,11 +102,12 @@ def probe() -> list[dict]:
         row("manifest", None, False, f"{type(exc).__name__}: {exc}")
 
     # -- data root ------------------------------------------------------
+    import taskledger
     root = Path(os.environ.get("DATACORE_ROOT", str(Path.home() / "Data")))
-    spaces = sorted(p.name for p in root.glob("[0-9]*-*") if (p / ".datacore" / "events").is_dir())
+    spaces = sorted(p.name for p in root.glob("[0-9]*-*") if taskledger.switched(p))
     row("data-root", root, bool(spaces),
-        f"{len(spaces)} space(s) with an event log" if spaces
-        else "no space with an event log under this root")
+        f"{len(spaces)} space(s) on the task ledger" if spaces
+        else "no space on the task ledger under this root")
 
     return rows
 
