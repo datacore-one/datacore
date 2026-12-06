@@ -101,12 +101,14 @@ PERSONAL_ALLOWED_DIRS = {
     'org', 'journal', 'notes', 'content',
     '0-inbox', '1-active', '2-code', '3-knowledge', '4-archive',
     '.obsidian', '.datacore', '.claude', '.git', '.lfs-cache',
+    'ledger', 'log',  # DIP-0034: the task ledger and its log
 }
 
 TEAM_ALLOWED_DIRS = {
     'org', 'journal', 'today', 'notes', 'content',
     '0-inbox', '1-tracks', '2-projects', '3-knowledge', '4-archive',
     '.datacore', '.claude', '.git',
+    'ledger', 'log',  # DIP-0034: the task ledger and its log
 }
 
 # The space pre-commit hook is what actually enforces the root allowlist, so
