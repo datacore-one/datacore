@@ -932,3 +932,26 @@ def test_a_merge_refused_for_another_writers_uncommitted_file_is_reported_not_a_
     out = L.cycle(space, writer="mac@mac")
     assert "inbox.org" in (out["refused"] + " ".join(out["problems"])), out
     assert (space / "org" / "inbox.org").read_text() == "* TODO one\n* TODO local, uncommitted\n"
+
+
+def test_a_hand_edit_to_a_switched_list_reaches_the_ledger_before_the_next_print(tmp_path, monkeypatch):
+    """6 December: the chief of staff's inbox job routes captures by editing next_actions.org by hand. In a switched
+    space the next print erased them (the old ledger read hand edits back; the task ledger did not). The print now
+    takes the difference from its own last print through the one door, and never reverts another writer's change."""
+    import subprocess as sp
+    import ledger_project_org as P
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "winston@box")
+    space, t = printed_space(tmp_path)
+    sp.run(["git", "init", "-q", str(space)], check=True, capture_output=True)
+    other = L.Ledger(space, "gregor@mac").add("Other task", state="NEXT")
+    P.project_space(space)  # the print this machine last wrote
+    L.Ledger(space, "tris@hermes").set(other, state="WAITING")  # another writer, after that print
+    org = space / "org" / "next_actions.org"
+    text = org.read_text().replace("* NEXT Existing task", "* DONE Existing task", 1)
+    org.write_text(text.rstrip("\n") + "\n* TODO Routed capture by hand\n")
+    P.project_space(space)
+    s = L.state_of(space)[0]
+    assert s[t]["state"] == "DONE"
+    assert any(x["title"] == "Routed capture by hand" for x in s.values())
+    assert s[other]["state"] == "WAITING"
+    assert "Routed capture by hand" in org.read_text()
