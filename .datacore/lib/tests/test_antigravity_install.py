@@ -60,22 +60,26 @@ def test_doctor_silent_server_times_out(tmp_path):
     )
 
 
-def test_install_builds_plugin_and_registers_globally(tmp_path):
+def test_install_builds_plugin_and_links_globally(tmp_path):
     root = _make_fake_root(tmp_path)
+    # Also add an oversize (>24 KB) command to verify progressive-disclosure wrapping.
+    (root / ".datacore" / "commands" / "big-cmd.md").write_text(
+        "---\nname: big-cmd\ndescription: Large workflow\n---\n" + ("x" * 30_000) + "\n"
+    )
     gemini = tmp_path / "gemini-config"
     gemini.mkdir()
-    # Pretend user already has another plugin entry and global plur MCP server.
-    (gemini / "plugins.json").write_text(
-        json.dumps({"entries": [{"path": "/other/plugins"}], "inherits": []})
-    )
     (gemini / "mcp_config.json").write_text(
         json.dumps({"mcpServers": {"plur": {"command": "/opt/plur/bin/plur-mcp"}}})
     )
 
     res = ai.install(root, TOOLS, gemini_dir=gemini)
     pdir = res["plugin_dir"]
+    link = res["plugin_link"]
 
-    assert json.loads((pdir / "plugin.json").read_text())["name"] == "datacore"
+    manifest = json.loads((pdir / "plugin.json").read_text())
+    assert manifest["name"] == "datacore"
+    assert manifest["version"] == ai.PLUGIN_VERSION
+
     mcp = json.loads((pdir / "mcp_config.json").read_text())
     assert mcp["mcpServers"]["datacore"]["command"] == "/bin/datacore-mcp"
     assert mcp["mcpServers"]["datacore"]["env"]["DATACORE_PATH"] == str(root)
@@ -93,22 +97,24 @@ def test_install_builds_plugin_and_registers_globally(tmp_path):
     rule_bytes = (pdir / "rules" / "AGENTS.md").read_bytes()
     assert 100 < len(rule_bytes) <= ai.RULE_BYTE_CAP
 
-    # Skills linked: decision-board from .datacore/skills (no dup), wrap-up from commands, no-frontmatter skipped.
-    assert res["skills"] == ["decision-board", "wrap-up"]
+    # Skills linked: decision-board from .datacore/skills (no dup), wrap-up direct symlink,
+    # big-cmd uses compact wrapper + references/big-cmd.md symlink, no-frontmatter skipped.
+    assert res["skills"] == ["big-cmd", "decision-board", "wrap-up"]
     assert (pdir / "skills" / "decision-board").is_symlink()
     assert (pdir / "skills" / "wrap-up" / "SKILL.md").is_symlink()
+    assert not (pdir / "skills" / "big-cmd" / "SKILL.md").is_symlink()
+    assert len((pdir / "skills" / "big-cmd" / "SKILL.md").read_bytes()) < ai.SKILL_BYTE_CAP
+    assert (pdir / "skills" / "big-cmd" / "references" / "big-cmd.md").is_symlink()
     assert not (pdir / "skills" / "no-frontmatter").exists()
 
-    # Global plugins.json keeps user's existing entry and adds ours idempotently.
-    pjson = json.loads((gemini / "plugins.json").read_text())
-    assert pjson["inherits"] == []
-    assert {"path": "/other/plugins"} in pjson["entries"]
-    assert {"path": str(pdir.parent), "include_only": ["datacore"]} in pjson["entries"]
+    # Global plugin symlink points directly to pdir.
+    assert link == gemini / "plugins" / "datacore"
+    assert link.is_symlink() and link.resolve() == pdir
 
     # Re-running is idempotent and prunes stale skills.
     (root / ".datacore" / "commands" / "wrap-up.md").unlink()
     ai.install(root, TOOLS, gemini_dir=gemini)
-    assert json.loads((gemini / "plugins.json").read_text()) == pjson
+    assert link.is_symlink() and link.resolve() == pdir
     assert not (pdir / "skills" / "wrap-up").exists()
 
 
@@ -120,12 +126,13 @@ def test_install_includes_plur_when_not_globally_configured(tmp_path):
     assert "plur" in mcp["mcpServers"]
 
 
-def test_install_refuses_to_overwrite_unparseable_plugins_json(tmp_path):
+def test_install_refuses_to_clobber_non_symlink_plugin_dir(tmp_path):
     root = _make_fake_root(tmp_path)
     gemini = tmp_path / "gemini-config"
-    gemini.mkdir()
-    bad = gemini / "plugins.json"
-    bad.write_text("{ broken json")
+    existing = gemini / "plugins" / "datacore"
+    existing.mkdir(parents=True)
+    sentinel = existing / "custom.txt"
+    sentinel.write_text("keep me")
     with pytest.raises(ai.InstallError):
         ai.install(root, TOOLS, gemini_dir=gemini)
-    assert bad.read_text() == "{ broken json"
+    assert sentinel.read_text() == "keep me"

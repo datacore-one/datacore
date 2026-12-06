@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wire Datacore into Google Antigravity (`agy` CLI / IDE / App) as a native plugin.
 
-    python3 .datacore/adapters/antigravity/install.py            # build plugin & register globally
+    python3 .datacore/adapters/antigravity/install.py            # build plugin & link globally
     python3 .datacore/adapters/antigravity/install.py --dry-run  # show what would be written
     python3 .datacore/adapters/antigravity/install.py doctor     # live checks, ok / FAIL / n-a
 
@@ -9,12 +9,12 @@ Why a global plugin instead of workspace-only dotfiles:
 Antigravity stops upward discovery at the nearest `.git` root. Starting `agy`
 inside a nested project repo (`<space>/2-projects/<repo>/`) therefore never
 sees `<root>/GEMINI.md`, `<root>/AGENTS.md`, or `<root>/.agents/`. Packaging
-Datacore as a native Antigravity plugin registered in `~/.gemini/config/plugins.json`
-makes Datacore active in every workspace while keeping every machine-local path
+Datacore as a native Antigravity plugin linked at `~/.gemini/config/plugins/datacore`
+makes Datacore active in every workspace while keeping every machine-local file
 under `<root>/.datacore/state/antigravity/datacore/` (gitignored).
 
 What the generated plugin contains:
-- plugin.json        : plugin manifest (`{"name": "datacore", ...}`)
+- plugin.json        : plugin manifest (`{"name": "datacore", "version": "1.0.0", ...}`)
 - mcp_config.json    : registers `datacore` (@datacore-one/mcp) with DATACORE_PATH
                        and DATACORE_PYTHON; includes `plur` only when not already
                        configured in `~/.gemini/config/mcp_config.json` (or `--with-plur`)
@@ -22,14 +22,15 @@ What the generated plugin contains:
                        on `PreToolUse` for Antigravity shell & write tools
 - rules/AGENTS.md    : compact (<24 KB, Antigravity's per-file rule cap) Datacore
                        orientation rule
-- skills/<name>/     : symlinks to `.datacore/skills/*` and `.datacore/commands/*.md`
-                       (those carrying `name:` + `description:` YAML frontmatter),
-                       making `/wrap-up`, `/today`, `/tomorrow`, etc. available as
-                       native Antigravity slash commands
+- skills/<name>/     : links every skill in `.datacore/skills/*` and every command in
+                       `.datacore/commands/*.md` (carrying `name:` + `description:`
+                       YAML frontmatter). Commands >24 KB (`wrap-up`, `today`,
+                       `tomorrow`, `continue`) use a thin progressive-disclosure
+                       `SKILL.md` wrapper pointing to `references/<name>.md` so
+                       Antigravity never truncates them at its 24 KB skill cap.
 
-Merges `~/.gemini/config/plugins.json` by ownership: only the entry pointing to
-this plugin is replaced; all other entries and keys are preserved, and an
-unparseable config is refused rather than overwritten.
+Leaves `~/.gemini/config/mcp_config.json`, `hooks.json`, and unrelated plugins
+untouched. Refuses to clobber a non-symlink directory at `~/.gemini/config/plugins/datacore`.
 """
 from __future__ import annotations
 
@@ -49,8 +50,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PLUGIN_NAME = "datacore"
+PLUGIN_VERSION = "1.0.0"
 BRIDGE_MARK = "adapters/antigravity/hook.py"
 RULE_BYTE_CAP = 24_000
+SKILL_BYTE_CAP = 24_000
 WINDOWS = os.name == "nt"
 PRE_TOOL_MATCHER = (
     "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file"
@@ -165,6 +168,7 @@ def _global_has_server(gemini_dir: Path, server_name: str) -> bool:
 def build_plugin_manifest() -> dict:
     return {
         "name": PLUGIN_NAME,
+        "version": PLUGIN_VERSION,
         "description": (
             "Datacore workspace integration: @datacore-one/mcp, safety hooks, "
             "compact orientation rule, and Datacore skills/slash commands."
@@ -256,11 +260,11 @@ You are operating in a **Datacore** installation rooted at `{root}`.
 
 
 _FM_NAME_RE = re.compile(r"^name:\s*['\"]?([a-z0-9][a-z0-9_-]*)['\"]?\s*$", re.MULTILINE)
-_FM_DESC_RE = re.compile(r"^description:\s*\S+", re.MULTILINE)
+_FM_DESC_RE = re.compile(r"^description:\s*(.+?)\s*$", re.MULTILINE)
 
 
-def _command_skill_name(path: Path) -> str | None:
-    """Return the skill name if `path` has valid YAML frontmatter with `name:` and `description:`."""
+def _command_frontmatter(path: Path) -> tuple[str, str] | None:
+    """Return `(name, description)` if `path` has valid YAML frontmatter."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -271,16 +275,43 @@ def _command_skill_name(path: Path) -> str | None:
     if end == -1:
         return None
     fm = text[4:end]
-    m = _FM_NAME_RE.search(fm)
-    if not m or not _FM_DESC_RE.search(fm):
+    m_name = _FM_NAME_RE.search(fm)
+    m_desc = _FM_DESC_RE.search(fm)
+    if not m_name or not m_desc:
         return None
-    return m.group(1)
+    return m_name.group(1), m_desc.group(1).strip()
 
 
-def discover_skill_links(root: Path) -> tuple[dict[str, Path], dict[str, Path]]:
+def _command_skill_name(path: Path) -> str | None:
+    fm = _command_frontmatter(path)
+    return fm[0] if fm else None
+
+
+def _build_oversize_skill_wrapper(name: str, description: str, target_md: Path) -> str:
+    """Progressive-disclosure wrapper for Datacore commands >24 KB (Antigravity's skill body cap)."""
+    desc = description
+    if not (desc.startswith(('"', "'")) and desc.endswith(('"', "'"))):
+        desc = json.dumps(desc)
+    return (
+        f"---\n"
+        f"name: {name}\n"
+        f"description: {desc}\n"
+        f"---\n\n"
+        f"# Datacore Command: `/{name}`\n\n"
+        f"The full specification for `/{name}` exceeds Antigravity's 24 KB inline skill body cap "
+        f"and is linked intact in [references/{name}.md](references/{name}.md) "
+        f"(canonical source: `{target_md}`).\n\n"
+        f"## Instructions\n\n"
+        f"1. Read the complete procedure in `{target_md}` (or `references/{name}.md` relative to this skill) "
+        f"in full before executing any step — do not rely on a truncated excerpt.\n"
+        f"2. Execute every step in order following the non-Claude / Antigravity harness rules in the spec.\n"
+    )
+
+
+def discover_skill_links(root: Path) -> tuple[dict[str, Path], dict[str, tuple[Path, str]]]:
     """Return `(dir_skills, cmd_skills)`:
     - `dir_skills`: `{skill_name: <skill_dir>}` from `<root>/.datacore/skills/*`
-    - `cmd_skills`: `{skill_name: <command.md>}` from `<root>/.datacore/commands/*.md`
+    - `cmd_skills`: `{skill_name: (<command.md>, description)}` from `<root>/.datacore/commands/*.md`
       for commands not already present in `dir_skills` (zero duplicates before/after #462).
     """
     dir_skills: dict[str, Path] = {}
@@ -293,19 +324,19 @@ def discover_skill_links(root: Path) -> tuple[dict[str, Path], dict[str, Path]]:
             except OSError:
                 continue
 
-    cmd_skills: dict[str, Path] = {}
+    cmd_skills: dict[str, tuple[Path, str]] = {}
     commands_root = root / ".datacore" / "commands"
     if commands_root.is_dir():
         for md in sorted(commands_root.glob("*.md")):
-            name = _command_skill_name(md)
-            if name and name not in dir_skills and name not in cmd_skills:
-                cmd_skills[name] = md.resolve()
+            fm = _command_frontmatter(md)
+            if fm and fm[0] not in dir_skills and fm[0] not in cmd_skills:
+                cmd_skills[fm[0]] = (md.resolve(), fm[1])
 
     return dir_skills, cmd_skills
 
 
 def sync_skills(plugin_dir: Path, root: Path, dry_run: bool = False) -> list[str]:
-    """Populate `<plugin_dir>/skills/` with symlinks and prune stale ones."""
+    """Populate `<plugin_dir>/skills/` with symlinks (or <24 KB wrappers + references/) and prune stale ones."""
     dir_skills, cmd_skills = discover_skill_links(root)
     skills_dir = plugin_dir / "skills"
     wanted = set(dir_skills) | set(cmd_skills)
@@ -331,54 +362,69 @@ def sync_skills(plugin_dir: Path, root: Path, dry_run: bool = False) -> list[str
             else:
                 link.symlink_to(target_dir)
 
-        for name, target_md in cmd_skills.items():
+        for name, (target_md, description) in cmd_skills.items():
             folder = skills_dir / name
             if folder.is_symlink():
                 folder.unlink()
             folder.mkdir(parents=True, exist_ok=True)
-            link = folder / "SKILL.md"
-            if link.is_symlink():
-                if link.resolve() != target_md:
-                    link.unlink()
-                    link.symlink_to(target_md)
-            elif link.exists():
-                link.unlink()
-                link.symlink_to(target_md)
+            skill_md = folder / "SKILL.md"
+            refs_dir = folder / "references"
+            oversize = target_md.stat().st_size > SKILL_BYTE_CAP
+
+            if oversize:
+                # Replace any direct symlink with a compact wrapper + references/<name>.md symlink
+                # so Antigravity loads the trigger cleanly and reads the full spec on demand.
+                if skill_md.is_symlink():
+                    skill_md.unlink()
+                skill_md.write_text(
+                    _build_oversize_skill_wrapper(name, description, target_md),
+                    encoding="utf-8",
+                )
+                refs_dir.mkdir(exist_ok=True)
+                ref_link = refs_dir / f"{name}.md"
+                if ref_link.is_symlink():
+                    if ref_link.resolve() != target_md:
+                        ref_link.unlink()
+                        ref_link.symlink_to(target_md)
+                elif ref_link.exists():
+                    ref_link.unlink()
+                    ref_link.symlink_to(target_md)
+                else:
+                    ref_link.symlink_to(target_md)
             else:
-                link.symlink_to(target_md)
+                if refs_dir.exists():
+                    shutil.rmtree(refs_dir)
+                if skill_md.is_symlink():
+                    if skill_md.resolve() != target_md:
+                        skill_md.unlink()
+                        skill_md.symlink_to(target_md)
+                elif skill_md.exists():
+                    skill_md.unlink()
+                    skill_md.symlink_to(target_md)
+                else:
+                    skill_md.symlink_to(target_md)
 
     return sorted(wanted)
 
 
-def _is_our_plugin_entry(entry: object, plugin_parent: Path) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    raw_path = str(entry.get("path", "")).replace("\\", "/")
-    target_str = str(plugin_parent).replace("\\", "/")
-    if raw_path == target_str:
-        return True
-    if raw_path.endswith(".datacore/state/antigravity"):
-        inc = entry.get("include_only")
-        if inc is None or inc == [PLUGIN_NAME]:
-            return True
-    return False
+def plugin_link_path(gemini_dir: Path) -> Path:
+    """Global Antigravity plugin discovery slot: `<gemini_dir>/plugins/datacore`."""
+    return gemini_dir / "plugins" / PLUGIN_NAME
 
 
-def merge_plugins_json(existing: dict, plugin_dir: Path) -> dict:
-    """Register `plugin_dir` in `~/.gemini/config/plugins.json`, preserving all other entries."""
-    cfg = dict(existing)
-    entries = [
-        e for e in (cfg.get("entries") or [])
-        if not _is_our_plugin_entry(e, plugin_dir.parent)
-    ]
-    entries.append(
-        {
-            "path": str(plugin_dir.parent),
-            "include_only": [PLUGIN_NAME],
-        }
-    )
-    cfg["entries"] = entries
-    return cfg
+def _link_plugin(link: Path, target: Path, dry_run: bool = False) -> None:
+    if link.exists() and not link.is_symlink():
+        raise InstallError(
+            f"{link} already exists and is not a symlink; move or remove it, nothing was changed"
+        )
+    if dry_run:
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink():
+        if link.resolve() == target.resolve():
+            return
+        link.unlink()
+    link.symlink_to(target)
 
 
 def install(
@@ -391,15 +437,12 @@ def install(
 ) -> dict:
     gemini_dir = (gemini_dir or default_gemini_dir()).resolve()
     plugin_dir = (plugin_dir or default_plugin_dir(root)).resolve()
-    plugins_json_path = gemini_dir / "plugins.json"
+    link_path = plugin_link_path(gemini_dir)
 
     if with_plur is None:
         include_plur = bool(tools.plur_mcp) and not _global_has_server(gemini_dir, "plur")
     else:
         include_plur = bool(with_plur and tools.plur_mcp)
-
-    existing_plugins = _read_json_obj(plugins_json_path)
-    merged_plugins = merge_plugins_json(existing_plugins, plugin_dir)
 
     manifest = build_plugin_manifest()
     mcp_cfg = build_mcp_config(root, tools, include_plur=include_plur)
@@ -407,24 +450,26 @@ def install(
     rule_text = build_orientation_rule(root)
     skills = sync_skills(plugin_dir, root, dry_run=dry_run)
 
+    # Validate global link slot before writing anything.
+    _link_plugin(link_path, plugin_dir, dry_run=True)
+
     planned_json = {
         plugin_dir / "plugin.json": manifest,
         plugin_dir / "mcp_config.json": mcp_cfg,
         plugin_dir / "hooks.json": hooks_cfg,
-        plugins_json_path: merged_plugins,
     }
     rule_path = plugin_dir / "rules" / "AGENTS.md"
 
     if not dry_run:
         (plugin_dir / "rules").mkdir(parents=True, exist_ok=True)
-        gemini_dir.mkdir(parents=True, exist_ok=True)
         for path, data in planned_json.items():
             path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         rule_path.write_text(rule_text, encoding="utf-8")
+        _link_plugin(link_path, plugin_dir, dry_run=False)
 
     return {
         "plugin_dir": plugin_dir,
-        "plugins_json": plugins_json_path,
+        "plugin_link": link_path,
         "files": planned_json,
         "rule_path": rule_path,
         "rule_bytes": len(rule_text.encode("utf-8")),
@@ -518,7 +563,6 @@ def doctor(
     results: list[tuple[str, str, str]] = []
 
     try:
-        plugins_cfg = _read_json_obj(gemini_dir / "plugins.json")
         manifest = _read_json_obj(plugin_dir / "plugin.json")
         mcp = _read_json_obj(plugin_dir / "mcp_config.json")
         hooks = _read_json_obj(plugin_dir / "hooks.json")
@@ -526,19 +570,58 @@ def doctor(
         print(f"FAIL config  {exc}")
         return 1
 
-    registered = any(
-        _is_our_plugin_entry(e, plugin_dir.parent) for e in (plugins_cfg.get("entries") or [])
-    )
-    manifest_ok = manifest.get("name") == PLUGIN_NAME
+    link_path = plugin_link_path(gemini_dir)
+    linked_ok = link_path.is_symlink() and link_path.resolve() == plugin_dir
+    manifest_ok = manifest.get("name") == PLUGIN_NAME and bool(manifest.get("version"))
     results.append(
         (
-            "ok" if (registered and manifest_ok) else "FAIL",
+            "ok" if (linked_ok and manifest_ok) else "FAIL",
             "plugin",
-            f"registered in {gemini_dir / 'plugins.json'} -> {plugin_dir}"
-            if (registered and manifest_ok)
-            else "not registered or plugin.json missing; run install.py",
+            f"linked {link_path} -> {plugin_dir}"
+            if (linked_ok and manifest_ok)
+            else "not linked or plugin.json missing; run install.py",
         )
     )
+
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        val = subprocess.run(
+            [agy_bin, "plugin", "validate", "--strict", str(plugin_dir)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        results.append(
+            (
+                "ok" if val.returncode == 0 else "FAIL",
+                "agy validate",
+                "strict validation passed"
+                if val.returncode == 0
+                else (val.stdout or val.stderr).strip().splitlines()[-1][:140],
+            )
+        )
+        lst = subprocess.run(
+            [agy_bin, "plugin", "list", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        try:
+            listed = json.loads(lst.stdout or "[]")
+        except ValueError:
+            listed = []
+        dc_listed = next((p for p in listed if isinstance(p, dict) and p.get("name") == PLUGIN_NAME), None)
+        results.append(
+            (
+                "ok" if (dc_listed and dc_listed.get("enabled")) else "FAIL",
+                "agy list",
+                f"enabled (mcp={dc_listed.get('mcpServers')}, hooks={dc_listed.get('hooks')})"
+                if (dc_listed and dc_listed.get("enabled"))
+                else "datacore plugin not listed/enabled by `agy plugin list`",
+            )
+        )
+    else:
+        results.append(("n-a", "agy cli", "`agy` not found on PATH"))
 
     dc = (mcp.get("mcpServers") or {}).get("datacore")
     if not dc:
@@ -683,6 +766,7 @@ def main() -> int:
         if args.dry_run:
             print(json.dumps(data, indent=2))
     print(f"{verb} {res['rule_path']} ({res['rule_bytes']:,} bytes)")
+    print(f"{'would link' if args.dry_run else 'linked'} {res['plugin_link']} -> {res['plugin_dir']}")
     print(f"{'would link' if args.dry_run else 'linked'} {len(res['skills'])} skills/commands")
     print(
         "next: reload skills (`/skills reload`) or start a new `agy` session, "
