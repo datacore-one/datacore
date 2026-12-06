@@ -345,7 +345,9 @@ def test_job_verifications_in_a_switched_space_are_read_from_its_log(tmp_path):
     switch(space)
     L.Log(space, "miles@dayshift").write("metric.attest", {"metric": "job.verify", "job": "nightly-x",
                                                            "ok": True, "failures": []})
-    latest = J.latest_jobs(tmp_path, time.time() + 60)
+    registry = tmp_path / "principals.yaml"  # its own roster: CI has no identity file in HOME (Gates, 6 December)
+    registry.write_text("principals:\n  miles:\n    kind: agent\n    writes_as: [miles@dayshift]\n")
+    latest = J.latest_jobs(tmp_path, time.time() + 60, registry=registry)
     assert latest["miles"]["nightly-x"].ok is True
 
 

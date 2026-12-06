@@ -86,8 +86,16 @@ def latest_jobs(root: Path, now: float, *, registry: Path | None = None,
         if taskledger.switched(space):  # phase E: frozen history read as it lies, new evidence from the log
             _from_log(space, latest, _ours, registry, now)
         try:
-            events, kw = (read_events(space), {}) if taskledger.switched(space) else \
-                authoritative_events(space, read_events(space))
+            if taskledger.switched(space):  # the frozen history, read as the migration read it (on a copy)
+                import tempfile
+                import taskledger_migrate
+                events, kw = [], {}
+                if (Path(space) / '.datacore' / 'events').is_dir():  # a space switched with no old ledger has none
+                    with tempfile.TemporaryDirectory() as tmp:
+                        taskledger_migrate.copy_old(Path(space), Path(tmp))
+                        events, kw = authoritative_events(Path(tmp), read_events(Path(tmp)))
+            else:
+                events, kw = authoritative_events(space, read_events(space))
         except (HubError, ValueError) as exc:
             raise CorruptLogError(f'{space.name}: the hub authority does not verify ({exc})') from exc
         # ... and a reversed or refused record is no evidence (Codex round 6, N4).
