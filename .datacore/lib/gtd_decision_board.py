@@ -32,7 +32,6 @@ Usage:
     [--week week.json] [--overrides overrides.json] [--redact WORD] \\
     [--prefill w37-weekly-review.decisions.json]
 """
-import datetime
 import argparse
 import base64
 import hashlib
