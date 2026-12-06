@@ -1092,6 +1092,19 @@ jobs:
         check: exists
         max_age_hours: 2
 
+  - name: pod-core-update
+    machine: box
+    schedule: "40 4 * * *"
+    # The agent pods embed the core in their own space repository; nothing updated it for six weeks (owner
+    # 2026-12-06). Merges core main only when clean, overlapping none of the agent's uncommitted files, and
+    # passing compileall and the hooks validate in a scratch worktree; a refusal names why and fails the job.
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pod-core-update.log -- python3 ~/Data/.datacore/lib/pod_core_update.py --apply --push"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/pod-core-update.log"
+        check: exists
+        max_age_hours: 26
+
   - name: morning-repair-sweep
     machine: box
     schedule: "0 2 * * *"
