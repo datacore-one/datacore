@@ -64,7 +64,12 @@ STEP_STATE_DIR = DATACORE_ROOT / ".datacore" / "state" / "wrap_up"
 #: Where each harness puts its session id. Codex sets CODEX_THREAD_ID in every
 #: shell it runs (observed in Codex 0.159, 2026-09-30); any other harness sets
 #: DATACORE_SESSION_ID, or files under `nosession-<date>`.
-SESSION_ID_VARS = ("CLAUDE_CODE_SESSION_ID", "DATACORE_SESSION_ID", "CODEX_THREAD_ID")
+SESSION_ID_VARS = (
+    "CLAUDE_CODE_SESSION_ID",
+    "DATACORE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CODEX_THREAD_ID",
+)
 
 #: What `session_files` says when the harness cannot tell which files are this
 #: session's: no Claude transcript, and none recorded with `files --add`. Checks
@@ -84,10 +89,45 @@ def session_key() -> str:
 
 
 def in_claude_code() -> bool:
-    """Claude Code is the only harness whose transcript Datacore archives. Every
-    step that needs that transcript is 'not applicable' anywhere else — never a
-    failure, and never a pass."""
+    """True when running inside a Claude Code session."""
     return bool(os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip())
+
+
+def _find_session_transcript(sid: str | None = None) -> Path | None:
+    """Locate a Claude Code or Antigravity transcript for `sid`, if any."""
+    sid = sid or session_key()
+    if not sid or sid.startswith("nosession-"):
+        return None
+    if str(LIB) not in sys.path:
+        sys.path.insert(0, str(LIB))
+    try:
+        import session_archive
+    except Exception:
+        return None
+    return session_archive.find_transcript(sid)
+
+
+def has_archivable_transcript(sid: str | None = None) -> bool:
+    """True when the active harness leaves a transcript Datacore can archive."""
+    return in_claude_code() or _find_session_transcript(sid) is not None
+
+
+def detect_harness() -> str:
+    if in_claude_code():
+        return "claude-code"
+    tr = _find_session_transcript()
+    if tr is not None:
+        if str(LIB) not in sys.path:
+            sys.path.insert(0, str(LIB))
+        try:
+            import session_archive
+            if session_archive.is_antigravity_transcript(tr):
+                return "antigravity"
+        except Exception:
+            pass
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip():
+        return "antigravity"
+    return "other"
 
 
 def files_manifest() -> Path:
@@ -507,7 +547,7 @@ def cmd_meta() -> dict:
     hits = list(ARCHIVE_DIR.glob(f"*/{sid}/meta.json"))
     meta_path = hits[0] if hits else None
     if not meta_path:
-        if not in_claude_code():
+        if not has_archivable_transcript(sid):
             return {"step": "meta", "not_applicable": True,
                     "error": "not applicable here — this harness keeps no transcript "
                              "Datacore can count from"}
@@ -564,7 +604,7 @@ def session_files() -> tuple[list[str], str | None]:
         return mine + [f for f in recorded if f not in mine], None
     if recorded:
         return recorded, None
-    if in_claude_code():
+    if has_archivable_transcript(sid):
         return [], "session not archived — run preflight first"
     return [], NO_FILE_LIST
 
@@ -1056,12 +1096,13 @@ def cmd_audit(final: bool = False) -> dict:
 
     sid = session_key()
     archived = bool(list(ARCHIVE_DIR.glob(f"*/{sid}/meta.json")))
-    if archived or in_claude_code():
+    if archived or has_archivable_transcript(sid):
         check("session archived", archived,
               "learning sweep will pick it up" if archived else "run preflight")
     else:
-        # Only Claude Code's transcript is archived; elsewhere there is nothing to
-        # copy. Not a pass: the nightly learning sweep will not see this session.
+        # Only Claude Code and Antigravity transcripts are archived; elsewhere
+        # there is nothing to copy. Not a pass: the nightly learning sweep will
+        # not see this session.
         check("session archived", None, "this harness keeps no transcript Datacore can "
               "archive, so the nightly learning sweep will not see this session", na=True)
 
@@ -1132,7 +1173,7 @@ def cmd_audit(final: bool = False) -> dict:
     return {
         "step": "audit",
         "date": today,
-        "harness": "claude-code" if in_claude_code() else "other",
+        "harness": detect_harness(),
         "checks": checks,
         "passed": sum(1 for c in checks if c["status"] == "pass"),
         # `total` counts the checks that apply here; the rest are listed, not hidden.
