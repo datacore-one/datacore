@@ -1446,6 +1446,9 @@ def _resolve_notebook_client() -> tuple[str, str]:
     found = shutil.which('notebooklm')
     if found:
         return found, 'notebooklm-py'
+    venv = Path.home() / '.local/share/notebooklm-venv/bin/notebooklm'  # the module's documented install
+    if venv.exists():
+        return str(venv), 'notebooklm-py'
 
     legacy = os.environ.get('NLM_BIN') or _SETTINGS.get('nlm_path') or ''
     if legacy and Path(legacy).exists():
