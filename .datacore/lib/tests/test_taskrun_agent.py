@@ -63,8 +63,8 @@ def test_empty_output_without_an_error_is_unknown():
 
 def test_plan_only_never_starts_the_agent_for_real():
     fake = Fake(text="ok")
-    outcome, _ = adapter(fake)(TASK, True, 60)
-    assert fake.calls == [] and outcome == "unknown"
+    adapter(fake)(TASK, True, 60)
+    assert fake.calls == []
 
 
 def test_the_spend_goes_to_the_callback_not_the_old_ledger(monkeypatch):
@@ -85,8 +85,8 @@ def test_an_answer_that_delivered_no_file_is_not_a_success(tmp_path):
     assert run("Files written: none")[0] == "unknown"
     (tmp_path / "inbox" / "nightshift-other-report.md").write_text("x")
     assert run("Memory — none")[0] == "unknown"
-    (tmp_path / "inbox" / "nightshift-t1-report.md").write_text("x")
-    assert run("Memory — none")[0] == "finished"
+    (tmp_path / "inbox" / "nightshift-t1-report.md").write_text("x")  # left by an earlier attempt
+    assert run("Memory — none")[0] == "unknown"
 
 
 
@@ -133,3 +133,39 @@ def test_without_a_fixed_inbox_the_tasks_own_space_gives_it(tmp_path):
     fake = Fake(text="ok")
     T.live(fake, workdir=str(tmp_path), inbox=None, spent=[].append)({**TASK, "space": str(tmp_path / "2-sp")}, False, 60)
     assert "2-sp/0-inbox/" in fake.calls[0][0]
+
+
+def test_a_stale_file_named_for_the_task_is_not_a_delivery_but_one_in_a_subfolder_is(tmp_path):
+    (tmp_path / "inbox").mkdir()
+    (tmp_path / "inbox" / "nightshift-t1-old.md").write_text("from an earlier attempt")
+
+    class Writes(Fake):
+        def run(self, prompt, **kw):
+            (tmp_path / "inbox" / "sub").mkdir()
+            (tmp_path / "inbox" / "sub" / "report.md").write_text("new")
+            return super().run(prompt, **kw)
+    run = lambda fake: T.live(fake, workdir=str(tmp_path), inbox="inbox", spent=[].append)(TASK, False, 60)
+    assert run(Fake(text="done"))[0] == "unknown"
+    assert run(Writes(text="done"))[0] == "finished"
+
+
+def test_the_landing_folder_stays_inside_the_installation(tmp_path):
+    import os
+    (tmp_path / "data" / "sp" / "0-inbox").mkdir(parents=True)
+    (tmp_path / "data" / ".git").mkdir()
+    (tmp_path / "outside").mkdir()
+    os.symlink(tmp_path / "outside", tmp_path / "data" / "sp" / "link")
+    task = lambda s: {**TASK, "properties": {"SURFACE": s}}
+    for s in ("./", ".git/", "sp/link/", "sp/../../outside/"):
+        assert T.landing(task(s), str(tmp_path / "data"), "sp/0-inbox") == "sp/0-inbox", s
+
+
+def test_only_a_usage_limit_is_a_limit():
+    assert adapter(Fake(error="executor failed: time limit 60s exceeded"))(TASK, False, 60)[0] == "unknown"
+    assert adapter(Fake(error="executor failed: Claude usage limit reached"))(TASK, False, 60)[0] == "limit"
+
+
+def test_plan_only_work_waits_for_approval_instead_of_running():
+    fake = Fake(text="ok")
+    outcome, output = adapter(fake)(TASK, True, 60)
+    assert fake.calls == [] and outcome == "finished" and "approv" in output

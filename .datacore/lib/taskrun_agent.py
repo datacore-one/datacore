@@ -15,11 +15,15 @@ ROOT = Path.home() / "Data"
 
 
 def landing(task, workdir, inbox):
-    """Where the work lands: the first folder the task's SURFACE names that exists in the installation,
-    else the inbox (owner, 6 December: the task's own SURFACE wins)."""
+    """Where the work lands: the first folder the task's SURFACE names that exists inside the installation,
+    else the inbox (owner, 6 December: the task's own SURFACE wins). No hidden folder, no way out by a link."""
+    root = Path(workdir).resolve()
     for word in re.findall(r"[\w.\-/]+/", prop(task, "surface") or ""):
         p = Path(word)
-        if not p.is_absolute() and ".." not in p.parts and (Path(workdir) / p).is_dir():
+        if (not p.parts or p.is_absolute() or any(x == ".." or x.startswith(".") for x in p.parts)
+                or not (Path(workdir) / p).is_dir()):
+            continue
+        if (Path(workdir) / p).resolve().is_relative_to(root):
             return str(p)
     return inbox
 
@@ -49,15 +53,15 @@ def prompt_for(task, inbox, plan_only):
 
 
 def files_in(workdir, folder):
+    """Every file under the landing folder with its change time (subfolders included)."""
     d = Path(workdir) / folder
-    return {p.name: p.stat().st_mtime_ns for p in d.iterdir() if p.is_file()} if d.is_dir() else {}
+    return {str(p.relative_to(d)): p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()} if d.is_dir() else {}
 
 
-def delivered_files(task, workdir, folder, before=None):
-    """What the agent delivered: files in the landing folder named for this task, or new or changed since `before`."""
-    now = files_in(workdir, folder)
-    return sorted(str(Path(folder) / n) for n, t in now.items() if n.startswith(f"nightshift-{task['id'][:8]}-")
-                  or (before is not None and before.get(n) != t))
+def delivered_files(task, workdir, folder, before):
+    """What the agent delivered: files under the landing folder that are new or changed since `before`.
+    A file left by an earlier attempt does not count (independent review, 6 December)."""
+    return sorted(str(Path(folder) / n) for n, t in files_in(workdir, folder).items() if before.get(n) != t)
 
 
 def live(executor, workdir, inbox, spent, delivered=None):
@@ -65,8 +69,9 @@ def live(executor, workdir, inbox, spent, delivered=None):
     An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December)."""
 
     def execute(task, plan_only, timeout):
-        if plan_only:  # the live adapter has no read-only mode yet: never run unapproved work for real
-            return "unknown", "plan-only runs are not wired to the live agent yet"
+        if plan_only:  # no read-only mode yet: unapproved work is never started; it waits for a person
+            return "finished", ("not run: this task needs a person's approval (a person creates or assigns it, "
+                                "or sets APPROVED_BY) before the agent works on it")
         os.environ["DATACORE_NO_SPEND"] = "1"
         here = inbox or os.path.join(os.path.relpath(task["space"], workdir), "0-inbox")
         folder = landing(task, workdir, here)
@@ -74,7 +79,7 @@ def live(executor, workdir, inbox, spent, delivered=None):
         res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
         spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
                **({"space": task["space"]} if task.get("space") else {})})
-        if res.error and "limit" in res.error.lower():
+        if res.error and "usage limit" in res.error.lower():
             return "limit", res.error
         if res.error and res.error != "[spend-emit-failed]":
             return "unknown", res.error

@@ -29,6 +29,7 @@ FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"} 
 LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
+RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
 
 
 def sha(line):
@@ -311,7 +312,8 @@ class Ledger:
         event = self.append("set", task, fields)
         rule = before and {**before, **fields}.get("repeat")
         if rule and before["state"] not in CLOSING and before.get("scheduled"):
-            keep = {k: v for k, v in before.items() if k not in FIXED | {"state", "title", "scheduled"}}
+            keep = {k: v for k, v in {**before, **fields}.items()  # a run's bookkeeping stays with this occurrence
+                    if k not in FIXED | RUN | {"state", "title", "scheduled"} and v is not None}
             self.add(before["title"], scheduled=next_date(before["scheduled"], rule, self.now()[:10]),
                      **{**keep, "series": before.get("series") or task})
         return event

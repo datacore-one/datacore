@@ -353,3 +353,176 @@ def test_the_executor_is_told_each_tasks_space(tmp_path):
         return "finished", "ok"
     go([a, b], execute)
     assert seen == {"In a": str(a), "In b": str(b)}
+
+
+# --- found by the independent review (6 December 2026), each written before its fix ---------------
+
+MACHINE = "winston@box"
+
+
+def repo(path):
+    g = lambda *a: subprocess.run(["git", "-c", "commit.gpgsign=false", *a], cwd=path, check=True,
+                                  capture_output=True, text=True)
+    path.mkdir(parents=True, exist_ok=True)
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    (path / "a.txt").write_text("a")
+    g("add", "a.txt")
+    g("commit", "-q", "-m", "one")
+    return g
+
+
+def test_a_machine_writer_cannot_approve_its_own_task_by_naming_a_person(tmp_path):
+    """The author field counts only on a migration's create; APPROVED_BY counts only when a person set it."""
+    work(tmp_path, "Says gregor wrote it", writer=MACHINE, author="gregor")
+    t = work(tmp_path, "Approved by a machine", writer=MACHINE)
+    L.Ledger(tmp_path, MACHINE).set(t, approved_by="winston")
+    u = work(tmp_path, "Approved by the owner", writer=MACHINE)
+    L.Ledger(tmp_path, OWNER).set(u, approved_by="gregor")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Approved by a machine", True), ("Approved by the owner", False),
+                                   ("Says gregor wrote it", True)]
+
+
+def test_a_machine_change_to_an_approved_task_voids_the_approval(tmp_path):
+    t = work(tmp_path, "Owner's task", check="true")
+    L.Ledger(tmp_path, MACHINE).set(t, check="touch INJECTED")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Owner's task", True)]
+    assert not (tmp_path / "INJECTED").exists()
+    L.Ledger(tmp_path, OWNER).set(t, approved_by="gregor")  # the owner looks again and approves
+    s = state(tmp_path)[t]
+    assert s["state"] == "WAITING"
+    L.Ledger(tmp_path, OWNER).set(t, state="NEXT", waiting_for=None)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Owner's task", False)]
+
+
+def test_a_malformed_task_is_reported_and_never_stops_the_run(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    led = L.Ledger(a, OWNER)
+    bad = [led.add("Bad priority", state="NEXT", tags=["AI"], assignee="miles", priority=[1]),
+           led.add("Bad tags", state="NEXT", tags=5, assignee="miles"),
+           led.add("Bad properties", state="NEXT", tags=["AI"], assignee="miles", properties="x")]
+    work(a, "Good in a")
+    work(b, "Good in b")
+    stand = Stand()
+    rec = go([a, b], stand)
+    assert sorted(c[0] for c in stand.calls) == ["Good in a", "Good in b"]
+    assert sorted(rec["refused"]) == sorted(bad)
+    assert records(a) and records(b) and sorted(records(a)[-1]["data"]["refused"]) == sorted(bad)
+
+
+def test_an_unreadable_roster_means_nobody_is_a_person(tmp_path):
+    def broken(actor):
+        raise ValueError("principals.yaml unreadable")
+    work(tmp_path, "Needs a person")
+    stand = Stand()
+    go([tmp_path], stand, people=broken)
+    assert stand.calls == [("Needs a person", True)]
+
+
+def test_agent_commits_are_never_pushed_by_the_run(tmp_path):
+    """On main or on a branch it switched to: the task is held and the space is not synced afterwards."""
+    for how in ("main", "branch"):
+        space = tmp_path / how
+        g = repo(space)
+        work(space, "Commits code")
+        synced = []
+
+        def execute(task, plan_only, timeout):
+            if how == "branch":
+                g("checkout", "-q", "-b", "feature")
+            (space / "code.py").write_text("x")
+            g("add", "code.py")
+            g("commit", "-q", "-m", "code")
+            return "finished", "ok"
+        rec = go([space], execute, guard=R.guard, escaped=R.escaped, sync=lambda s: synced.append(s) or True)
+        assert rec["tasks"][0]["outcome"] == "held", how
+        assert synced == [space], how  # the sync before the run only
+        assert str(space) in rec["not_synced"], how
+        again = go([space], Stand(), guard=R.guard, escaped=R.escaped, sync=lambda s: synced.append(s) or True)
+        assert str(space) in again["sat_out"] and synced == [space], how  # held for a person until cleared
+
+
+def test_a_task_left_claimed_by_a_crash_is_released_for_a_person(tmp_path):
+    t = work(tmp_path, "Crashed mid-task")
+    u = work(tmp_path, "Crashed after its failure was counted")
+    led = L.Ledger(tmp_path, AGENT)
+    led.claim(t)
+    led.set(t, attempt="run-old")
+    led.claim(u)
+    stand = Stand()
+    rec = go([tmp_path], stand)
+    assert stand.calls == []
+    for x in (t, u):
+        s = state(tmp_path)[x]
+        assert s["holder"] is None and s["attempt"], x
+    assert sorted(rec["released"]) == sorted([t, u])
+    L.Ledger(tmp_path, OWNER).set(t, attempt=None)  # a person clears it
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Crashed mid-task", False)]
+
+
+def test_the_run_record_is_written_even_when_the_run_crashes(tmp_path, monkeypatch):
+    work(tmp_path, "Runs, then the view fails")
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(R, "print_view", boom)
+    with pytest.raises(RuntimeError):
+        go([tmp_path], Stand())
+    assert records(tmp_path) and records(tmp_path)[-1]["data"]["tasks"][0]["outcome"] == "review"
+
+
+def test_a_task_changed_between_the_query_and_the_claim_is_not_run(tmp_path):
+    t = work(tmp_path, "Held by the owner just now")
+    stand = Stand()
+    rec = go([tmp_path], stand, before_claim=lambda s: L.Ledger(tmp_path, OWNER).set(t, state="WAITING"))
+    assert stand.calls == [] and rec["tasks"][0]["outcome"] == "taken"
+    assert state(tmp_path)[t]["holder"] is None
+
+
+def test_a_space_named_twice_runs_its_tasks_once(tmp_path):
+    work(tmp_path, "Once")
+    stand = Stand()
+    go([tmp_path, tmp_path], stand)
+    assert stand.calls == [("Once", False)]
+
+
+def test_two_runs_of_one_writer_never_overlap(tmp_path):
+    work(tmp_path, "Only one runner")
+    with R.one_run(AGENT):
+        stand = Stand()
+        rec = go([tmp_path], stand)
+    assert stand.calls == [] and "another run" in rec["stopped"]
+
+
+def test_a_repeating_task_comes_back_without_the_runs_bookkeeping(tmp_path):
+    t = work(tmp_path, "Every day", repeat="+1d", scheduled=TODAY)
+    go([tmp_path], Stand())
+    nxt = [s for s in state(tmp_path).values() if s.get("series") == t]
+    assert len(nxt) == 1 and not nxt[0].get("attempt") and not nxt[0].get("failures")
+    assert nxt[0]["holder"] is None and nxt[0]["state"] in R.OPEN
+
+
+def test_the_run_record_is_committed_with_the_ledger(tmp_path):
+    g = repo(tmp_path)
+    work(tmp_path, "Logged")
+    go([tmp_path], Stand(), sync=lambda s: L.sync(s, AGENT, online=False)["problems"] == [])
+    tracked = g("ls-files").stdout
+    assert f"log/{AGENT}/" in tracked
+
+
+def test_the_command_line_refuses_a_missing_space_a_bad_limit_and_no_executor(tmp_path):
+    run = lambda *a: subprocess.run([sys.executable, str(Path(__file__).parent.parent / "taskrun.py"), "run",
+                                     "--writer", AGENT, *a], capture_output=True, text=True)
+    assert run("--space", str(tmp_path / "nope"), "--executor", "standin", "--offline").returncode != 0
+    assert not (tmp_path / "nope").exists()
+    assert run("--space", str(tmp_path), "--executor", "standin", "--offline", "--limit", "0").returncode != 0
+    assert run("--space", str(tmp_path), "--offline").returncode != 0
