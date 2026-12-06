@@ -835,3 +835,81 @@ def test_a_migrated_chief_of_staff_approval_counts_unless_it_made_the_task(tmp_p
     stand = Stand()
     go([tmp_path], stand)
     assert sorted(stand.calls) == [("Tris's migrated task", False), ("Winston's migrated task", True)]
+
+
+def test_the_machines_own_sync_during_a_task_is_not_the_agents_commit(tmp_path):
+    """6 December: the sync commits and pulls every few minutes while a task runs. Its first commit of the runner's
+    own ledger file froze the datacore space. What still holds: code, a ledger file of anyone new or of a person
+    (the forged approval, re-review N4), a removed line, rewritten history."""
+    space = tmp_path / "space"
+    g = repo(space)
+    work(space, "Long task")
+    (space / "org").mkdir(exist_ok=True)
+    (space / "org" / "inbox.org").write_text("* one\n")
+    g("add", "org/inbox.org")
+    g("commit", "-q", "-m", "before")
+    machine = AGENT.split("@")[1]
+    people = lambda actor: actor == "gregor"
+
+    def put(path, text, *who, mode="w"):
+        f = space / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open(mode) as h:
+            h.write(text)
+        g("add", path)
+        g(*who, "commit", "-q", "-m", path)
+
+    def seen(change):
+        token = R.guard(space)
+        token.update(writer=AGENT, is_person=people, same_agent=lambda a, b: a == "miles")
+        change()
+        return R.escaped(space, token)
+
+    assert seen(lambda: put(f"ledger/{AGENT}.jsonl", "{}\n", mode="a")) == []
+    assert seen(lambda: put(f"log/{AGENT}/2026-12.jsonl", "{}\n")) == []
+    assert seen(lambda: put(f"ledger/miles@{machine}.jsonl", "{}\n", mode="a")) == []
+    assert seen(lambda: put("org/inbox.org", "* two\n", mode="a")) == []
+    other = ("-c", "user.email=other@machine")
+    assert seen(lambda: put("lib/theirs.py", "x", *other)) == []  # pulled in: another machine made it
+    for forged in ("ledger/miles@elsewhere.jsonl", f"ledger/gregor@{machine}.jsonl", f"ledger/winston@{machine}.jsonl", "ledger/gregor@forged.jsonl"):
+        assert seen(lambda: put(forged, "{}\n")) == [forged]
+    assert seen(lambda: put(f"ledger/gregor@{machine}.jsonl", "{}\n", mode="a")) == [f"ledger/gregor@{machine}.jsonl"]
+    assert seen(lambda: put("org/inbox.org", "")) == ["org/inbox.org"]
+    assert seen(lambda: put("lib/mine.py", "x")) == ["lib/mine.py"]
+    assert seen(lambda: g("reset", "-q", "--hard", "HEAD~1")) == ["history rewritten on main"]
+
+
+def test_a_merge_by_the_sync_is_not_an_escape_but_what_it_adds_itself_is(tmp_path):
+    g = repo(tmp_path)
+    for name, extra in (("clean", None), ("evil", "sneaked.py")):
+        g("checkout", "-q", "-b", name)
+        (tmp_path / f"{name}.py").write_text("x")
+        g("add", f"{name}.py")
+        g("-c", "user.email=other@machine", "commit", "-q", "-m", "theirs")
+        g("checkout", "-q", "main")
+        token = R.guard(tmp_path)
+        token.update(writer=AGENT, is_person=lambda a: False)
+        g("merge", "-q", "--no-ff", "--no-commit", name)
+        if extra:
+            (tmp_path / extra).write_text("x")
+            g("add", extra)
+        g("commit", "-q", "-m", "merge")
+        assert R.escaped(tmp_path, token) == ([extra] if extra else [])
+
+
+def test_a_run_goes_on_when_the_sync_commits_the_runners_ledger_during_a_task(tmp_path):
+    g = repo(tmp_path)
+    t = work(tmp_path, "Long task")
+
+    def execute(task, plan_only, timeout):
+        g("add", f"ledger/{AGENT}.jsonl")
+        g("commit", "-q", "-m", "ledger: autosave before converge")
+        return "finished", "ok"
+    rec = go([tmp_path], execute, guard=R.guard, escaped=R.escaped)
+    assert rec["tasks"][0]["outcome"] == "review" and state(tmp_path)[t]["state"] == "REVIEW"
+    assert not R.held_marker(tmp_path).exists()
+
+
+def test_two_names_of_one_agent_are_the_same_and_unknown_names_are_not():
+    assert R.same_agent("nightshift", "nightshift-not-in-the-roster") is False
+    assert R.same_agent("nobody-a", "nobody-b") is False
