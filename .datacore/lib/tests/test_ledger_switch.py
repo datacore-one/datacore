@@ -99,3 +99,82 @@ def test_the_printed_list_keeps_a_task_closed_today(tmp_path):
     t = L.Ledger(tmp_path, "gregor@mac").add("Closed today", state="NEXT")
     L.Ledger(tmp_path, "gregor@mac").set(t, state="CANCELLED")
     assert "Closed today" in L.printed(tmp_path)
+
+
+# --- the fence: in a switched space the old ledger neither takes task writes nor answers state ----
+
+def test_the_old_writer_refuses_task_events_in_a_switched_space(tmp_path, monkeypatch):
+    import pytest
+    from ledger.log import EventLog, LedgerSwitched
+    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
+    switch(tmp_path)
+    log = EventLog(tmp_path, "mac", sign=False)
+    with pytest.raises(LedgerSwitched):
+        log.append("item.create", {"id": "x1", "title": "Should go to the task ledger"})
+    assert not list((tmp_path / ".datacore").glob("events/*.jsonl"))
+
+
+def test_the_old_writers_telemetry_goes_to_the_task_ledgers_log(tmp_path):
+    from ledger.log import EventLog
+    switch(tmp_path)
+    EventLog(tmp_path, "mac", sign=False).append("metric.attest", {"metric": "job.ok", "value": 1})
+    lines = [l for p in (tmp_path / "log").rglob("*.jsonl") for l in p.read_text().splitlines()]
+    assert len(lines) == 1 and json.loads(lines[0])["type"] == "metric.attest"
+    assert not list((tmp_path / ".datacore").glob("events/*.jsonl"))
+
+
+def test_the_old_state_reader_refuses_a_switched_space(tmp_path):
+    import pytest
+    from ledger.hub import authoritative_state
+    from ledger.log import LedgerSwitched
+    switch(tmp_path)
+    with pytest.raises(LedgerSwitched):
+        authoritative_state(tmp_path)
+
+
+# --- repair intake: one door method, "add unless one is open under this key" ------------------
+
+def test_ensure_adds_once_per_key_and_never_refiles_a_declined_one(tmp_path):
+    led = L.Ledger(tmp_path, "mac@mac")
+    a, new = led.ensure("Repair: x", key="repair:x", state="TODO")
+    b, again = led.ensure("Repair: x", key="repair:x", state="TODO")
+    assert new and not again and a == b
+    led.set(a, state="CANCELLED")
+    c, filed = led.ensure("Repair: x", key="repair:x", state="TODO")
+    assert c == a and not filed  # the owner declined it: it does not come back
+
+
+def test_morning_repair_files_into_a_switched_space_once(tmp_path, monkeypatch):
+    import jobs.autofix
+    import morning_repair as M
+    switch(tmp_path)
+    monkeypatch.setattr(jobs.autofix, "_space", lambda root: tmp_path)
+    monkeypatch.setattr(M, "_repairer", lambda: "miles")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    f = {"id": "unit-foo", "kind": "unit", "title": "Unit foo failed", "evidence": "exit 1"}
+    iid = M.delegate(dict(f), "2026-12-06")
+    t = L.state_of(tmp_path)[0][iid]
+    assert t["assignee"] == "miles" and t["key"] == "repair:unit-foo" and "unit-foo" in t["check"]
+    g = dict(f)
+    assert M.delegate(g, "2026-12-06") == iid and g.get("reused")
+    assert not (tmp_path / ".datacore" / "events").exists()
+    L.Ledger(tmp_path, "miles@dayshift").set(iid, state="WAITING", waiting_for="a person: the check failed 3 times (x)")
+    assert M._dead_lettered(iid)
+
+
+def test_autofix_breaker_and_open_repair_read_the_runners_failure_count(tmp_path, monkeypatch):
+    import jobs.autofix as A
+    switch(tmp_path)
+    monkeypatch.setattr(A, "_space", lambda root: tmp_path)
+    led = L.Ledger(tmp_path, "mac@mac")
+    tid, _ = led.ensure("Repair x", key="autofix:x:fp1", assignee="miles", tags=["AI"])
+    assert A.open_repair(tmp_path, "x", "fp1") == tid
+    assert A.breaker(tmp_path, "x", "fp1")["open"] is False
+    L.Ledger(tmp_path, "miles@dayshift").set(tid, failures=3, state="WAITING",
+                                             waiting_for="a person: the check failed 3 times (y)")
+    b = A.breaker(tmp_path, "x", "fp1")
+    assert b["open"] is True and b["attempts"] == 3
+    A.reset_breaker(tmp_path, "x", reason="fixed the cause", actor="mac@mac")
+    t = L.state_of(tmp_path)[0][tid]
+    assert t["state"] == "NEXT" and not t.get("failures") and A.breaker(tmp_path, "x", "fp1")["open"] is False
+    assert not (tmp_path / ".datacore" / "events").exists()

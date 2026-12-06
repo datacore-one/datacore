@@ -260,13 +260,8 @@ def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict
 
 
 def writer_here(actor=None):
-    """The task tools' writer on the task ledger: $DATACORE_LEDGER_WRITER, else this host's actor @ this machine."""
-    import os
-    import socket
-    if not actor and os.environ.get("DATACORE_LEDGER_WRITER"):
-        return os.environ["DATACORE_LEDGER_WRITER"]
-    actor = actor or _this_actor()
-    return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+    import taskledger
+    return taskledger.writer_here(actor)
 
 
 _SKIP_PROPS = {"ID", "CREATED"}  # printed by the ledger itself, never set

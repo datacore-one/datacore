@@ -73,6 +73,18 @@ from file_utils import atomic_write_text, fsync_directory
 _VALID_ACTOR = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
+class LedgerSwitched(RuntimeError):
+    """The space runs on the task ledger (taskledger.switched): task writes and state go through its door."""
+
+
+def _switched(space_dir) -> bool:
+    try:
+        import taskledger
+    except ImportError:
+        return False
+    return taskledger.switched(space_dir)
+
+
 class HubSigningRequired(RuntimeError):
     """An unsigned append in a space served by a hub; nothing was written."""
 
@@ -573,6 +585,17 @@ class EventLog:
         from disk -- a writer passes the stamp of a hub lease it was granted but
         has not yet pulled, so its completion can never fold before the lease.
         """
+        if _switched(self.space_dir):  # phase E: task events refused loudly, everything else to the task ledger's log
+            if type.startswith("item."):
+                raise LedgerSwitched(f"{self.space_dir} runs on the task ledger: write {type} through taskledger "
+                                     "(add, set, claim, release), not the old event log")
+            import socket
+            import taskledger
+            actor = str(self.actor)
+            writer = actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+            entry = taskledger.Log(self.space_dir, writer).write(type, dict(payload or {}))
+            return Event(seq=entry["n"], hlc=entry["at"], actor=actor, type=type, payload=dict(payload or {}),
+                         prev=entry["prev"], hash="", sig="")
         fence = _fenced(self.space_dir)
         if fence:
             raise LedgerWriteFenced(

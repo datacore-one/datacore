@@ -363,8 +363,17 @@ def _repair_items() -> dict:
     space. Unreadable ledger -> {}: the sweep then files as before, never crashes."""
     try:
         from jobs.autofix import _space
+        import taskledger
+        space = _space(ROOT)
+        if taskledger.switched(space):  # the task ledger: the sweep's items carry the key repair:<fault>
+            out: dict = {}
+            for t in taskledger.state_of(space)[0].values():
+                if str(t.get("key") or "").startswith("repair:"):
+                    status = "created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") else "closed"
+                    out.setdefault(t["key"][len("repair:"):], []).append((t["id"], status))
+            return out
         from ledger.hub import authoritative_state
-        state = authoritative_state(_space(ROOT))
+        state = authoritative_state(space)
     except Exception:  # noqa: BLE001
         return {}
     out: dict = {}
@@ -415,6 +424,16 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     # complete the item on evidence instead of writing a needs_review verify and
     # leaving it permanently claimed (audit 2026-10-17: 103 stuck verifies).
     check = f"! python3 .datacore/lib/morning_repair.py findings 2>/dev/null | grep -q '^{f['id']} '"
+    import taskledger
+    if taskledger.switched(space):  # one repair per fault, under its key; a declined one is not refiled
+        try:
+            tid, _added = taskledger.Ledger(space, taskledger.writer_here()).ensure(
+                f"Repair: {f['title']}", key=f"repair:{f['id']}", state="TODO", tags=["AI"], assignee=f["assignee"],
+                body=body, check=check, route="dev", requested_by=this_actor(), fault=f["id"], **extra)
+        except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
+            f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            return ""
+        return tid
     try:
         guarded_append(EventLog(space, this_actor()), "item.create",
                        {"id": iid, "title": f"Repair: {f['title']}", "assignee": f["assignee"], "route": "dev",
@@ -549,11 +568,14 @@ def _needs(f: dict) -> str:
 def _dead_lettered(iid: str) -> bool:
     """The repair item was given up on (three failed attempts), per the ledger."""
     try:
-        from ledger.fold import fold
-        from ledger.log import read_events
         from jobs.autofix import _space
+        import taskledger
+        space = _space(ROOT)
+        if taskledger.switched(space):  # the runner hands a task to a person after three failed checks
+            t = taskledger.state_of(space)[0].get(iid) or {}
+            return t.get("state") == "WAITING" and "check failed" in str(t.get("waiting_for") or "")
         from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        item = authoritative_state(_space(ROOT)).items.get(iid)
+        item = authoritative_state(space).items.get(iid)
     except Exception:  # noqa: BLE001 -- unreadable: the 24-hour rule still catches it tomorrow
         return False
     return bool(item) and item.status == "dismissed" and item.closed_kind == "dropped"

@@ -143,6 +143,17 @@ def check_change(old, new, writer):
     return problems
 
 
+def writer_here(actor=None):
+    """The writer name of this host's tools: $DATACORE_LEDGER_WRITER, else its declared actor @ this machine."""
+    import socket
+    if not actor and os.environ.get("DATACORE_LEDGER_WRITER"):
+        return os.environ["DATACORE_LEDGER_WRITER"]
+    if not actor:
+        from actor_identity import this_actor
+        actor = this_actor(strict=True)
+    return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+
+
 def switched(repo):
     """True when the space runs on this ledger: its marker says `taskledger`. The one place the switch is read."""
     try:
@@ -322,6 +333,14 @@ class Ledger:
         if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
             raise ValueError(f"a task with key {key} is open or was cancelled")
         return self.append("create", None, {"title": title, "state": state, **dates(fields)})["task"]
+
+    def ensure(self, title, key, state="TODO", **fields):
+        """(id, added): the task under `key`, added only when none is open or was cancelled. Repairs, cadences
+        and every 'file this once' caller use it (phase E: six check-then-create paths became this one)."""
+        for t in state_of(self.repo)[0].values():
+            if t.get("key") == key and t["state"] != "DONE":
+                return t["id"], False
+        return self.add(title, state=state, key=key, **fields), True
 
     def set(self, task, **fields):
         before = state_of(self.repo)[0].get(task) if fields.get("state") in CLOSING else None

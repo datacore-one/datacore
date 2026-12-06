@@ -196,6 +196,23 @@ def _hlc_ms(hlc) -> float:
         return 0.0
 
 
+def _keyed(root: Path, job: str, fp: str | None = None):
+    """A switched space's repair tasks for `job` (and fingerprint): the task ledger holds them under
+    autofix:<job>:<fp>, and the overnight runner counts their failed checks (phase E)."""
+    import taskledger
+    prefix = f"autofix:{job}:" + (fp or "")
+    return [t for t in taskledger.state_of(_space(root))[0].values()
+            if str(t.get("key") or "").startswith(prefix)]
+
+
+def _switched_space(root: Path) -> bool:
+    import taskledger
+    try:
+        return taskledger.switched(_space(root))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def breaker(root: Path, job: str, fp: str, *, now_ms: float | None = None) -> dict:
     """{'open', 'attempts', 'usage_pause', 'since'} for one job and fingerprint.
 
@@ -206,6 +223,11 @@ def breaker(root: Path, job: str, fp: str, *, now_ms: float | None = None) -> di
 
     Items from before fingerprints existed are not counted: what they repaired
     cannot be told, so they neither open nor hold the breaker."""
+    if _switched_space(root):  # the runner's failure count on the keyed task is the breaker
+        tasks = _keyed(root, job, fp)
+        attempts = max((int(t.get("failures") or 0) for t in tasks if t["state"] not in ("DONE", "CANCELLED")),
+                       default=0)
+        return {"open": attempts >= BREAK_AFTER, "attempts": attempts, "usage_pause": False, "since": None}
     from ledger.fold import fold
     from ledger.hub import authoritative_events
 
@@ -255,6 +277,16 @@ def reset_breaker(root: Path, job: str, *, reason: str, actor: str | None = None
     from ledger.log import EventLog
     if not reason.strip():
         raise ValueError("a breaker reset needs a reason")
+    if _switched_space(root):  # fresh attempts on the open repair task, and a record in the log
+        import taskledger
+        writer = taskledger.writer_here(actor)
+        led = taskledger.Ledger(_space(root), writer)
+        for t in _keyed(root, job):
+            if t["state"] not in ("DONE", "CANCELLED"):
+                led.set(t["id"], failures=0, attempt=None, waiting_for=None,
+                        **({"state": "NEXT"} if t["state"] == "WAITING" else {}))
+        taskledger.Log(_space(root), writer).write("job.breaker_reset", {"job": job, "reason": reason})
+        return
     if actor is None:
         import actor_identity
         actor = actor_identity.this_actor()
@@ -272,6 +304,9 @@ def open_repair(root: Path, job: str, fp: str, since_ms: float | None = None) ->
 
     `since_ms` is when the job last passed (or the owner reset it): a repair left
     open from before that was about an earlier failure and blocks nothing."""
+    if _switched_space(root):
+        return next((t["id"] for t in sorted(_keyed(root, job, fp), key=lambda t: t["id"])
+                     if t["state"] not in ("DONE", "CANCELLED")), None)
     from ledger.fold import fold
     from ledger.hub import authoritative_events
     try:
@@ -567,6 +602,17 @@ def delegate(job, failures: list[str], rec: dict, *, root: Path,
     if dry:
         return "delegated", f"would delegate {iid} to {assignee}" + (f" then {then['assignee']}" if then else "")
 
+    if _switched_space(root):  # one repair per job and fingerprint, under its key
+        import taskledger
+        try:
+            tid, added = taskledger.Ledger(space, taskledger.writer_here(actor)).ensure(
+                title, key=f"autofix:{job.name}:{fp}", state="TODO", tags=["AI"], assignee=assignee, check=check,
+                body=body, requested_by=actor, job=job.name, machine=job.machine, contract_sha=sha,
+                fingerprint=fp, failure_class=klass, stage="merged" if then or check != verify else "verify",
+                route="dev")
+        except Exception as exc:  # noqa: BLE001 -- delegation must not break verification
+            return "refused", f"{type(exc).__name__}: {exc}"
+        return ("delegated", f"{tid} -> {assignee}") if added else ("exists", f"{tid} is still open for {job.name}")
     payload = {"id": iid, "title": title, "assignee": assignee,
                "check": check, "body": body, "requested_by": actor,
                "autofix": True, "job": job.name, "machine": job.machine,
