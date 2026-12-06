@@ -151,6 +151,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
+    standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
         if e["type"] not in ("create", "set"):
@@ -172,7 +173,10 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
         own = not is_person(who) and e["writer"] == made_by  # an agent's APPROVED_BY on a task it created
-        if (names_a_person(token, is_person) and not own) or (e["type"] == "set" and is_person(who)
+        resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
+        if token is not None or "approved_by" in data or "properties" in data:
+            standing = token
+        if (names_a_person(token, is_person) and not own and not resent) or (e["type"] == "set" and is_person(who)
                                                               and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at

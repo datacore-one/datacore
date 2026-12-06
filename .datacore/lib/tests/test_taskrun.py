@@ -779,3 +779,20 @@ def test_the_daily_canary_runs_without_a_persons_approval_and_nothing_else_does(
     stand = Stand()
     go([tmp_path], stand)
     assert sorted(stand.calls) == sorted([("rm -rf something", True), (title, False)])
+
+
+def test_an_agent_edit_that_resends_an_existing_approval_does_not_reapprove(tmp_path):
+    """Review B2 (verification after a2beb95a): a set replaces the whole properties drawer, so every property edit
+    re-sends APPROVED_BY. Only a newly written approval, or one a person sends, counts."""
+    agent_made = L.Ledger(tmp_path, "tris@hermes").add("Re-stamped", state="NEXT", tags=["AI"], assignee="miles",
+                                                       check="true", properties={"DONE_WHEN": "a"})
+    L.Ledger(tmp_path, OWNER).set(agent_made, properties={"DONE_WHEN": "a", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, MACHINE).set(agent_made, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    person_again = L.Ledger(tmp_path, "tris@hermes").add("Re-approved", state="NEXT", tags=["AI"], assignee="miles",
+                                                         check="true", properties={"DONE_WHEN": "a"})
+    L.Ledger(tmp_path, OWNER).set(person_again, properties={"DONE_WHEN": "a", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, MACHINE).set(person_again, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, OWNER).set(person_again, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Re-approved", False), ("Re-stamped", True)]
