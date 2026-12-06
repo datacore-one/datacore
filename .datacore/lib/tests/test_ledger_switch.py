@@ -418,3 +418,19 @@ def test_release_subscribers_never_fail_on_a_switched_space(tmp_path, monkeypatc
     switch(tmp_path)
     monkeypatch.setattr(ledger.log, "read_task_events", lambda space: ["a frozen old release"])
     assert list(S._read_task_events(tmp_path)) == []
+
+
+def test_a_sync_conflict_in_a_switched_space_files_one_task_under_its_key(tmp_path, monkeypatch):
+    import ledger_transport as T
+    import roster
+    switch(tmp_path)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    monkeypatch.setattr(roster, "owner", lambda: "gregor")
+    k = {"path": "org/inbox.org", "ours": "aaa111", "theirs": "bbb222", "merge": "ccc333", "how": "union"}
+    first = T.file_conflict_tasks(tmp_path, [dict(k)])
+    again = T.file_conflict_tasks(tmp_path, [dict(k)])
+    st = L.state_of(tmp_path)[0]
+    assert first == again and first[0] in st
+    t = st[first[0]]
+    assert t["title"].startswith("Resolve the sync conflict") and t["assignee"] == "gregor" and t.get("deadline")
+    assert not (tmp_path / ".datacore" / "events").exists()
