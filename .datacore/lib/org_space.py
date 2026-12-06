@@ -44,7 +44,8 @@ def ledger_space_for_file(raw) -> Path | None:
             org = parent.resolve(strict=True)
             if org != space / 'org' or not real.is_relative_to(org):
                 return None
-            return space if (space / '.datacore/events').is_dir() else None
+            import taskledger
+            return space if (space / '.datacore/events').is_dir() or taskledger.switched(space) else None
     except (OSError, ValueError, RuntimeError):
         return None
     return None

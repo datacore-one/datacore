@@ -1149,6 +1149,10 @@ def _claim_pass(argv, *, transport=_FROM_ENV) -> int:
             return 2
 
     space = args.space.resolve()
+    import taskledger
+    if taskledger.switched(space):  # phase E: the overnight runner over the task ledger runs this space
+        print(f"{space.name}: on the task ledger; taskrun runs it, the claim loop leaves it")
+        return 0
     from ledger.hub import authoritative_events, authoritative_state  # hub spaces: admission + policy
     # THE HUB FIRST (plan 2026-10-31, phase D2): its admitted log when it
     # answers -- a task delegated by day is claimable on the next tick with no

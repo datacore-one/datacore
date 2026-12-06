@@ -280,7 +280,7 @@ def _generated_target(file_path) -> bool:
     if space is None:
         return False
     from ledger_project_org import phase, ORG
-    return phase(space) == 1 and Path(file_path).resolve() == (space / ORG).resolve()
+    return phase(space) in (1, 2) and Path(file_path).resolve() == (space / ORG).resolve()
 
 
 def _readonly_space(args):
@@ -308,7 +308,8 @@ def _via_ledger(command, args, space, observe=()):
     with tempfile.TemporaryDirectory(prefix="org-readonly-") as d:
         scratch = Path(d) / space.name / "org" / real.name
         scratch.parent.mkdir(parents=True)
-        scratch.write_text(org_readonly.ledger_text(space), encoding="utf-8")
+        base = org_readonly.ledger_text(space)  # the text this edit starts from (review B4)
+        scratch.write_text(base, encoding="utf-8")
         scratch_args = copy.copy(args)
         scratch_args.file = str(scratch)
         scratch_args._generated_scratch = True
@@ -318,7 +319,7 @@ def _via_ledger(command, args, space, observe=()):
         creates = {}
         if out.get("_create_payload"):
             creates[out["id"]] = out.pop("_create_payload")
-        ledger = org_readonly.commit_text(space, scratch.read_text(encoding="utf-8"), creates=creates)
+        ledger = org_readonly.commit_text(space, scratch.read_text(encoding="utf-8"), creates=creates, base=base)
     out.pop("observed", None)
     out["ledger"] = ledger
     out["file"] = str(real)
@@ -382,6 +383,9 @@ def _ledger_emit(file_path, event_type, payload):
     from org_space import ledger_space_for_file
     space = ledger_space_for_file(file_path)
     if space is None:
+        return None
+    import taskledger
+    if taskledger.switched(space):  # its list changes only through the task ledger (_via_ledger); inbox stays text
         return None
     from ledger_project_org import phase, ORG
     # Determine authority before the optional Phase-0 mirror error boundary.
@@ -1271,6 +1275,37 @@ def _admit_to_generated(args, from_path, to_path):
     if not tid:
         return {"error": "the task has no :ID:; run ensure-ids on the source first"}
     space = ledger_space_for_file(to_path)
+    import taskledger
+    if taskledger.switched(space):  # phase E (review S1): the capture becomes a create in the task ledger
+        known = taskledger.state_of(space)[0].get(tid)
+        if known is not None and known["state"] in taskledger.FINAL:
+            return {"error": f"{tid} is already closed in the ledger ({known['state']}); left in {from_path.name}"}
+        parent = getattr(args, "parent_id", None)
+        if parent and parent not in taskledger.state_of(space)[0]:
+            return {"error": f"Parent ID not found: {parent}"}
+        if known is None:
+            import org_readonly
+            import uuid
+            subtree, todo = [], [node]  # the capture and every subtask under it (verification of S1)
+            while todo:
+                n = todo.pop(0)
+                if not n.id():
+                    ws.set_property(n, "ID", uuid.uuid4().hex)  # the ledger keys every task by its id
+                subtree.append(n)
+                todo = list(n.children) + todo
+            text = "\n".join(str(n._node) for n in subtree)
+            org_readonly._commit_taskledger(space, text if text.startswith("*") else "* " + text,
+                                            org_readonly.writer_here(), False, base="")
+            if tid not in taskledger.state_of(space)[0]:
+                return {"error": f"the ledger did not admit {tid}; left in {from_path.name}"}
+        if parent and taskledger.state_of(space)[0][tid].get("parent") != parent:
+            import org_readonly
+            taskledger.Ledger(space, org_readonly.writer_here()).set(tid, parent=parent)
+        ws.remove_node(node)
+        ws.save(from_path)
+        project_space(space)
+        return {"moved": True, "admitted": True, "id": tid, "heading": node.heading,
+                "from": str(from_path), "to": str(to_path)}
     item = authoritative_state(space).items.get(tid)
     if item is not None and item.status in ("dismissed", "archived", "verified"):
         return {"error": f"{tid} is already closed in the ledger ({item.status}); left in {from_path.name}"}

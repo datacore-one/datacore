@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import datetime
 import time
 
 sys.dont_write_bytecode = True
@@ -128,6 +129,21 @@ def check(root, per_space=None, budget_s=None):
             out_of_time = True
             result['spaces_unverified'] += 1
             note((space.path.name, 'could not check'))
+            continue
+        import taskledger
+        if taskledger.switched(space.path):  # the task ledger's one check (phase E): eight checkers became this
+            try:
+                problems = taskledger.check(space.path)
+            except (OSError, ValueError):
+                result['spaces_unverified'] += 1
+                note((space.path.name, 'could not check'))
+                continue
+            result['spaces_broken' if problems else 'spaces_verified'] += 1
+            week = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
+            warned = [e["data"].get("text", "") for e in taskledger.log_entries(space.path)
+                      if e["type"] == "warning" and str(e.get("at", "")) >= week]  # a warning stops nothing
+            note((space.path.name, 'broken' if problems else 'ok' if not warned else
+                  f"ok; {len(warned)} warning{'s' if len(warned) > 1 else ''} this week: {warned[-1]}"))
             continue
         events = space.path / '.datacore/events'
         witnesses = space.path / '.datacore/state/seq-hwm'

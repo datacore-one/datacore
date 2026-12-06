@@ -765,6 +765,9 @@ def authoritative_events(space_dir, events=None, *, registry_path=None, policy=N
     wrote. `events`: already read (`read_events(space_dir)`), else read here.
     `policy`: a `PolicyInputs`, a `ledger.policy.Policy`, or None (this
     installation's policy file and registry, read once, before the fold)."""
+    from ledger.log import _switched, LedgerSwitched
+    if _switched(space_dir):
+        raise LedgerSwitched(f"{space_dir} runs on the task ledger: read taskledger.state_of, not the old state")
     admitted, kw, _ = _authoritative(space_dir, events, registry_path=registry_path, policy=policy, now_ms=now_ms)
     return admitted, kw
 
@@ -831,6 +834,9 @@ def authoritative_state(space_dir, events=None, *, registry_path=None, policy=No
     sealed). In a hub space that is the active grantor's seal over admitted
     events, verified with the same inputs; an unverified seal raises
     `ValueError`, like `seal.settled_events`."""
+    from ledger.log import _switched, LedgerSwitched
+    if _switched(space_dir):
+        raise LedgerSwitched(f"{space_dir} runs on the task ledger: read taskledger.state_of, not the old state")
     from .fold import fold
     if events is None and not settled:
         # The live state folds task events only (plan phase C): telemetry has
