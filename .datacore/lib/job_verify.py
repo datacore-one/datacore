@@ -492,6 +492,14 @@ def _close_through_ledger(task_id: str) -> bool | None:
         from org_space import ledger_space_for_file
         from ledger_project_org import phase
         space = ledger_space_for_file(TASK_FILE)
+        if space is not None and phase(space) == 2:  # switched: close it through the task ledger's door
+            import taskledger
+            t = taskledger.state_of(space)[0].get(task_id)
+            if t is None:
+                return _adapter_complete(str(Path(TASK_FILE).with_name("inbox.org")), task_id)
+            if t["state"] not in ("DONE", "CANCELLED"):
+                taskledger.Ledger(space, taskledger.writer_here()).set(task_id, state="DONE")
+            return True
         if space is None or phase(space) != 1:
             return None
         from ledger.fold import fold

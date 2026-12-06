@@ -702,6 +702,8 @@ def repairs(root: Path) -> list[dict]:
     from ledger.fold import fold
 
     space = _space(root)
+    if _switched_space(root):
+        return _repairs_switched(space)
     try:
         # Admitted events and their fold (Codex re-audit finding 2; round-3
         # verdict): the claim/release scan below reads the same events as the
@@ -746,6 +748,41 @@ def repairs(root: Path) -> list[dict]:
             # one dates the item's creation.
             "opened_at": (item.history[0].split(" ", 1)[0] if item.history else None),
         })
+    return out
+
+
+def _hlc(iso: str | None, writer: str = "") -> str | None:
+    """The old ledger's time form (milliseconds.counter.writer), so the escalation rules read both ledgers."""
+    if not iso:
+        return None
+    import datetime
+    return f"{int(datetime.datetime.fromisoformat(iso).timestamp() * 1000):013d}.0000.{writer}"
+
+
+def _repairs_switched(space: Path) -> list[dict]:
+    """A switched space's repair tasks (key autofix:...) in the report's terms: the runner handing a task to a
+    person is 'given up' (dropped), DONE is done, CANCELLED is the owner's housekeeping."""
+    import taskledger
+    events = taskledger.load(space)[0]
+    last_at: dict = {}
+    for e in sorted(events, key=taskledger.order):
+        last_at[e["task"]] = e["at"]
+    out = []
+    for t in sorted(taskledger.state_of(space)[0].values(), key=lambda t: t["id"]):
+        if not str(t.get("key") or "").startswith("autofix:"):
+            continue
+        gave_up = t["state"] == "WAITING" and str(t.get("waiting_for") or "").startswith("a person: the check failed")
+        if gave_up or t["state"] in ("DONE", "CANCELLED"):
+            status, kind = "dismissed", ("dropped" if gave_up else "done" if t["state"] == "DONE" else "housekeeping")
+        elif t["state"] == "REVIEW":
+            status, kind = "completed", None
+        else:
+            status, kind = ("claimed" if t.get("holder") else "created"), None
+        out.append({"id": t["id"], "status": status, "waiting_on_owner": False, "closed_kind": kind,
+                    "closed_reason": t.get("waiting_for") if gave_up else None, "job": t.get("job", ""),
+                    "stage": t.get("stage", ""), "assignee": t.get("assignee", ""), "owner": t.get("holder"),
+                    "closed_at": _hlc(last_at.get(t["id"])) if status == "dismissed" else None,
+                    "opened_at": _hlc(t.get("created"))})
     return out
 
 
@@ -867,6 +904,14 @@ def recovered_since(root: Path, job: str, closed_hlc: str | None) -> bool:
         closed_ms = float(str(closed_hlc).split(".")[0])
     except (ValueError, TypeError):
         return False
+    if _switched_space(root):  # passes since the switch are in the task ledger's log
+        import datetime
+        import taskledger
+        for entry in taskledger.log_entries(_space(root)):
+            data = entry.get("data") or {}
+            if (data.get("metric") == "job.verify" and data.get("job") == job and data.get("ok")
+                    and datetime.datetime.fromisoformat(entry["at"]).timestamp() * 1000 > closed_ms):
+                return True
     events = _space(root) / ".datacore" / "events"
     for f in events.glob("*.jsonl") if events.is_dir() else []:
         try:

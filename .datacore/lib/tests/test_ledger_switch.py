@@ -371,3 +371,31 @@ def test_cadence_runs_in_a_switched_space_are_read_from_its_log(tmp_path):
     L.Log(space, "winston@box").write("metric.attest", {"metric": "cadence.run", "duty": "other"})
     runs = C._attests(space, "miles", "cadence.run")
     assert [p["duty"] for _, p in runs] == ["risk-review"]
+
+
+def test_autofix_escalates_a_given_up_repair_until_the_job_recovers(tmp_path, monkeypatch):
+    import jobs.autofix as A
+    switch(tmp_path)
+    monkeypatch.setattr(A, "_space", lambda root: tmp_path)
+    monkeypatch.setattr(A, "_acked", lambda: set())
+    led = L.Ledger(tmp_path, "mac@mac")
+    tid, _ = led.ensure("Repair nightly-x", key="autofix:nightly-x:fp1", assignee="miles", job="nightly-x")
+    L.Ledger(tmp_path, "miles@dayshift").set(tid, state="WAITING", waiting_for="a person: the check failed 3 times (y)")
+    reps = A.repairs(tmp_path)
+    assert [(r["id"], r["status"], r["closed_kind"]) for r in reps] == [(tid, "dismissed", "dropped")]
+    assert any("gave up" in e for e in A.escalations(tmp_path))
+    L.Log(tmp_path, "miles@dayshift").write("metric.attest", {"metric": "job.verify", "job": "nightly-x",
+                                                              "ok": True, "failures": []})
+    assert A.escalations(tmp_path) == []
+
+
+def test_job_verify_closes_a_passing_jobs_task_in_a_switched_space(tmp_path, monkeypatch):
+    import job_verify as V
+    switch(tmp_path)
+    (tmp_path / "org").mkdir(exist_ok=True)
+    (tmp_path / "org" / "next_actions.org").write_text("")
+    monkeypatch.setattr(V, "TASK_FILE", str(tmp_path / "org" / "next_actions.org"))
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    t = L.Ledger(tmp_path, "gregor@mac").add("Make nightly-x pass", state="NEXT")
+    assert V._close_through_ledger(t) is True
+    assert L.state_of(tmp_path)[0][t]["state"] == "DONE"
