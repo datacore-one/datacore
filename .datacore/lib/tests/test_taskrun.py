@@ -736,3 +736,16 @@ def test_no_git_call_can_stop_at_a_prompt(monkeypatch, tmp_path):
     L.git(tmp_path, "status", check=False)
     assert len(seen) == 2
     assert all(t and p == "0" and "BatchMode=yes" in s for t, p, s in seen)
+
+
+def test_a_task_for_the_old_hourly_runner_is_taskruns(tmp_path):
+    """Found by the meridian rehearsal (6 December): 20 open AI tasks name runner 'nightshift', the old name of
+    Miles's hourly run, which taskrun replaces. Another runner's task stays someone else's."""
+    t = L.Ledger(tmp_path, OWNER).add("Cadence for the hourly run", state="NEXT", tags=["AI"], runner="nightshift")
+    u = L.Ledger(tmp_path, OWNER).add("Assigned to the hourly run", state="NEXT", tags=["AI"], assignee="nightshift",
+                                      runner="nightshift")  # what meridian's 20 actually carry
+    L.Ledger(tmp_path, OWNER).add("Another runner's", state="NEXT", tags=["AI"], runner="market-phase")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Assigned to the hourly run", False), ("Cadence for the hourly run", False)]
+    assert state(tmp_path)[t]["state"] == state(tmp_path)[u]["state"] == "REVIEW"

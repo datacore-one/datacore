@@ -75,10 +75,19 @@ def readable(state, refused):
     return out
 
 
+OLD_RUNNER = "nightshift"  # the old name of the agent's hourly run, which taskrun replaces
+
+
+def is_mine(t, agent):
+    """Assigned to this agent, or (unassigned) to the hourly run it replaces (meridian rehearsal, 6 December)."""
+    assignee = t.get("assignee")
+    return assignee == agent or assignee == OLD_RUNNER or (not assignee and t.get("runner") == OLD_RUNNER)
+
+
 def query(state, agent, today, refused=None):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
     return sorted((t for t in readable(state, [] if refused is None else refused)
-                   if t.get("assignee") == agent and free(t, today)), key=order)
+                   if is_mine(t, agent) and free(t, today)), key=order)
 
 
 def safe(is_person):
@@ -262,7 +271,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     now_ = L.state_of(space)[0][tid]
     if now_["holder"] != writer:
         return {**out, "outcome": "taken"}, False
-    if not (now_.get("assignee") == agent and free({**now_, "holder": None}, today)):  # changed since the query
+    if not (is_mine(now_, agent) and free({**now_, "holder": None}, today)):  # changed since the query
         led.release(tid)
         return {**out, "outcome": "taken"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
@@ -387,7 +396,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 release_left_over(space, writer, rec)
             for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
                 state, events = L.state_of(space)[0], L.load(space)[0]
-                mine = [t for t in readable(state, []) if t.get("assignee") == agent and t["state"] in OPEN]
+                mine = [t for t in readable(state, []) if is_mine(t, agent) and t["state"] in OPEN]
                 for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
                     L.Ledger(space, writer).set(t["id"], assignee=agent)
                     rec["adopted"].append(t["id"])
