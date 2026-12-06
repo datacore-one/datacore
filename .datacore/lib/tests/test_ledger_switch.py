@@ -555,3 +555,13 @@ def test_switching_back_carries_every_change_made_while_switched(tmp_path, monke
     items = fold(read_task_events(space)).items
     assert items["a1"].title == "Kept, renamed" and org_task_state(items["b1"]) == "DONE"
     assert org_task_state(items["d1"]) == "NEXT" and c in items
+
+
+def test_a_folder_that_is_not_a_git_repository_is_never_synced_and_nothing_is_moved(tmp_path):
+    """Found by the reviewed runner's trial: sync set a writer's file aside in a non-git folder, then failed."""
+    L.Ledger(tmp_path, "gregor@mac").add("Stays where it is", state="NEXT")
+    out = L.cycle(tmp_path, writer="miles@mac")
+    assert out["refused"] and out["synced"] == []
+    r = L.sync(tmp_path, "miles@mac")
+    assert r["problems"] and not (tmp_path / "ledger-refused").exists()
+    assert "Stays where it is" in (tmp_path / L.DIR / "gregor@mac.jsonl").read_text()

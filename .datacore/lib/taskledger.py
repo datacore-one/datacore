@@ -506,6 +506,10 @@ def safe_to_sync(repo, online=True):
     return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
 
 
+def is_work_tree(repo):
+    return Path(repo).is_dir() and _out(repo, "rev-parse", "--is-inside-work-tree") == "true"
+
+
 def changed_writers(repo):
     """Writers whose own ledger file or log folder changed here and is not committed yet."""
     status = _out(repo, "status", "--porcelain", "--untracked-files=all", "--", DIR, "log") or ""
@@ -522,6 +526,8 @@ def changed_writers(repo):
 def cycle(repo, online=True, writer=None):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
     the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
+    if not is_work_tree(repo):
+        return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": []}
     why = safe_to_sync(repo, online)
     if why:
         return {"synced": [], "refused": why, "problems": []}
@@ -560,6 +566,9 @@ def sync(repo, writer, online=True):
     """Commit your own file, then (when online) merge and push. Returns what happened."""
     repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
     result = {"pushed": False, "merged": False, "repaired": False, "refused": [], "problems": []}
+    if not is_work_tree(repo):  # nothing is moved or committed in a folder git does not hold
+        result["problems"].append(f"{repo} is not a git work tree")
+        return result
     head = "HEAD" if has(repo, "HEAD") else None
     before, now = (tree(repo, head) if head else {}), tree(repo, None)
 
