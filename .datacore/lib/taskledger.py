@@ -288,6 +288,12 @@ def render(state, header="", now=None):
 
 # --- one door in --------------------------------------------------------------
 
+def printed(repo, header=""):
+    """The space's list as of now: open tasks and those closed in the last day. The one printer of every caller."""
+    return render(state_of(repo)[0], header=header,
+                  now=datetime.datetime.now(datetime.timezone.utc).isoformat())
+
+
 def visible_clock(repo):
     """Highest clock visible. A writer's clock only rises along its file, so
     the last complete line of each file is enough."""
@@ -621,7 +627,7 @@ def main(argv=None):
         print(json.dumps(state[args.task] if args.task else state, indent=1, sort_keys=True))
         return 0
     if args.cmd == "print":
-        text = render(state_of(repo)[0], header=args.header)
+        text = printed(repo, header=args.header)
         if args.out:  # one step: a reader never sees half a list
             tmp = Path(args.out).with_name(f".{Path(args.out).name}.{os.getpid()}.tmp")
             tmp.write_text(text)

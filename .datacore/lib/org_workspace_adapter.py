@@ -280,7 +280,7 @@ def _generated_target(file_path) -> bool:
     if space is None:
         return False
     from ledger_project_org import phase, ORG
-    return phase(space) == 1 and Path(file_path).resolve() == (space / ORG).resolve()
+    return phase(space) in (1, 2) and Path(file_path).resolve() == (space / ORG).resolve()
 
 
 def _readonly_space(args):
@@ -382,6 +382,9 @@ def _ledger_emit(file_path, event_type, payload):
     from org_space import ledger_space_for_file
     space = ledger_space_for_file(file_path)
     if space is None:
+        return None
+    import taskledger
+    if taskledger.switched(space):  # its list changes only through the task ledger (_via_ledger); inbox stays text
         return None
     from ledger_project_org import phase, ORG
     # Determine authority before the optional Phase-0 mirror error boundary.

@@ -185,6 +185,10 @@ def switch_off(space) -> tuple[int, str]:
 
 def ledger_text(space) -> str:
     """The list exactly as a projection would write it now (the adapter's scratch)."""
+    import taskledger
+    if taskledger.switched(space):
+        from ledger_project_org import taskledger_text
+        return taskledger_text(Path(space))
     from ledger_project_org import rendered
     return rendered(Path(space), as_of=time.time())
 
@@ -222,6 +226,9 @@ def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict
     rather than the file on disk. Then the list is regenerated from the ledger.
     """
     space = Path(space).resolve()
+    import taskledger
+    if taskledger.switched(space):
+        return _commit_taskledger(space, text, writer_here(actor), dry_run)
     actor = actor or _this_actor()
     from ledger.hub import authoritative_state
     from ledger.log import EventLog
@@ -248,6 +255,64 @@ def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict
     result = sync_generated(space, authoritative_state(space), actor, dry_run, current_text=text)
     result["created"] = len(created)
     if not dry_run:
+        result["projection"] = project_space(space)
+    return result
+
+
+def writer_here(actor=None):
+    """The task tools' writer on the task ledger: $DATACORE_LEDGER_WRITER, else this host's actor @ this machine."""
+    import os
+    import socket
+    if not actor and os.environ.get("DATACORE_LEDGER_WRITER"):
+        return os.environ["DATACORE_LEDGER_WRITER"]
+    actor = actor or _this_actor()
+    return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+
+
+_SKIP_PROPS = {"ID", "CREATED"}  # printed by the ledger itself, never set
+
+
+def _fields_of(text):
+    """id -> the fields a task tool can change, read back from a printed list (one normal form for both sides)."""
+    ws, _path = _ws_from_text(text)
+    out = {}
+    for node in ws.all_nodes():
+        tid = node.get_property("ID")
+        if not tid or not node.todo:
+            continue
+        props = {k: v for k, v in (node.properties or {}).items() if k not in _SKIP_PROPS}
+        out[tid] = {"title": node.heading, "state": node.todo, "priority": node.priority or None,
+                    "tags": sorted(node.tags or []) or None, "scheduled": _date(node.scheduled) if node.scheduled else None,
+                    "deadline": _date(node.deadline) if node.deadline else None,
+                    "body": (node.body or "").strip() or None, "properties": props or None,
+                    "parent": _parent_id(node)}
+    return out
+
+
+def _commit_taskledger(space, text, writer, dry_run):
+    """A switched space: what the edited list changes becomes the task ledger's create and set, nothing else."""
+    import taskledger
+    from ledger_project_org import project_space, taskledger_text
+    before, after = _fields_of(taskledger_text(space)), _fields_of(text)
+    known = taskledger.state_of(space)[0]
+    led = taskledger.Ledger(space, writer)
+    created = updated = 0
+    for tid, fields in after.items():
+        if tid not in known:
+            if not dry_run:
+                led.append("create", tid, taskledger.dates({k: v for k, v in fields.items() if v is not None}))
+            created += 1
+            continue
+        old = before.get(tid, {})
+        change = {k: v for k, v in fields.items() if old.get(k) != v}
+        if change:
+            if not dry_run:
+                led.set(tid, **change)
+            updated += 1
+    result = {"created": created, "updated": updated, "dismissed": 0, "writer": writer}
+    if dry_run:
+        result["dry_run"] = True
+    else:
         result["projection"] = project_space(space)
     return result
 

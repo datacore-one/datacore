@@ -150,6 +150,14 @@ def _with_org_header(space: Path, target: Path, text: str, *, remember: bool = T
     return "\n".join(header + [note] + body) + "\n"
 
 
+def taskledger_text(space: Path) -> str:
+    """A switched space's list, printed by the task ledger with the space's authored header."""
+    import taskledger
+    header_file = Path(space) / HEADER_COPY
+    header = header_file.read_text().rstrip("\n") if header_file.exists() else ""
+    return taskledger.printed(space, header=header)
+
+
 def phase(space: Path) -> int:
     """0 authored, 1 the old ledger, 2 the task ledger (taskledger.switched: the one place the switch is read)."""
     import taskledger
@@ -167,13 +175,10 @@ def phase(space: Path) -> int:
 @serialized
 def project_space(space: Path, force: bool = False, adopt_org: bool = False) -> str:
     if phase(space) == 2:  # switched: the task ledger prints its own list, read-only
-        import taskledger
-        header_file = space / HEADER_COPY
-        header = header_file.read_text().rstrip("\n") if header_file.exists() else ""
         target = space / ORG
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        tmp.write_text(taskledger.render(taskledger.state_of(space)[0], header=header))
+        tmp.write_text(taskledger_text(space))
         os.replace(tmp, target)
         return "printed by taskledger (switched to the task ledger)"
     if phase(space) != 1:
