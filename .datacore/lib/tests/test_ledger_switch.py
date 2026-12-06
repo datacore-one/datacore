@@ -451,3 +451,23 @@ def test_the_git_relay_holds_back_a_broken_or_rewritten_task_ledger(tmp_path):
     g("add", "--", str(path))
     g("commit", "-q", "-m", "rewrite")
     assert G.publication_forks(space, g("rev-parse", "HEAD").stdout.strip(), base)
+
+
+def test_hermes_files_a_delegation_into_a_switched_space_through_the_door(tmp_path, monkeypatch):
+    import hermes_plugin as H
+    import delegation_watch
+    space = tmp_path / "2-datacore"
+    switch(space)
+    (space / ".datacore" / "config.yaml").write_text("{}\n")
+    (space / "org").mkdir()
+    monkeypatch.setattr(H, "identity", lambda refresh=False: {"ok": True, "actor": "tris"})
+    monkeypatch.setattr(H, "_lib", lambda: True)
+    monkeypatch.setattr(H, "_root", lambda: tmp_path)
+    monkeypatch.setattr(H, "_publish_soon", lambda space_dir: None)
+    monkeypatch.setattr(delegation_watch, "listening_problem", lambda *a, **k: None)
+    out = H.delegate_handler(space="2-datacore", title="Write the weekly note", assignee="miles",
+                             done_when="the weekly note exists", check="test -s 0-inbox/weekly-note.md && grep -qi 'open decisions' 0-inbox/weekly-note.md && test $(grep -c '^- ' 0-inbox/weekly-note.md) -ge 3")
+    assert out.startswith("appended"), out
+    (t,) = [t for t in L.state_of(space)[0].values()]
+    assert t["title"] == "Write the weekly note" and t["assignee"] == "miles" and t["created_by"].startswith("tris@")
+    assert not (space / ".datacore" / "events").exists()
