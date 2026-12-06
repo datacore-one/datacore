@@ -129,6 +129,17 @@ def check(root, per_space=None, budget_s=None):
             result['spaces_unverified'] += 1
             note((space.path.name, 'could not check'))
             continue
+        import taskledger
+        if taskledger.switched(space.path):  # the task ledger's one check (phase E): eight checkers became this
+            try:
+                problems = taskledger.check(space.path)
+            except (OSError, ValueError):
+                result['spaces_unverified'] += 1
+                note((space.path.name, 'could not check'))
+                continue
+            result['spaces_broken' if problems else 'spaces_verified'] += 1
+            note((space.path.name, 'broken' if problems else 'ok'))
+            continue
         events = space.path / '.datacore/events'
         witnesses = space.path / '.datacore/state/seq-hwm'
         # Task logs and the per-space telemetry logs (decision 3): both history.

@@ -205,3 +205,30 @@ def test_the_watcher_finds_gaps_in_a_switched_space(tmp_path):
     assert by == {nobody: "no_assignee", waiting: "not_picked_up", held: "stuck", gave: "gave_up"}
     rows = W.who_has_what(W.states(root)[0], now_ms=int(later.timestamp() * 1000))
     assert {r["id"] for r in rows} >= {waiting, held}
+
+
+def test_continue_finds_continuation_tasks_in_a_switched_space(tmp_path):
+    import continuation_tasks as C
+    switch(tmp_path)
+    t = L.Ledger(tmp_path, "gregor@mac").add("Resume the switch", state="NEXT", tags=["continuation"],
+                                            properties={"BOOTSTRAP": "read the phase E report"})
+    L.Ledger(tmp_path, "gregor@mac").add("Not a continuation", state="NEXT", tags=["x"])
+    found = C.from_ledger(tmp_path)
+    assert [(f["id"], f["bootstrap"], f["state"]) for f in found] == [(t, "read the phase E report", "NEXT")]
+
+
+def test_ledger_health_judges_a_switched_space_by_the_task_ledgers_check(tmp_path):
+    import ledger_health as H
+    space = tmp_path / "2-datacore"
+    switch(space)
+    (space / ".datacore" / "config.yaml").write_text("{}\n")  # every real space has one; discovery needs it
+    L.Ledger(space, "gregor@mac").add("A task", state="NEXT")
+    L.Ledger(space, "gregor@mac").add("A second task", state="NEXT")  # a change shows in the next line's link
+    rows = []
+    r = H.check(tmp_path, per_space=rows)
+    assert r["ok"] is True and r["spaces_verified"] == 1 and ("2-datacore", "ok") in rows
+    path = space / L.DIR / "gregor@mac.jsonl"
+    path.write_text(path.read_text().replace("A task", "A changed task"))  # a changed line breaks the chain
+    rows = []
+    r = H.check(tmp_path, per_space=rows)
+    assert r["ok"] is False and ("2-datacore", "broken") in rows

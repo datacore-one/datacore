@@ -25,6 +25,13 @@ TAG = "continuation"
 
 
 def from_ledger(space: Path) -> list[dict]:
+    import taskledger
+    if taskledger.switched(space):  # the task ledger (phase E)
+        return sorted(({"source": "ledger", "space": space.name, "id": t["id"], "state": t["state"],
+                        "title": t.get("title"), "scheduled": t.get("scheduled") or "",
+                        "bootstrap": (t.get("properties") or {}).get("BOOTSTRAP", "")}
+                       for t in taskledger.state_of(space)[0].values()
+                       if TAG in (t.get("tags") or []) and t["state"] in OPEN), key=lambda t: t["scheduled"])
     found = []
     for item in authoritative_state(space).items.values():
         p = item.payload or {}
