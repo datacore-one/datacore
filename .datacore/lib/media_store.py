@@ -60,6 +60,10 @@ def move(path: Path | str) -> Path:
     rel = path.relative_to(space)
     if rel.parts[0] == "media":
         raise MediaError(f"{path} is already in media/")
+    if rel.parts[0] in ("ledger", "log") or rel.parts[:2] == (".datacore", "events"):
+        # Ledger data stays in git: moved, its history leaves git and new writes land in the ignored copy
+        # (the plur space's old-ledger event files, 22 November 2026).
+        raise MediaError(f"{path} is ledger data; it never moves to media/")
     dest = space / "media" / rel
     if dest.exists() or dest.is_symlink():
         raise MediaError(f"{dest} already exists; nothing moved")

@@ -116,3 +116,16 @@ def test_backup_ends_with_one_summary_line_for_the_job_verifier(tmp_path, capsys
     missing.write_text("")
     media_store.backup(root, str(missing), host="mac")
     assert capsys.readouterr().out.strip().splitlines()[-1].startswith("media_store: FAILED 1 of 1")
+
+
+def test_move_refuses_ledger_data(tmp_path):
+    """The plur space's old-ledger event files were moved into media/ on 22 November 2026: the history left git and
+    new events landed only in the ignored copy. Ledger data (old events, the task ledger, its log) never moves."""
+    space = _space(tmp_path)
+    for rel in (".datacore/events/mac.jsonl", "ledger/mac@mac.jsonl", "log/mac@mac/2026-12.jsonl"):
+        f = space / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{}\n")
+        with pytest.raises(media_store.MediaError):
+            media_store.move(f)
+        assert f.is_file() and not f.is_symlink()
