@@ -18,7 +18,7 @@ CSS next:
   AA badly (cyan 1.73:1), so links use the accent_on_light set. The display set
   stays for decorative fills, where no contrast floor applies.
 
-Pagination is Paged.js (vendored at .datacore/assets/vendor/), because Chrome
+Pagination is Paged.js (fetched once, pinned by checksum, into ~/.cache/datacore/vendor/), because Chrome
 alone cannot do @page margin boxes and therefore cannot number pages. Printing is
 Chrome headless — no Node, no browse daemon, nothing that has to be running.
 
@@ -47,7 +47,28 @@ from spaces import space_for  # noqa: E402
 PRODUCT = ROOT / space_for("product", ROOT, "0-personal")
 BRAND = PRODUCT / "1-tracks/comms/brand"
 FONT = PRODUCT / "2-projects/website/scripts/Outfit.ttf"
-PAGEDJS = ROOT / ".datacore/assets/vendor/paged.polyfill.js"
+PAGEDJS = Path.home() / ".cache/datacore/vendor/paged.polyfill.js"
+PAGEDJS_URL = "https://unpkg.com/pagedjs@0.4.3/dist/paged.polyfill.js"
+PAGEDJS_SHA256 = "f59f361802416c770d549a647958649af2cf6601999924bc00e4f507dad5269f"
+
+
+def ensure_pagedjs() -> Path:
+    """Paged.js 0.4.3, fetched on first use and checked against its pinned sha256. Not vendored in the repo: the
+    bundle trips the commit hook's secret and path scanners (pagination 'breakToken', upstream build paths)."""
+    import hashlib
+    import urllib.request
+    def ok(path):
+        return path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == PAGEDJS_SHA256
+    if not ok(PAGEDJS):
+        PAGEDJS.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PAGEDJS.with_suffix(".part")
+        with urllib.request.urlopen(PAGEDJS_URL, timeout=60) as r:
+            tmp.write_bytes(r.read())
+        if not ok(tmp):
+            tmp.unlink(missing_ok=True)
+            raise SystemExit(f"Paged.js from {PAGEDJS_URL} does not match its pinned checksum; not used")
+        tmp.replace(PAGEDJS)
+    return PAGEDJS
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 PAGE_SIZES = {"a4": "A4", "letter": "letter"}
@@ -375,9 +396,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if not PAGEDJS.exists():
-        sys.exit(f"Paged.js missing: {PAGEDJS}\n  curl -L -o {PAGEDJS} "
-                 "https://unpkg.com/pagedjs@0.4.3/dist/paged.polyfill.js")
+    ensure_pagedjs()
     if shutil.which("python3") is None:
         sys.exit("python3 required")
     main()
