@@ -7,7 +7,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import knowledge_commit
-import ledger_publish_safe
 from git_publication import push_arguments
 
 
@@ -252,47 +251,6 @@ def test_automatic_publication_does_not_initialize_a_new_remote_with_old_history
     assert git(new, 'for-each-ref', '--format=%(refname)', 'refs/heads/') == ''
     assert (repo / 'journal/note.md').exists()
     assert git(origin, 'rev-parse', 'main') != git(repo, 'rev-parse', 'HEAD')
-
-
-def test_machine_publisher_cannot_push_an_unrelated_matching_branch(tmp_path):
-    repo, origin = fixture(tmp_path)
-    git(repo, 'checkout', '-qb', 'private-work')
-    git(repo, 'push', '-q', 'origin', 'private-work')
-    before = git(origin, 'rev-parse', 'private-work')
-    (repo / 'private.txt').write_text('Unreviewed content.\n')
-    git(repo, 'add', '--', 'private.txt')
-    git(repo, 'commit', '-qm', 'unreviewed local work')
-    git(repo, 'checkout', '-q', 'main')
-    machine = repo / '.datacore/events/fixture.jsonl'
-    machine.parent.mkdir(parents=True)
-    machine.write_text('{"fixture": true}\n')
-    git(repo, 'config', 'push.default', 'matching')
-    status, detail = ledger_publish_safe.publish(repo, ['.datacore/events/fixture.jsonl'])
-    assert status == 'ok', detail
-    assert git(origin, 'rev-parse', 'private-work') == before
-
-
-def test_machine_publisher_pins_the_history_it_actually_validated(tmp_path, monkeypatch):
-    repo, origin = fixture(tmp_path)
-    machine = repo / '.datacore/events/fixture.jsonl'
-    machine.parent.mkdir(parents=True)
-    machine.write_text('{"fixture": true}\n')
-    validate = ledger_publish_safe._outgoing_is_machine_only
-    captured = None
-    def interleave(space, source=None, upstream=None):
-        nonlocal captured
-        result = validate(space, source, upstream)
-        if source is not None:
-            captured = source
-            (repo / 'private-later.txt').write_text('Not reviewed.\n')
-            git(repo, 'add', '--', 'private-later.txt')
-            git(repo, 'commit', '-qm', 'later independent work')
-        return result
-    monkeypatch.setattr(ledger_publish_safe, '_outgoing_is_machine_only', interleave)
-    assert ledger_publish_safe.publish(repo, ['.datacore/events/fixture.jsonl'])[0] == 'ok'
-    assert captured and git(origin, 'rev-parse', 'main') == captured
-    assert (repo / 'private-later.txt').exists()
-    assert 'private-later.txt' not in git(origin, 'ls-tree', '--name-only', 'main')
 
 
 def test_explicit_lease_rejects_a_new_remote_owner(tmp_path):

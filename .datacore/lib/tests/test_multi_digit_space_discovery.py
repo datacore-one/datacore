@@ -71,23 +71,6 @@ def test_hook_discover_spaces_default_pattern(root, monkeypatch):
     assert ".datacore" not in found
 
 
-def test_ledger_seal_spaces(root):
-    import ledger_seal
-    assert _names(ledger_seal._spaces(root)) == {"9-a", "10-b"}
-
-
-def test_ledger_invariants_spaces(root):
-    import ledger_invariants
-    assert _names(ledger_invariants._spaces(root)) == {"9-a", "10-b"}
-
-
-def test_ledger_union_spaces(root):
-    (root / "10-b" / ".datacore" / "events" / "tester.jsonl").write_text("{}\n")
-    (root / "9-a" / ".datacore" / "events" / "tester.jsonl").write_text("{}\n")
-    from ledger.union import ledger_spaces
-    assert _names(ledger_spaces(root)) == {"9-a", "10-b"}
-
-
 def test_knowledge_lint_spaces(root):
     import knowledge_lint
     assert _names(knowledge_lint._spaces(root)) == {"9-a", "10-b"}

@@ -240,8 +240,8 @@ class Executor:
             # the claim runner wrote for a follow-up. Set for every executed task,
             # overriding any ambient value. A run with no claimed item keeps
             # whatever it inherited.
-            from claim_gate import recorded_hops
-            env["DATACORE_HOPS"] = str(recorded_hops(task) + 1)
+            hops = (task or {}).get("hops", 0)
+            env["DATACORE_HOPS"] = str((hops if type(hops) is int and hops >= 0 else 0) + 1)
         return env
 
     def _invoke(self, prompt: str, timeout_s: int) -> tuple[str, int]:

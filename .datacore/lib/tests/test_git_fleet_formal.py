@@ -251,54 +251,6 @@ def test_in_progress_detects_every_layout(tmp_path):
 
 # ── (3) state_loop_rollout writes under the declared actor ──────────────────
 
-def _legacy_space(root: Path) -> Path:
-    from ledger.log import EventLog   # the old event ledger: state_loop_rollout's own subject
-    space = root / '0-space'
-    (space / 'org').mkdir(parents=True)
-    EventLog(space, 'seed').append('item.create', {'id': 'a', 'title': 't', 'state': 'WORKING'})
-    return space
-
-
-def test_rollout_appends_as_this_actor_not_the_hostname(tmp_path, monkeypatch):
-    """Two hosts sharing a short hostname (two cloud VMs both called `ubuntu`)
-    but declaring different actors. Filed under the hostname, both append
-    `ubuntu.jsonl` seq 0 with different hashes: a fork the moment they merge."""
-    import socket
-    import state_loop_rollout as roll
-    from ledger.log import read_events
-    monkeypatch.setattr(socket, 'gethostname', lambda: 'ubuntu.cloud.internal')
-    written = {}
-    for actor in ('alpha', 'beta'):
-        monkeypatch.setenv('DATACORE_ACTOR', actor)
-        space = _legacy_space(tmp_path / actor)
-        roll.migrate_ledger(space, execute=True)
-        written[actor] = {(e.actor, e.seq): e.hash for e in read_events(space)
-                          if e.actor != 'seed'}
-    assert set(written['alpha']) == {('alpha', 0)}, written
-    assert set(written['beta']) == {('beta', 0)}, written
-    shared = written['alpha'].keys() & written['beta'].keys()
-    assert not shared, 'two hosts must never write the same (actor, seq)'
-
-
-def test_rollout_commit_refuses_to_push_a_ledger_fork(fleet, monkeypatch, capsys):
-    """--commit pushes HEAD after `pull`; it now applies the same publication
-    check as git_relay and git_fleet_sync."""
-    import state_loop_rollout as roll
-    local = fleet['local']
-    (local / 'org').mkdir()
-    (local / 'org' / 'next.org').write_text('* WORKING thing\n')
-    _write_log(local, _alt_chain(fleet['tmp'], _log_lines(local)[:2], 3, 'z'))
-    git(local, 'add', '-A')
-    git(local, 'commit', '-qm', 'local rewrite + legacy org file')
-    before = _origin_log(fleet)
-    (local / 'org' / 'next.org').write_text('* WORKING thing again\n')
-    monkeypatch.setattr(sys, 'argv', ['state_loop_rollout.py', '--data-dir',
-                                      str(fleet['data']), '--commit'])
-    roll.main()
-    out = capsys.readouterr().out
-    assert _no_fork_on_origin(fleet, before), out
-    assert 'REFUSED' in out
-
 
 # ── (4) cron_install reconcile ──────────────────────────────────────────────
 
