@@ -190,7 +190,7 @@ def check_config(rep: Report) -> None:
 # ── DIP-0037/0038: grounded briefings + action loop ─────────────────────────
 def check_briefing(rep: Report) -> None:
     need = {"0037": [LIB / "briefing" / "fact_table.py", LIB / "briefing" / "render.py"],
-            "0038": [LIB / "briefing" / "actions.py", LIB / "ledger" / "policy.py"]}
+            "0038": [LIB / "taskrun.py", LIB / "approvals_policy.py"]}
     for dip, paths in need.items():
         missing = [p.name for p in paths if not p.exists()]
         rep.add(dip, "modules", not missing,
