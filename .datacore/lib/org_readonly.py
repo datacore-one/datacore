@@ -455,8 +455,11 @@ def _save_edit(space, text) -> Path:
 
 def restore(space) -> str:
     """Print the ledger's list over the file. Only after the file was saved."""
-    from ledger_project_org import ORG, project_space
+    from ledger_project_org import ORG, _last_print, project_space
     space = Path(space).resolve()
+    last = _last_print(space)
+    if last and last.exists() and (space / ORG).exists():
+        last.write_text((space / ORG).read_text())  # a refused edit is restored, never read back by the print
     project_space(space)
     if enabled(space):
         lock(space / ORG)
@@ -499,6 +502,7 @@ def hook(space, *, apply=False, quiet=False, out=print) -> int:
             out(f"{len(commands)} command(s) wait; run: python3 {LIB / 'org_readonly.py'} hook --space {space} --apply")
         return 2 if refusals else 1
     failed = 0
+    restored = restore(space)  # first (the edit is saved): the print after a command reads hand edits back
     for argv in commands:
         try:
             result = _run_adapter(argv)
@@ -507,7 +511,8 @@ def hook(space, *, apply=False, quiet=False, out=print) -> int:
         if isinstance(result, dict) and result.get("error"):
             failed += 1
             out(f"FAILED {_cmd(*argv)}: {result['error']} (edit saved to {saved})")
-    out(restore(space) + (f"; your edit is saved to {saved}" if saved else ""))
+    lock(target)
+    out(restored + (f"; your edit is saved to {saved}" if saved else ""))
     return 2 if (refusals or failed) else 0
 
 

@@ -187,3 +187,20 @@ def test_with_no_operations_agent_and_no_assignee_the_run_is_refused(tmp_path, m
     with pytest.raises(SystemExit) as e:
         canary.main(["--run", "--space", str(tmp_path)])
     assert e.value.code == 2
+
+
+def test_a_run_pushes_its_input_so_the_hourly_cycle_is_not_blocked(tmp_path):
+    """6 December 2026: in a space on the task ledger the hourly cycle refuses while HEAD holds an unpushed commit
+    outside the ledger. The canary committed its input and nothing pushed it, so the cycle would stop until another
+    syncer came by. An agent pushes its own work in the same run."""
+    space = _space(tmp_path)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    for args in (["remote", "add", "origin", str(origin)], ["push", "-q", "-u", "origin", "main"]):
+        subprocess.run(["git", "-C", str(space), *args], check=True, capture_output=True)
+    assert canary.cmd_run(_args(space)) == 0
+    unpushed = subprocess.run(["git", "-C", str(space), "rev-list", "--count", "origin/main..HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+    assert unpushed == "0"
+    import taskledger
+    assert taskledger.safe_to_sync(space, online=False) == ""

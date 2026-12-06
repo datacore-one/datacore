@@ -165,6 +165,11 @@ def cmd_run(args) -> int:
             # no remote is involved, and `blocked` passed the contract for ever.
             _write("failed", detail=f"could not commit the canary input: {r.stderr.strip()[-160:]}")
             return 1
+    # An agent pushes its own work in the same run: on the task ledger the hourly cycle refuses while HEAD holds an
+    # unpushed commit outside the ledger (6 December 2026). A failed push is left for the cycle to report.
+    if subprocess.run(["git", "-C", str(space), "remote", "get-url", "origin"], capture_output=True).returncode == 0:
+        for cmd in (["pull", "-q", "--no-rebase", "--no-edit", "origin", "main"], ["push", "-q", "origin", "HEAD:main"]):
+            subprocess.run(["git", "-C", str(space), *cmd], capture_output=True, text=True, timeout=120)
 
     if not taskledger.switched(space):
         _write("failed", item=iid, detail=f"{space.name} is not on the task ledger: no runner would pick the canary up")

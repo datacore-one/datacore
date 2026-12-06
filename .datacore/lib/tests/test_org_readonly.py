@@ -142,16 +142,15 @@ def test_adapter_update_writes_the_ledger_and_prints_the_list(tmp_path):
     assert out["observed"]["STATE"] == "NEXT"
 
 
-def test_adapter_never_derives_changes_from_the_list_text(tmp_path):
-    """A pending hand edit on another task must not ride along with an adapter write."""
+def test_an_adapter_write_keeps_a_pending_hand_edit_to_another_task(tmp_path):
+    """The print after the write reads the hand edit back first (6 December 2026); it used to be erased."""
     space, (first, second) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     _hand_edit(generated, "TODO Second task", "WAITING Second task")
     r, _ = _adapter("update", "--file", generated, "--id", first, "--state", "NEXT")
     assert r.returncode == 0, r.stdout + r.stderr
     assert _task(space, first)["state"] == "NEXT"
-    assert _task(space, second)["state"] == "TODO", \
-        "the adapter turned an unrelated hand edit in the list into a ledger change"
+    assert _task(space, second)["state"] == "WAITING"
 
 
 def test_adapter_complete_closes_in_the_ledger(tmp_path):

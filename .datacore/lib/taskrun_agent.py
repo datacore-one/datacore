@@ -66,6 +66,10 @@ def delivered_files(task, workdir, folder, before):
     return sorted(str(Path(folder) / n) for n, t in files_in(workdir, folder).items() if before.get(n) != t)
 
 
+# The subscription is used up (usage, weekly, session limit): the run stops instead of setting every task aside.
+LIMIT = re.compile(r"usage limit|(weekly|monthly|session|hour) limit|hit your (\w+ )?limit", re.I)
+
+
 def live(executor, workdir, inbox, spent, delivered=None):
     """The runner's one executor function over a lib/executors adapter. Spend goes to `spent`, not the old ledger.
     An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December)."""
@@ -81,7 +85,7 @@ def live(executor, workdir, inbox, spent, delivered=None):
         res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
         spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
                **({"space": task["space"]} if task.get("space") else {})})
-        if res.error and "usage limit" in res.error.lower():
+        if res.error and LIMIT.search(res.error):
             return "limit", res.error
         if res.error and res.error != "[spend-emit-failed]":
             return "unknown", res.error

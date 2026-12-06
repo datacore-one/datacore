@@ -25,6 +25,15 @@ os.umask(0o022)
 
 
 @pytest.fixture(autouse=True)
+def _job_verify_never_files_into_the_live_inbox(tmp_path_factory, monkeypatch):
+    """6 December: a test's made-up failing job was filed as a repair task in the live datacore inbox, and the
+    uncommitted line stopped that space's sync. A test that wants a task file still sets its own."""
+    jv = sys.modules.get("job_verify")
+    if jv is not None and hasattr(jv, "TASK_FILE"):
+        monkeypatch.setattr(jv, "TASK_FILE", str(tmp_path_factory.getbasetemp() / "no-space" / "org" / "next_actions.org"))
+
+
+@pytest.fixture(autouse=True)
 def _executor_registry_restored(monkeypatch):
     """A test that registers an executor (the delegation drill's local one) or
     selects one through $DATACORE_EXECUTOR leaves both as it found them. Left

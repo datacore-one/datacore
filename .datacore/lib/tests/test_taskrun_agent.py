@@ -51,6 +51,15 @@ def test_a_usage_limit_is_a_limit():
     assert outcome == "limit"
 
 
+def test_a_weekly_or_session_limit_is_a_limit_too():
+    """6 December: the weekly limit's own wording has no "usage limit" in it; each task would be set aside in turn."""
+    for said in ("You've hit your weekly limit \u00b7 resets Dec 10 at 3am", "You've hit your session limit",
+                 "You've hit your limit \u00b7 resets 5pm"):
+        err = f"claude reported error: api_error_status=429; {said}"
+        assert adapter(Fake(error=err))(TASK, False, 60)[0] == "limit", said
+    assert adapter(Fake(error="claude reported error: the file is over the size limit"))(TASK, False, 60)[0] == "unknown"
+
+
 def test_a_timeout_or_any_other_error_is_unknown():
     for err in ("executor 'claude-code' timed out after 60s: x", "executor 'claude-code' failed: exit 1"):
         outcome, _ = adapter(Fake(error=err))(TASK, False, 60)

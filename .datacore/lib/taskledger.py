@@ -664,8 +664,12 @@ def sync(repo, writer, online=True, others=True):
             return result
         if has(repo, "origin/main") and has(repo, "HEAD"):
             seen = tree(repo, "HEAD")
-            if git(repo, "merge", "-q", "--no-edit", "--allow-unrelated-histories",
-                   "origin/main", check=False).returncode:
+            m = git(repo, "merge", "-q", "--no-edit", "--allow-unrelated-histories", "origin/main", check=False)
+            if m.returncode:
+                merging = git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode == 0
+                if not merging:  # git refused before merging (another writer's uncommitted file): report, never commit
+                    result["problems"].append("merge refused: " + " ".join((m.stderr or m.stdout).split())[:300])
+                    return result
                 resolve(repo, writer, result)
             result["merged"] = True
             repair_own(repo, writer, seen.get(own), result)

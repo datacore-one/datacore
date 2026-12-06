@@ -31,6 +31,30 @@ def _header(space: Path) -> str:
     return header_file.read_text().rstrip("\n") if header_file.exists() else ""
 
 
+def _last_print(space: Path):
+    """This machine's copy of the list it last printed, inside the repository's git folder (never committed)."""
+    import subprocess
+    r = subprocess.run(["git", "-C", str(space), "rev-parse", "--git-path", "taskledger-last-print"],
+                       capture_output=True, text=True)
+    return (Path(space) / r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _take_hand_edits(space: Path, edited: str, printed: str) -> None:
+    """A hand edit to a switched list (6 December: the inbox job routed captures that way) goes into the task ledger
+    through the one door before the next print erases it. Diffed against this machine's own last print, so another
+    writer's newer change is never reverted; a hand-added heading without an id gets one."""
+    import uuid
+    import org_readonly
+    ws, path = org_readonly._ws_from_text(edited)
+    missing = [n for n in ws.all_nodes() if n.todo and not n.get_property("ID")]
+    for n in missing:
+        ws.set_property(n, "ID", uuid.uuid4().hex)
+    if missing:
+        ws.save(path)
+        edited = path.read_text()
+    org_readonly._commit_taskledger(space, edited, org_readonly.writer_here(), False, base=printed)
+
+
 def taskledger_text(space: Path) -> str:
     """A switched space's list, printed by the task ledger with the space's authored header."""
     import taskledger
@@ -81,9 +105,17 @@ def project_space(space: Path) -> str:
         return "phase 0, authored — not generated"
     target = Path(space) / ORG
     target.parent.mkdir(parents=True, exist_ok=True)
+    last = _last_print(space)
+    if last and last.exists() and target.exists() and target.read_text() != last.read_text():
+        edited, printed = target.read_text(), last.read_text()
+        last.write_text(edited)  # the door reprints the list itself; this keeps that reprint from re-entering
+        _take_hand_edits(space, edited, printed)
+    text = taskledger_text(space)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    tmp.write_text(taskledger_text(space))
+    tmp.write_text(text)
     os.replace(tmp, target)  # one step: a reader never sees half a list
+    if last:
+        last.write_text(text)
     return "printed by taskledger (switched to the task ledger)"
 
 

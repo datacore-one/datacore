@@ -115,6 +115,16 @@ def is_canary(data):
                                  f'= "$(tr -d "[:space:]" < {out})"')
 
 
+def chief_of_staff():
+    """The roster's chief of staff (its role, never a name), whose approval counts for another agent's task (owner,
+    6 December)."""
+    try:
+        import roster
+        return roster.by_role("chief of staff")
+    except Exception:
+        return None
+
+
 def names_a_person(value, is_person):
     """APPROVED_BY counts when it names a person: "gregor (2026-11-16, interactive session)" does, "winston" not."""
     m = re.match(r"\s*([\w.-]+)", value) if isinstance(value, str) else None
@@ -160,7 +170,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         token = data.get("approved_by") or props.get("APPROVED_BY")
         if e["type"] == "create":
             changed_at = i
-            made_by = e["writer"]
+            author = data.get("author") if who == "migration" else None  # a migrated task: judged by its author
+            made_by = L.actor(author) if isinstance(author, str) and author else who
             if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
                 approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
@@ -172,11 +183,16 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        own = not is_person(who) and made_by is not None and who == L.actor(made_by)  # the same agent, any machine
+        own = not is_person(who) and made_by is not None and who == made_by  # the same agent, any machine
+        cos = chief_of_staff()
+        # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
+        # stamps); never on a task it made (owner, 6 December).
+        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos
+                  and (who == cos or (who == "migration" and e["type"] == "create")))
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
-        if (names_a_person(token, is_person) and not own and not resent) or (e["type"] == "set" and is_person(who)
+        if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
                                                               and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
@@ -247,19 +263,57 @@ def guard(space):
 
 
 def escaped(space, token):
-    """What changed in the space's history since `token`: a branch switch, or any path committed on main or
-    on HEAD. The runner commits nothing during a task, so every commit then is someone else's (re-review N4)."""
+    """What was committed here since `token` that the machine's own sync does not explain: a branch switch, rewritten
+    history, or a path in a commit this machine made. The sync commits and pulls every few minutes while a task runs
+    (6 December), so another machine's commits pass, and so do lines this machine's own writers added."""
     if not token:
         return []
     out = []
     branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != token["branch"]:
         out.append(f"switched branch to {branch}")
+    me = re.search(r"<(.*)>", git(space, "var", "GIT_COMMITTER_IDENT") or "")
     for base, ref in ((token["main"], main_ref(space)), (token["head"], "HEAD")):
-        for p in (git(space, "diff", "--name-only", f"{base}..{ref}") or "").splitlines():
-            if p and p not in out:
-                out.append(p)
+        made = git(space, "log", "--format=%H %ce", f"{base}..{ref}")
+        if made is None or git(space, "merge-base", "--is-ancestor", base, ref) is None:
+            found = ["history rewritten on main"]
+        else:
+            found = [p for sha, _, email in (x.partition(" ") for x in made.splitlines())
+                     if not me or email == me[1] for p in changed(space, sha) if not added_here(space, token, sha, p)]
+        out += [p for p in dict.fromkeys(found) if p not in out]
     return out
+
+
+def changed(space, sha):
+    """The paths a commit changed itself; for a merge, only those that match none of its parents."""
+    return (git(space, "diff-tree", "--root", "-r", "--cc", "--no-commit-id", "--name-only", sha) or "").splitlines()
+
+
+def added_here(space, token, sha, path):
+    """Lines only added, to the inbox, the telemetry, or the ledger and log of the runner's own agent on
+    this machine. Never a person's or another agent's file: that is how an approval is forged (re-review N4)."""
+    if not token.get("writer"):
+        return False
+    stat = (git(space, "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--numstat", sha, "--", path) or "").splitlines()
+    if not stat or any(x.split("\t")[1] != "0" for x in stat):
+        return False
+    if path == "org/inbox.org" or path.startswith(".datacore/telemetry/"):
+        return True
+    m = re.fullmatch(r"ledger/([^/]+)\.jsonl|log/([^/]+)/[^/]+\.jsonl", path)
+    who, runner = m and (m[1] or m[2]), token["writer"]
+    if not who or token["is_person"](L.actor(who)):
+        return False
+    return who == runner or (who.partition("@")[2] == runner.partition("@")[2]
+                             and token["same_agent"](L.actor(who), L.actor(runner)))
+
+
+def same_agent(a, b):
+    """Two names of one agent in the identity roster (miles and nightshift). Unknown: not the same."""
+    try:
+        from actor_identity import principal_of
+        return principal_of(a)[0] is not None and principal_of(a)[0] == principal_of(b)[0]
+    except Exception:
+        return False
 
 
 def held_marker(space):
@@ -300,6 +354,8 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
         return {**out, "outcome": "taken"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
     token = guard(space)
+    if token:
+        token.update(writer=writer, is_person=is_person, same_agent=same_agent)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
     try:
         outcome, output = execute({**L.state_of(space)[0][tid], "space": str(space)}, plan_only, timeout)
