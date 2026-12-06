@@ -91,6 +91,21 @@ def _task(target: str, day: str) -> tuple[str, str, str]:
     return title, check, src
 
 
+def _item(space, iid):
+    """(status in the old ledger's words, owner) of the canary item; a switched space reads the task ledger."""
+    import taskledger
+    if taskledger.switched(space):
+        t = taskledger.state_of(space)[0].get(iid)
+        if t is None:
+            return None, None
+        status = {"REVIEW": "completed", "DONE": "verified", "CANCELLED": "dismissed"}.get(
+            t["state"], "claimed" if t.get("holder") else "created")
+        return status, t.get("holder") or t.get("worker")
+    from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
+    item = authoritative_state(space).items.get(iid)
+    return getattr(item, "status", None), getattr(item, "owner", None)
+
+
 def _write(verdict: str, **fields) -> None:
     RESULT.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     RESULT.write_text(json.dumps({"verdict": verdict, "at": time.time(),
@@ -129,14 +144,10 @@ def cmd_run(args) -> int:
     except (OSError, ValueError):
         prev = {}
     if prev.get("verdict") == "dispatched" and prev.get("item"):
-        from ledger.fold import fold
-        from ledger.log import read_events
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        item = authoritative_state(space).items.get(prev["item"])
-        status = getattr(item, "status", None)
+        status, owner = _item(space, prev["item"])
         age_h = (time.time() - float(prev.get("at", 0))) / 3600
         if status in ("completed", "verified"):
-            _write("completed", item=prev["item"], owner=getattr(item, "owner", None),
+            _write("completed", item=prev["item"], owner=owner,
                    detail=f"the loop closed in under {age_h:.1f}h")
         elif age_h <= args.max_age_hours:
             print(f"canary: previous still in flight ({status}) after {age_h:.1f}h of "
@@ -163,9 +174,15 @@ def cmd_run(args) -> int:
             return 1
 
     try:
-        guarded_append(EventLog(space, actor), "item.create",
-                       {"id": iid, "title": title, "assignee": args.assignee,
-                        "check": check, "canary": True, "requested_by": actor})
+        import taskledger
+        if taskledger.switched(space):  # the task ledger: the canary is an ordinary task for the agent
+            taskledger.Ledger(space, taskledger.writer_here(actor)).append("create", iid, {
+                "title": title, "state": "NEXT", "tags": ["AI"], "assignee": args.assignee, "check": check,
+                "canary": True, "requested_by": actor})
+        else:
+            guarded_append(EventLog(space, actor), "item.create",
+                           {"id": iid, "title": title, "assignee": args.assignee,
+                            "check": check, "canary": True, "requested_by": actor})
     except PolicyError as exc:
         # The gate refusing is a real finding, not a transport condition.
         _write("failed", item=iid, detail=f"the gate refused the canary: {exc}")
@@ -204,13 +221,11 @@ def cmd_check(args) -> int:
         return 0 if last.get("verdict") != "failed" else 1
 
     space = args.space.resolve()
-    from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-    item = authoritative_state(space).items.get(iid)
+    status, owner = _item(space, iid)
     age_h = (time.time() - float(last.get("at", 0))) / 3600
-    status = getattr(item, "status", None)
 
     if status in ("completed", "verified"):
-        _write("completed", item=iid, owner=getattr(item, "owner", None),
+        _write("completed", item=iid, owner=owner,
                detail=f"the loop closed in under {age_h:.1f}h")
         return 0
     if age_h <= args.max_age_hours:

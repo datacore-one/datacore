@@ -103,6 +103,37 @@ backup_one() {
     done
     unpushed=$(grep -c "unpushed\|uncommitted" "$DEST/$a/$ts.log" || true)
     log "$a: $out ($(du -h "$out" | cut -f1)), $unpushed checkout(s) not fully pushed (see $ts.log), agent back to $was replica(s)"
+    if [ -n "$OFFSITE" ]; then ship_offsite "$a" "$ts" || return 1; fi
+    return 0
+}
+
+# Off-site (owner 2026-12-06: backups live on the storage host, not on the node).
+# With OFFSITE set (rsync target, e.g. user@host:fleet, an rrsync-restricted key in
+# OFFSITE_KEY), each new copy is sent, checked by checksum, and only then removed
+# from the node; the signing key and the log stay on the node. The storage host
+# keeps the newest $KEEP_OFFSITE copies per agent.
+OFFSITE=${OFFSITE:-}
+OFFSITE_KEY=${OFFSITE_KEY:-}
+KEEP_OFFSITE=${KEEP_OFFSITE:-7}
+ship_offsite() {  # ship_offsite AGENT TS
+    e="ssh -o BatchMode=yes -o IdentitiesOnly=yes${OFFSITE_KEY:+ -i $OFFSITE_KEY}"
+    src="$DEST/$1"
+    rsync -a --mkpath --no-owner --no-group -e "$e" "$src/$2.tar.gz" "$src/$2.tar.gz.sha256" "$OFFSITE/$1/" \
+        || { log "$1: OFF-SITE copy FAILED, kept on the node"; return 1; }
+    left=$(rsync -a -c -n -i --no-owner --no-group -e "$e" "$src/$2.tar.gz" "$src/$2.tar.gz.sha256" "$OFFSITE/$1/" | grep -vc '^\.' || true)
+    [ "$left" = 0 ] || { log "$1: OFF-SITE copy does not match by checksum, kept on the node"; return 1; }
+    rm -f "$src/$2.tar.gz" "$src/$2.tar.gz.sha256"
+    # prune the storage host to the newest KEEP_OFFSITE: protect those, delete the rest
+    keep=$(rsync --list-only -e "$e" "$OFFSITE/$1/" | awk '{print $NF}' | grep '\.tar\.gz$' | sort -r | head -n "$KEEP_OFFSITE") || true
+    [ -n "$keep" ] || { log "$1: could not list the off-site copies, nothing pruned there"; return 0; }
+    empty=$(mktemp -d)
+    set -- "$1"
+    for f in $keep; do set -- "$@" --filter="P $f" --filter="P $f.sha256"; done
+    agent=$1; shift
+    rsync -r --delete "$@" --filter='+ *.tar.gz' --filter='+ *.tar.gz.sha256' --filter='- *' \
+        -e "$e" "$empty/" "$OFFSITE/$agent/" || log "$agent: off-site pruning failed (copies kept)"
+    rmdir "$empty"
+    log "$agent: off-site at $OFFSITE/$agent/ (newest $KEEP_OFFSITE kept there), removed from the node"
 }
 
 case "${1:-}" in

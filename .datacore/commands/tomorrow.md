@@ -722,6 +722,37 @@ Your Priorities (just set):
 2. [priority 2]
 ```
 
+### 9b. Tomorrow's Podcast Topics
+
+The owner listens to research podcasts in the NotebookLM app in the morning
+(owner, 2026-12-06). This step recommends tomorrow's topics and queues them;
+Winston's 05:30 UTC research run builds them (`cos_research.sh`, Stage 1b).
+
+1. **Pick 1–3 topics.** Start from the owner's standing interests — agent
+   orchestration, AI memory, self-learning / continual learning, recursive
+   self-improvement (RSI) — and weigh what today's work and journal touched and
+   what sits open in `0-personal/org/research_learning.org`. Keep self-learning
+   (recursion over knowledge) and RSI (recursion over the learner's design)
+   as separate episodes. Skip a topic that already got an episode in the last
+   7 days unless there is genuinely new material (check `0-personal/content/podcasts/`).
+2. **Find 4–6 sources per topic** with web search: primary papers (arXiv),
+   lab and practitioner write-ups, recent (prefer the last 3 months). Only
+   links a notebook can fetch — no paywalls.
+3. **Write the queue file** `0-personal/content/podcasts/queue/<tomorrow YYYY-MM-DD>-topics.json`
+   in the input format of `.datacore/modules/research/lib/topic_podcasts.py`:
+   ```json
+   {"topics": [{"title": "...", "notebook": null,
+                "instructions": "A two-host deep dive on ... End with ...",
+                "sources": ["https://...", "..."]}]}
+   ```
+   Reuse a topic's long-lived notebook: when an earlier file in
+   `0-personal/content/podcasts/queue/done/*-topics.json` (or an older `0-personal/content/podcasts/*-topics.json`) has the same title, copy its
+   `notebook` id; otherwise `null` (the runner creates one and records its id).
+   If the file for tomorrow already exists, add to it rather than replacing it.
+4. **Show the owner** the topics, one line each with its source count, and
+   take a change or a "no" before ending the step. In unattended mode, queue
+   them without asking — they are recommendations the owner can delete.
+
 ### 10. Final Status
 
 **Before the closing message, archive the session:**

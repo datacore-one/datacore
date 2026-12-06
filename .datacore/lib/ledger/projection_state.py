@@ -272,6 +272,20 @@ def sync_generated(space, state, actor, dry_run=False, current_text=None):
     updates, dismissals = [], []
     for identity, fields in merged['items'].items():
         if identity not in live['items']:
+            # A heading the file holds that the projector does not render.
+            # If it is known to the ledger (e.g. dismissed past the retention
+            # window), the file has a stale copy -- drop it so the merge does
+            # not re-introduce an item the projector already stopped rendering.
+            # Without this, a dismissed item blocks the space's ingest every
+            # hour because the file is never cleaned up while ingest fails.
+            if identity in state.items:
+                import sys
+                item = state.items[identity]
+                print(f'  stale heading {identity} ({item.status}): '
+                      f'{(item.payload or {}).get("title", "?")[:100]}; '
+                      f'in file but not rendered by projector — dropping',
+                      file=sys.stderr)
+                continue
             raise ProjectionConflict('new heading is not admitted to the ledger; ingest first')
         existing = live['items'][identity]
         changed = changed_fields(fields, existing, strict=strict)

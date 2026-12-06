@@ -75,7 +75,10 @@ class ReadOnlyList(PermissionError):
 # -- the setting -------------------------------------------------------------
 
 def enabled(space) -> bool:
-    """True iff `space` opted into read-only lists. Unreadable config: off."""
+    """True iff `space` opted into read-only lists, or runs on the task ledger. Unreadable config: off."""
+    import taskledger
+    if taskledger.switched(space):
+        return True
     try:
         import yaml
         data = yaml.safe_load((Path(space) / CONFIG).read_text(encoding="utf-8")) or {}
@@ -182,6 +185,10 @@ def switch_off(space) -> tuple[int, str]:
 
 def ledger_text(space) -> str:
     """The list exactly as a projection would write it now (the adapter's scratch)."""
+    import taskledger
+    if taskledger.switched(space):
+        from ledger_project_org import taskledger_text
+        return taskledger_text(Path(space))
     from ledger_project_org import rendered
     return rendered(Path(space), as_of=time.time())
 
@@ -211,7 +218,7 @@ def _parent_id(node):
     return None
 
 
-def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict:
+def commit_text(space, text, *, actor=None, creates=None, dry_run=False, base=None) -> dict:
     """Record what `text` (the ledger's list with an adapter edit applied) changes.
 
     New ids become `item.create`; every other change goes through the same
@@ -219,6 +226,9 @@ def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict
     rather than the file on disk. Then the list is regenerated from the ledger.
     """
     space = Path(space).resolve()
+    import taskledger
+    if taskledger.switched(space):
+        return _commit_taskledger(space, text, writer_here(actor), dry_run, base=base, creates=creates)
     actor = actor or _this_actor()
     from ledger.hub import authoritative_state
     from ledger.log import EventLog
@@ -245,6 +255,133 @@ def commit_text(space, text, *, actor=None, creates=None, dry_run=False) -> dict
     result = sync_generated(space, authoritative_state(space), actor, dry_run, current_text=text)
     result["created"] = len(created)
     if not dry_run:
+        result["projection"] = project_space(space)
+    return result
+
+
+def writer_here(actor=None):
+    import taskledger
+    return taskledger.writer_here(actor)
+
+
+_SKIP_PROPS = {"ID", "CREATED"}  # printed by the ledger itself, never set
+# Fields a new task carries at the top level when the tool names them as properties (the printer shows top-level
+# fields in the property drawer, upper-cased; a task the tool adds must not keep them as properties).
+_TOP_FIELDS = {"assignee", "runner", "route", "check", "requested_by", "asked_by", "approved_by", "hops", "key",
+               "waiting_for", "plan", "attempt", "failures", "series", "previous"}
+
+
+def _bodies(text):
+    """id -> body, read from the text itself: everything after a heading's property drawer up to the next heading,
+    the print's two-space indent removed. The org parser's body holds a multi-line property's continuation lines
+    and leaves out CLOCK lines (review B6), so it cannot be the body that is written back."""
+    import textwrap
+    out, tid, body, in_drawer, after = {}, None, [], False, False
+
+    def close():
+        if tid:
+            out[tid] = textwrap.dedent("\n".join(body)).strip("\n")
+    for line in text.splitlines():
+        if re.match(r"^\*+ ", line):
+            close()
+            tid, body, in_drawer, after = None, [], False, False
+            continue
+        stripped = line.strip()
+        if not after and stripped == ":PROPERTIES:":
+            in_drawer = True
+            continue
+        if in_drawer:
+            m = re.match(r"^:ID:\s*(\S+)", stripped)
+            if m:
+                tid = m.group(1)
+            if stripped == ":END:":
+                in_drawer, after = False, True
+            continue
+        if after:
+            body.append(line)
+    close()
+    return out
+
+
+def _parse_print(text):
+    """id -> what a printed list says about each task, in one normal form (headings, planning, drawer, body)."""
+    ws, _path = _ws_from_text(text)
+    bodies = _bodies(text)
+    out = {}
+    for node in ws.all_nodes():
+        tid = node.get_property("ID")
+        if not tid:
+            continue
+        props = {k: node.get_property(k) for k in (node.properties or {}) if k not in _SKIP_PROPS}
+        body = bodies.get(tid, "")
+        out[tid] = {"title": node.heading, "state": node.todo or None, "priority": node.priority or None,
+                    "tags": sorted(node.tags or []) or None,
+                    "scheduled": _date(node.scheduled) if node.scheduled else None,
+                    "deadline": _date(node.deadline) if node.deadline else None,
+                    "body": body or None, "parent": _parent_id(node), "props": props}
+    return out
+
+
+def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
+    """A switched space (review B2-B4, B6): the difference between the text the edit started from (`base`) and the
+    edited text becomes the task ledger's create and set, and only for the keys that changed. A drawer property
+    that mirrors one of the task's top-level fields goes back to that field. Nothing else is written."""
+    import taskledger
+    from ledger_project_org import project_space, taskledger_text
+    before = _parse_print(base if base is not None else taskledger_text(space))
+    after = _parse_print(text)
+    state = taskledger.state_of(space)[0]
+    led = taskledger.Ledger(space, writer)
+    created = updated = 0
+    for tid, a in after.items():
+        if tid not in state:
+            payload = dict((creates or {}).get(tid) or {})
+            props = dict(a["props"])
+            data = {k: a[k] for k in ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
+                    if a[k] is not None}
+            for k in list(props):
+                if k.lower() in _TOP_FIELDS:
+                    data[k.lower()] = props.pop(k)
+            for k in _TOP_FIELDS:
+                if payload.get(k) not in (None, ""):
+                    data.setdefault(k, payload[k])
+            if props:
+                data["properties"] = props
+            if not dry_run:
+                led.append("create", tid, taskledger.dates(data))
+            created += 1
+            continue
+        b = before.get(tid)
+        if b is None:  # in the list only after the edit started: nothing to compare it with, so nothing is changed
+            continue
+        current = state[tid]
+        change = {k: a[k] for k in ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
+                  if a[k] != b[k]}
+        props = dict(current.get("properties") or {})
+        props_changed = False
+        for k in sorted(set(a["props"]) | set(b["props"])):
+            new, old = a["props"].get(k), b["props"].get(k)
+            if new == old:
+                continue
+            field = k.lower()
+            if field in current and field not in taskledger.SHOWN_AS and k not in props:
+                change[field] = new  # a mirrored top-level field (ASSIGNEE is the assignee)
+            elif new is None:
+                props.pop(k, None)
+                props_changed = True
+            else:
+                props[k] = new
+                props_changed = True
+        if props_changed:
+            change["properties"] = props or None
+        if change:
+            if not dry_run:
+                led.set(tid, **change)
+            updated += 1
+    result = {"created": created, "updated": updated, "dismissed": 0, "writer": writer}
+    if dry_run:
+        result["dry_run"] = True
+    else:
         result["projection"] = project_space(space)
     return result
 

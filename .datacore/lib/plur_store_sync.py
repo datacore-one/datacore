@@ -55,6 +55,12 @@ PACK_ALLOW_NAMES = ("SKILL.md", "engrams.yaml", "INTEGRITY", "metadata.json")
 # nothing, and the lock is never taken from a live holder either way.
 LOCK_WAIT_S = 120.0
 LOCK_STALE_S = 60.0
+# A lock older than this on the SAME host is stale regardless of whether the
+# PID still exists: a legitimate PLUR writer never holds the lock for minutes,
+# but a recycled PID can make an unrelated process "own" the lock forever
+# (2026-11-23: a lock sat for ~3 days because the original holder's PID was
+# reassigned to a long-lived system process that passed os.kill(pid, 0)).
+LOCK_MAX_AGE_S = 600.0
 ATTEMPTS = 3
 FOLD_ROUNDS = 6
 GIT_TIMEOUT = 180
@@ -379,7 +385,10 @@ def _holder_alive(token: str):
         # find the closing ')' and read the character after it + the space.
         close = stat.rindex(")")
         state = stat[close + 2]
-        if state in ("Z", "X"):
+        if state in ("Z", "X", "D"):
+            # Z/X: zombie/dead -- not a live writer (Nov 2026, PID 2346480).
+            # D: uninterruptible sleep -- a wedged process that will never
+            # release the lock (I/O stuck, dead NFS mount, etc.).
             return False
     except (FileNotFoundError, IndexError, ValueError):
         pass  # no /proc (non-Linux): fall through to the pid check result
@@ -406,7 +415,9 @@ class PlurLock:
                 except FileNotFoundError:
                     continue
                 alive = _holder_alive(holder)
-                if alive is False or (alive is None and age > LOCK_STALE_S):
+                if (alive is False
+                        or (alive is None and age > LOCK_STALE_S)
+                        or (alive is True and age > LOCK_MAX_AGE_S)):
                     try:
                         if self.path.read_text().strip() == holder:
                             self.path.unlink()

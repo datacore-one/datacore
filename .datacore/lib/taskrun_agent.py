@@ -1,0 +1,93 @@
+"""The overnight runner's agent executor: the real agent (lib/executors) behind taskrun's one function.
+
+The prompt carries the task's done-condition, SURFACE and boundary. The work lands in the first folder
+the task's SURFACE names (owner, 6 December 2026), else the space's 0-inbox. Success needs a delivered
+file in that folder, not the agent's words: a headless answer may end in the memory footer alone
+(live trial, 5 December 2026). Plan-only work never starts the agent: there is no read-only mode yet.
+"""
+import os
+import re
+from pathlib import Path
+
+from taskrun import prop
+
+ROOT = Path.home() / "Data"
+
+
+def landing(task, workdir, inbox):
+    """Where the work lands: the first folder the task's SURFACE names that exists inside the installation,
+    else the inbox (owner, 6 December: the task's own SURFACE wins). No hidden folder, no way out by a link."""
+    root = Path(workdir).resolve()
+    for word in re.findall(r"[\w.\-/]+/", prop(task, "surface") or ""):
+        p = Path(word)
+        if (not p.parts or p.is_absolute() or any(x in ("..", "ledger", "log") or x.startswith(".") for x in p.parts)
+                or not (Path(workdir) / p).is_dir()):
+            continue
+        if (Path(workdir) / p).resolve().is_relative_to(root):
+            return str(p)
+    return inbox
+
+
+def prompt_for(task, inbox, plan_only):
+    p = lambda name: prop(task, name) or "(not given)"
+    return "\n".join([
+        f"You are the overnight agent. Do this one task now, completely, in one go: {task['title']}",
+        "",
+        f"Task id: {task['id']}",
+        f"Done when: {p('done_when')}",
+        f"Where the work lands (SURFACE): {p('surface')}",
+        f"What you must not do (BOUNDARY): {p('boundary')}",
+        f"Context: {p('context')}",
+        f"Key files: {p('key_files')}",
+        "",
+        (task.get("body") or "").strip(),
+        "",
+        "Rules of the run:",
+        f"- Write your output files into {inbox}/. In a reports folder name them YYYY-MM-DD-<topic>-report.md; "
+        f"elsewhere nightshift-{task['id'][:8]}-<what>.md. A person reviews them there.",
+        "- You never commit, push, merge or switch branches in any repository, and you change no task.",
+        "- Do not start subagents; this is a one-shot process.",
+        "- Anything you could not trace or check, write 'not verified' next to it.",
+        "- End your reply with one line: the path of each file you wrote.",
+    ] + (["- PLAN ONLY: propose what you would do. Change nothing."] if plan_only else []))
+
+
+def files_in(workdir, folder):
+    """Every file under the landing folder with its change time (subfolders included)."""
+    d = Path(workdir) / folder
+    skip = lambda rel: any(x in ("ledger", "log") or x.startswith(".") for x in rel.parts)  # the run's own files
+    return ({str(p.relative_to(d)): p.stat().st_mtime_ns for p in d.rglob("*")
+             if p.is_file() and not skip(p.relative_to(d))} if d.is_dir() else {})
+
+
+def delivered_files(task, workdir, folder, before):
+    """What the agent delivered: files under the landing folder that are new or changed since `before`.
+    A file left by an earlier attempt does not count (independent review, 6 December)."""
+    return sorted(str(Path(folder) / n) for n, t in files_in(workdir, folder).items() if before.get(n) != t)
+
+
+def live(executor, workdir, inbox, spent, delivered=None):
+    """The runner's one executor function over a lib/executors adapter. Spend goes to `spent`, not the old ledger.
+    An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December)."""
+
+    def execute(task, plan_only, timeout):
+        if plan_only:  # no read-only mode yet: unapproved work is never started; it waits for a person
+            return "finished", ("not run: this task needs a person's approval (a person creates or assigns it, "
+                                "or sets APPROVED_BY) before the agent works on it")
+        os.environ["DATACORE_NO_SPEND"] = "1"
+        here = inbox or os.path.join(os.path.relpath(task["space"], workdir), "0-inbox")
+        folder = landing(task, workdir, here)
+        before = files_in(workdir, folder)
+        res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
+        spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
+               **({"space": task["space"]} if task.get("space") else {})})
+        if res.error and "usage limit" in res.error.lower():
+            return "limit", res.error
+        if res.error and res.error != "[spend-emit-failed]":
+            return "unknown", res.error
+        if not (res.text or "").strip():
+            return "unknown", "the agent returned nothing"
+        if not (delivered(res.text) if delivered else delivered_files(task, workdir, folder, before)):
+            return "unknown", f"nothing delivered in {folder}/: " + res.text[-1500:]
+        return "finished", res.text
+    return execute

@@ -70,6 +70,9 @@ def resolve_call(call: str) -> Callable[[dict], object]:
 
 
 def _read_task_events(space: Path):
+    import taskledger
+    if taskledger.switched(space):  # phase E follow-up: request releases with the watcher's request reports
+        return []
     from ledger.log import read_task_events
     return read_task_events(space)
 

@@ -115,6 +115,9 @@ def sync_state(space: Path, actor: str | None = None, dry_run: bool = False) -> 
       FIELDS  scheduled/deadline/state changed -> item.update carrying only the
               keys that actually differ.
     """
+    import taskledger
+    if taskledger.switched(space):  # the list is printed from the task ledger; tasks change through its door
+        return {"dismissed": 0, "updated": 0, "switched": True}
     org_file = space / "org" / "next_actions.org"
     if not org_file.exists():
         return {"dismissed": 0, "updated": 0}

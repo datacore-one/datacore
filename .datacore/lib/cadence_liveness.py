@@ -51,6 +51,16 @@ OUT = Path.home() / ".datacore" / "state" / "cadence-liveness.log"
 #: that pages someone. The grace is what separates "due" from "broken".
 DEFAULT_GRACE = 3
 
+#: SCHEDULER-SILENCE WINDOW (CAD-7). When checking whether an owner's
+#: scheduler has stopped producing ANY cadence.run events at all, use a
+#: consistent window regardless of cadence frequency.  A scheduler that
+#: stopped 5 days ago is just as down for weekly cadences as for daily
+#: ones, but `limit` (= frequency + grace) grows with the cadence — 1.25d
+#: for daily, 8.75d for weekly — so the same silent scheduler would mark
+#: daily cadences amber and weekly cadences red.  This fixed 26h window
+#: makes the answer the same for every cadence of the same owner.
+SCHEDULER_SILENCE = timedelta(hours=26)
+
 
 def sunset_reviews(root: Path, today: date | None = None) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
     """Stage 7: every recurring commitment has a review date and sunsets by
@@ -142,8 +152,15 @@ def _attests(space: Path, actor: str, metric: str) -> list[tuple[datetime, dict]
     from ledger.events import from_line
     p = space / ".datacore" / "events" / f"{actor}.jsonl"
     out = []
+    import taskledger
+    if taskledger.switched(space):  # phase E: the frozen signed history below, plus the actor's log entries
+        for entry in taskledger.log_entries(space):
+            data = entry.get("data") or {}
+            if (entry.get("type") == "metric.attest" and data.get("metric") == metric
+                    and taskledger.actor(entry["writer"]) == actor):
+                out.append((datetime.fromisoformat(entry["at"]).astimezone(timezone.utc), data))
     if not p.exists():
-        return out
+        return sorted(out, key=lambda r: r[0])
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             e = from_line(line.strip())
@@ -151,7 +168,7 @@ def _attests(space: Path, actor: str, metric: str) -> list[tuple[datetime, dict]
             continue
         if e.type == "metric.attest" and (e.payload or {}).get("metric") == metric and _sig_ok(e):
             out.append((datetime.fromtimestamp(float(str(e.hlc).split(".")[0]) / 1000, timezone.utc), e.payload))
-    return out
+    return sorted(out, key=lambda r: r[0])
 
 
 def space_named(root: Path, name: str) -> Path | None:
@@ -251,39 +268,73 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
         return ("green", 0, f"ok: {owner}")
     last = ends[-1][1] if ends else {}
     days = (now - anchor - window).days
-    # WAITING ON QUOTA DECAYS (CAD-7). Amber only while the stop is fresh AND the
-    # streak of stops is younger than one window past the limit: a usage limit
-    # hit every morning for ten days, with no real run, is a duty not done.
+    # STOP DECAY (CAD-7): blocked, failed, and quota stops are the agent TRYING
+    # and being stopped — the cadence is active, not forgotten. Amber while the
+    # stop is fresh (the last run was within limit); red only when the agent has
+    # stopped trying (no run within limit). A long streak of stops says "stuck",
+    # not "overdue", and the log body shows the streak; the count should not.
+    #
+    # Quota with a named reset time (owner, 2026-10-28) is "waiting on quota",
+    # not a failure — it will auto-resolve. Before the reset it waits; after it,
+    # the duty has one window to really run.
+    STOP_RESULTS = ("blocked", "quota", "failed")
     streak = None
     for t, p in reversed(ends):
-        if p.get("result") not in ("blocked", "quota"):
+        if p.get("result") not in STOP_RESULTS:
             break
         streak = t
-    # A usage limit that names its reset (owner, 2026-10-28: a usage limit is
-    # "waiting on quota", not a failure). Before the reset it waits; after it, the
-    # duty has one window to really run -- only then is it red, and it says the
-    # limit reset rather than "nothing runs until it resets" (2026-10-29 briefing).
     reset = _quota_reset(last, ends[-1][0]) if last.get("result") == "quota" and ends else None
     if reset is not None:
         if now < reset:
             return ("amber", 0, f"waiting on quota until {reset:%Y-%m-%d %H:%MZ} (usage limit, not a failure)")
         if now - reset <= limit:
             return ("amber", 0, f"usage limit reset at {reset:%Y-%m-%d %H:%MZ}; waiting for its next run")
-        return ("red", days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
-    if (last.get("result") in ("blocked", "quota") and ends and (now - ends[-1][0]) <= limit
-            and streak is not None and (now - streak) <= limit + window):
-        return ("amber", 0, f"{last['result']}: {last.get('reason', '')[:80]}")
-    if last.get("result") in ("blocked", "quota") and streak is not None and (now - ends[-1][0]) > limit:
-        # The last stop is old and nothing was recorded since: the runs since failed
-        # before any record (a ledger refusal stops them at the first write), so
-        # "waiting on quota" would claim a usage limit nobody saw (W2, 2026-10-23).
-        return ("red", days, f"late: no run recorded since {ends[-1][0].date().isoformat()} "
-                             f"(the last recorded run: {last['result']}): {owner}")
-    if last.get("result") in ("blocked", "quota") and streak is not None:
-        return ("red", days, f"late: waiting on {last['result']} for {(now - streak).days} day(s), "
-                             f"no real run: {owner}")
+        # Days overdue measured from the RESET, not the anchor (which may be
+        # ancient if the cadence was quota-blocked for weeks).  The error
+        # message says "no real run since the reset" — the count should too.
+        reset_days = max(0, (now - reset - window).days)
+        return ("red", reset_days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
+    if last.get("result") in STOP_RESULTS and ends:
+        if (now - ends[-1][0]) <= limit:
+            # The cadence ran recently and was stopped. It is active, just stuck —
+            # amber, regardless of how long the streak is. The log shows the streak.
+            return ("amber", 0, f"{last['result']}: {last.get('reason', '')[:80]}")
+        # The last recorded stop is old — nothing was recorded recently. But
+        # before calling it red, check whether the owner's scheduler is down
+        # (CAD-7 extension).  A scheduler outage that silences every cadence
+        # of one owner is one cause, not one per cadence; the count should
+        # not climb.  The "ok" path below catches the case where the last run
+        # was green; this catches the case where the last run was a stop.
+        all_runs = _attests(space, owner, "cadence.run")
+        if not any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs):
+            return ("amber", 0,
+                    f"{last['result']} but no runs at all since {ends[-1][0].date().isoformat()}: "
+                    f"scheduler appears down ({owner})")
+        # The agent has produced recent runs but this cadence is stale: red.
+        # Days overdue is measured from the LAST RUN (when the agent stopped
+        # trying), not from anchor (last_ok or since_reg).  A forever-blocked
+        # cadence whose since_reg is months old would otherwise carry a large
+        # day-count that sails past the grace filter, counting it as overdue
+        # even though the agent ran yesterday and was merely blocked.  CAD-7.
+        stop_days = max(0, (now - ends[-1][0] - window).days)
+        return ("red", stop_days, f"late: no run recorded since {ends[-1][0].date().isoformat()} "
+                                  f"(last recorded: {last['result']}): {owner}")
     if last.get("result") == "tripped":
         return ("red", days, f"tripped: {owner}")
+    # SCHEDULER-SILENT (CAD-7 extension): when the last run was ok but
+    # the owner has produced ZERO cadence.run events (any slug, any phase)
+    # within the limit window, the scheduler itself is down — not an
+    # individual cadence overdue.  Every cadence going red because the
+    # scheduler stopped is noise; one "amber" per cadence with the date
+    # of the silence is signal.  The log body shows the status; the count
+    # should not climb for a scheduler outage.
+    if last.get("result") == "ok" and ends:
+        all_runs = _attests(space, owner, "cadence.run")
+        recent_any = any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs)
+        if not recent_any:
+            return ("amber", 0,
+                    f"ok but no runs at all since {ends[-1][0].date().isoformat()}: "
+                    f"scheduler appears down ({owner})")
     return ("red", days, f"late: {owner} ({'never ran' if not ends else 'last ' + str(last.get('result'))})")
 
 
@@ -481,6 +532,30 @@ def _unrunnable(root: Path, spaces: set[str]) -> dict[str, str]:
     return out
 
 
+def _prime_key_cache() -> bool:
+    """Ensure the key registry cache is valid before signature verification.
+
+    ledger.keys._cached() stores the result of reading principals.yaml even
+    when the read fails (returns empty dicts).  A transient read failure
+    (fleet sync, disk IO) permanently poisons the cache for the process
+    lifetime, making _sig_ok return False for events whose signatures are
+    valid — which can flip a cadence from amber to red.
+
+    This primes the cache with a fresh read, retrying on failure, so the
+    cache never holds a poisoned empty value when collect_states runs.
+    """
+    import time as _time
+    import ledger.keys as _lk
+    for attempt in range(3):
+        _lk._FILE_CACHE.clear()
+        principals = _lk._principals()
+        if principals.get("verify_keys"):
+            return True
+        if attempt < 2:
+            _time.sleep(0.2)
+    return False
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("DATACORE_ROOT")
@@ -488,6 +563,7 @@ def main() -> int:
     ap.add_argument("--grace-days", type=int, default=DEFAULT_GRACE)
     a = ap.parse_args()
 
+    _prime_key_cache()
     root = Path(a.root).expanduser()
     today = date.today()
     rows, grey = collect_states(root, a.grace_days)
@@ -516,7 +592,6 @@ def main() -> int:
         lines.append(f"  past review: {_sp} {_c} (review due {_d})")
     lines.append(f"{len(rows)} cadence(s) overdue; sunset review: {len(_past)} past due, {len(_undated)} without a review date")
     OUT.write_text("\n".join(lines) + "\n")
-    print(lines[-1])
     return 0
 
 

@@ -1081,7 +1081,7 @@ jobs:
   - name: runner-refresh
     machine: box
     schedule: "17 * * * *"
-    cmd: "git -C ~/Data pull -q --ff-only origin main"
+    cmd: "git -C ~/Data pull -q --no-rebase --no-edit origin main"  # merge, never stall on the agent's own unpushed commits (owner 2026-12-06)
     on_fail: telegram
     artifacts:
       # `pull -q` prints only on error, so its log cannot show a run; every

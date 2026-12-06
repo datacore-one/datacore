@@ -298,24 +298,23 @@ def _authority(inputs, *, require_projection=False):
             raise ValueError('generated source has no available ledger')
         mode = phase(space) if space is not None else 0
         current = {'space': str(space) if space else None, 'phase': mode}
-        if mode == 1 and path == (space / ORG).resolve():
-            from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-            state = authoritative_state(space)
-            if require_projection and any(item.edit_conflicts for item in state.items.values()):
-                raise ValueError('unresolved ledger conflicts must be reconciled before review')
+        if mode in (1, 2) and path == (space / ORG).resolve():
+            from ledger_project_org import list_revision
+            state = None
+            if mode == 1:
+                from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
+                state = authoritative_state(space)
+                if require_projection and any(item.edit_conflicts for item in state.items.values()):
+                    raise ValueError('unresolved ledger conflicts must be reconciled before review')
             if require_projection:
-                # Compare against what the projector WRITES, not a bare replay
-                # (see ledger_project_org.rendered). Two instants, because the
-                # retention window rolls: a task that aged out since the file
-                # was last rewritten is in the file and not in a render at
-                # "now". The file's own mtime is when it last changed, and it
-                # is current as of then. Anything else is a real difference.
-                on_disk = snapshot(path.read_text(), space.name)
-                instants = (time.time(), path.stat().st_mtime)
-                if not any(snapshot(rendered(space, as_of=at, state=state), space.name) == on_disk
-                           for at in instants):
-                    raise ValueError('generated Org and ledger differ; reconcile before building a review')
-            current['root'] = state.state_root()
+                current['root'] = list_revision(space, state)  # one freshness check (shared with the cos gate)
+            else:
+                if state is not None:
+                    current['root'] = state.state_root()
+                else:  # switched, no freshness asked: the revision of the task ledger's print
+                    import hashlib
+                    from ledger_project_org import taskledger_text
+                    current['root'] = hashlib.sha256(taskledger_text(space).encode()).hexdigest()
         result[name] = current
     return result
 
@@ -392,7 +391,7 @@ def build(args):
             from ledger_project_org import phase, ORG
             from org_space import ledger_space_for_file
             space_root = ledger_space_for_file(path)
-            generated = space_root is not None and phase(space_root) == 1 and path == (space_root / ORG).resolve()
+            generated = space_root is not None and phase(space_root) in (1, 2) and path == (space_root / ORG).resolve()
             opts = []
             for k in keys:
                 lab, cons = _option(section, k, nxt, when)
