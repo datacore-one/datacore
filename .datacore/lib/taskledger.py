@@ -14,6 +14,7 @@ every line says who wrote it. A change the rules refuse is still written (files 
 grow), reported on stderr, and the command exits 2.
 """
 import datetime
+import contextlib
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import uuid
 from pathlib import Path
 
 DIR = "ledger"
+MARKER = ".datacore/ledger-phase"  # a space whose marker says `taskledger` runs on this ledger (phase E)
 FINAL = {"DONE", "CANCELLED"}
 ORDER = ["NEXT", "TODO", "WAITING", "REVIEW", "DEFERRED", "DONE", "CANCELLED"]
 FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"}  # never changed by `set`
@@ -126,6 +128,13 @@ def check(repo):
     return problems
 
 
+def log_entries(repo):
+    """Every entry of the log beside the ledger, oldest file first; each file read only up to its first bad
+    line (the same rule as the ledger). The one reader of telemetry in a switched space."""
+    for path in sorted((Path(repo) / "log").glob("*/*.jsonl")):
+        yield from parse(path.read_text(), path.parent.name, LOG_FIELDS)[0]
+
+
 def check_change(old, new, writer):
     """Files only grow, and only your own. `old`/`new` map path -> text."""
     problems = []
@@ -140,6 +149,41 @@ def check_change(old, new, writer):
         elif o is not None and not n.startswith(complete(o)):
             problems.append(f"{name}: an existing line was changed")
     return problems
+
+
+def writer_here(actor=None):
+    """The writer name of this host's tools: $DATACORE_LEDGER_WRITER, else its declared actor @ this machine."""
+    import socket
+    if not actor and os.environ.get("DATACORE_LEDGER_WRITER"):
+        return os.environ["DATACORE_LEDGER_WRITER"]
+    if not actor:
+        from actor_identity import this_actor
+        actor = this_actor(strict=True)
+    return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """One writer file is appended by one process at a time on this host (review B1: concurrent appends broke the
+    chain). The lock lives outside the repository, at one place for every process of this user."""
+    import fcntl
+    key = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:32]
+    lock = Path.home() / ".cache" / "datacore" / "locks" / f"{key}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("w") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(h, fcntl.LOCK_UN)
+
+
+def switched(repo):
+    """True when the space runs on this ledger: its marker says `taskledger`. The one place the switch is read."""
+    try:
+        return (Path(repo) / MARKER).read_text().strip() == "taskledger"
+    except OSError:
+        return False
 
 
 # --- replay ----------------------------------------------------------------------
@@ -279,6 +323,12 @@ def render(state, header="", now=None):
 
 # --- one door in --------------------------------------------------------------
 
+def printed(repo, header=""):
+    """The space's list as of now: open tasks and those closed in the last day. The one printer of every caller."""
+    return render(state_of(repo)[0], header=header,
+                  now=datetime.datetime.now(datetime.timezone.utc).isoformat())
+
+
 def visible_clock(repo):
     """Highest clock visible. A writer's clock only rises along its file, so
     the last complete line of each file is enough."""
@@ -308,6 +358,14 @@ class Ledger:
             raise ValueError(f"a task with key {key} is open or was cancelled")
         return self.append("create", None, {"title": title, "state": state, **dates(fields)})["task"]
 
+    def ensure(self, title, key, state="TODO", **fields):
+        """(id, added): the task under `key`, added only when none is open or was cancelled. Repairs, cadences
+        and every 'file this once' caller use it (phase E: six check-then-create paths became this one)."""
+        for t in state_of(self.repo)[0].values():
+            if t.get("key") == key and t["state"] != "DONE":
+                return t["id"], False
+        return self.add(title, state=state, key=key, **fields), True
+
     def set(self, task, **fields):
         before = state_of(self.repo)[0].get(task) if fields.get("state") in CLOSING else None
         fields = dates(fields)
@@ -330,20 +388,21 @@ class Ledger:
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        text = self.path.read_text() if self.path.exists() else ""
-        if text != complete(text):  # a crash left half a line: drop it
-            text = complete(text)
-            self.path.write_text(text)
-        rows = text.splitlines()
-        event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
-                 "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
-                 "at": self.now(), "type": kind, "task": task, "data": data}
-        if event["task"] is None:  # a new task is named after its create event
-            event["task"] = task_id(event)
-        with self.path.open("a") as h:
-            h.write(dump(event) + "\n")
-            h.flush()
-            os.fsync(h.fileno())
+        with _locked(self.path):
+            text = self.path.read_text() if self.path.exists() else ""
+            if text != complete(text):  # a crash left half a line: drop it
+                text = complete(text)
+                self.path.write_text(text)
+            rows = text.splitlines()
+            event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
+                     "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
+                     "at": self.now(), "type": kind, "task": task, "data": data}
+            if event["task"] is None:  # a new task is named after its create event
+                event["task"] = task_id(event)
+            with self.path.open("a") as h:
+                h.write(dump(event) + "\n")
+                h.flush()
+                os.fsync(h.fileno())
         return event
 
 
@@ -375,15 +434,18 @@ class Log:
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = path.read_text() if path.exists() else ""
-        if text != complete(text):  # a crash left half a line: drop it
-            path.write_text(complete(text))
-        rows = complete(text).splitlines()
-        entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
-                 "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
-                 "task": task, "ref": ref, "data": data}
-        with path.open("a") as h:
-            h.write(dump(entry) + "\n")
+        with _locked(path):
+            text = path.read_text() if path.exists() else ""
+            if text != complete(text):  # a crash left half a line: drop it
+                path.write_text(complete(text))
+            rows = complete(text).splitlines()
+            entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
+                     "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
+                     "task": task, "ref": ref, "data": data}
+            with path.open("a") as h:
+                h.write(dump(entry) + "\n")
+                h.flush()
+                os.fsync(h.fileno())
         return entry
 
 
@@ -436,34 +498,153 @@ def reappend(repo, writer, base, mine):
     return len(lost)
 
 
-def sync(repo, writer, online=True):
-    """Commit your own file, then (when online) merge and push. Returns what happened."""
+OUTSIDE_MAIN_OK = (DIR + "/", "log/")  # what a sync may publish beside a person's work: the ledger and the log
+
+
+def _out(repo, *args):
+    p = git(repo, *args, check=False)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def safe_to_sync(repo, online=True):
+    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and hold
+    nothing unpushed beyond the ledger and the log. Shared by the overnight runner and the hourly cycle."""
+    if not Path(repo).is_dir() or not _out(repo, "rev-parse", "HEAD"):
+        return ""
+    branch = _out(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        return f"on branch {branch}, not main"
+    if not _out(repo, "remote", "get-url", "origin"):
+        return ""  # nothing to push to
+    if online:
+        _out(repo, "fetch", "-q", "origin")
+    if not _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
+        return "origin/main is unknown: cannot tell what a push would publish"
+    diff = _out(repo, "diff", "--name-only", "origin/main...HEAD")
+    if diff is None:  # unknown is not empty: nothing is pushed
+        return "cannot tell what is unpushed: the comparison with origin/main failed"
+    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
+    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
+
+
+def is_work_tree(repo):
+    return Path(repo).is_dir() and _out(repo, "rev-parse", "--is-inside-work-tree") == "true"
+
+
+def changed_writers(repo):
+    """Writers whose own ledger file or log folder changed here and is not committed yet."""
+    status = _out(repo, "status", "--porcelain", "--untracked-files=all", "--", DIR, "log") or ""
+    found = set()
+    for line in status.splitlines():
+        path = line[3:].strip().strip('"')
+        if path.startswith(DIR + "/") and path.endswith(".jsonl"):
+            found.add(writer_of(path))
+        elif path.startswith("log/") and len(path.split("/")) > 2:
+            found.add(path.split("/")[1])
+    return sorted(w for w in found if WRITER.match(w or ""))
+
+
+def old_ledger_writes(repo):
+    """Commits to the old ledger's event files since the switch marker landed: only a host still on an older core
+    writes there, and the task ledger never reads them (review S4: the marker reaches every host by git)."""
+    marker = _out(repo, "log", "-1", "--format=%H", "--", MARKER)
+    if not marker:
+        return []
+    found = _out(repo, "log", "--format=%h %an: %s", f"{marker}..HEAD", "--", ".datacore/events") or ""
+    found = [line for line in found.splitlines() if line.strip()]
+    # Each commit is reported once: it stays in history, so a repeat would only be noise (verification).
+    seen_file = Path(repo) / (_out(repo, "rev-parse", "--git-dir") or ".git") / "taskledger-old-writes-seen"
+    seen = set(seen_file.read_text().split()) if seen_file.exists() else set()
+    new = [line for line in found if line.split()[0] not in seen]
+    if new:
+        seen_file.write_text("".join(f"{line.split()[0]}\n" for line in found))
+    return new
+
+
+def cycle(repo, online=True, writer=None):
+    """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
+    the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
+    if not is_work_tree(repo):
+        return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": [],
+                "warnings": []}
+    stale = [f"the old ledger was written after the switch (a host still on an older core?): {c}"
+             for c in old_ledger_writes(repo)]
+    for text in stale:  # in the space's own log, so every host and the health check see it (verification)
+        Log(repo, writer or writer_here()).write("warning", {"text": text})
+    why = safe_to_sync(repo, online)
+    if why:
+        return {"synced": [], "refused": why, "problems": [], "warnings": stale}
+    with _repo_lock(repo):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
+        writers = changed_writers(repo)
+        problems = []
+        for w in writers:  # every writer that changed here commits its own files first
+            problems += commit_own(repo, w)["refused"]
+        # Then one merge and push, without setting anything aside: a writer that appended after the list was
+        # taken keeps its lines where they are, and the next cycle commits them.
+        r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
+        problems += r["problems"] + r["refused"]
+    # The old-ledger writes are a warning: a problem would stop the print and the night's run (verification).
+    return {"synced": writers, "refused": "", "problems": problems, "warnings": stale}
+
+
+def _repo_lock(repo):
+    """The per-repository lock the fleet sync already takes (one lock for every syncer on this host)."""
+    try:
+        from ledger_transport import _repo_lock as lock
+    except ImportError:  # a core without the old transport: this file's own lock, one per repository
+        return _locked(Path(repo) / ".git")
+    return lock(Path(repo))
+
+
+def commit_own(repo, writer, result=None):
+    """The commit step of one writer: its own ledger file (rebuilt on its committed copy if a committed line
+    changed; never half a line) and its own log folder. Nothing else is touched."""
     repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
-    result = {"pushed": False, "merged": False, "repaired": False, "refused": [], "problems": []}
+    result = result if result is not None else {"refused": []}
     head = "HEAD" if has(repo, "HEAD") else None
     before, now = (tree(repo, head) if head else {}), tree(repo, None)
-
-    # The commit-time check: other writers' files go back to what was committed;
-    # an own file whose committed lines changed is rebuilt on its committed copy.
-    for problem in check_change(before, now, writer):
-        result["refused"].append(problem)
-        name = problem.split(":")[0]
-        if name == own:
-            reappend(repo, writer, before.get(own), now.get(own))
-        elif name in before:
-            aside = repo / "ledger-refused" / f"{writer_of(name)}.{sha(now[name])[:12]}.jsonl"
-            aside.parent.mkdir(exist_ok=True)
-            aside.write_text(now[name])  # kept for a person to decide, never committed
-            (repo / name).write_text(before[name])
-        else:
-            (repo / name).unlink()
+    if own in now and own in before and not now[own].startswith(complete(before[own])):
+        result["refused"].append(f"{own}: an existing line was changed")
+        reappend(repo, writer, before.get(own), now.get(own))
     path = repo / own
     if path.exists() and path.read_text() != complete(path.read_text()):
         path.write_text(complete(path.read_text()))  # never commit half a line
-    if path.exists():
-        git(repo, "add", "--", own)
-        if git(repo, "diff", "--cached", "--quiet", "--", own, check=False).returncode:
-            git(repo, "commit", "-q", "-m", f"ledger: {writer}", "--", own)
+    own_log = f"log/{writer}"
+    paths = [p for p in (own, own_log) if (repo / p).exists()]
+    if paths:  # a writer commits its own ledger file and its own log folder, nothing else
+        git(repo, "add", "--", *paths)
+        if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode:
+            git(repo, "commit", "-q", "-m", f"ledger: {writer}", "--", *paths)
+    return result
+
+
+def sync(repo, writer, online=True, others=True):
+    """Commit your own file, then (when online) merge and push. Returns what happened."""
+    repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
+    result = {"pushed": False, "merged": False, "repaired": False, "refused": [], "problems": []}
+    if not is_work_tree(repo):  # nothing is moved or committed in a folder git does not hold
+        result["problems"].append(f"{repo} is not a git work tree")
+        return result
+    head = "HEAD" if has(repo, "HEAD") else None
+    before, now = (tree(repo, head) if head else {}), tree(repo, None)
+
+    # Another writer's uncommitted lines are set aside for a person, never committed and never lost
+    # (owner, 29 November: nothing is discarded). The hourly cycle commits every writer that changed on this
+    # host first (commit_own), so a writer still active here is never set aside.
+    for problem in (check_change(before, now, writer) if others else []):
+        name = problem.split(":")[0]
+        if name == own:
+            continue  # commit_own rebuilds its own file
+        result["refused"].append(problem)
+        aside = repo / "ledger-refused" / f"{writer_of(name)}.{sha(now.get(name) or '')[:12]}.jsonl"
+        aside.parent.mkdir(exist_ok=True)
+        if now.get(name) is not None:
+            aside.write_text(now[name])  # kept for a person to decide, never committed
+        if name in before:
+            (repo / name).write_text(before[name])
+        elif (repo / name).exists():
+            (repo / name).unlink()  # its lines are safe in ledger-refused/
+    commit_own(repo, writer, result)
     if not online:
         return result
 
@@ -592,6 +773,7 @@ def main(argv=None):
     for name in ("claim", "release"):
         sub.add_parser(name).add_argument("task")
     sub.add_parser("check")
+    sub.add_parser("cycle", help="the hourly sync of a switched space: each changed writer's own files")
     st = sub.add_parser("state")
     st.add_argument("task", nargs="?")
     pr = sub.add_parser("print")
@@ -611,8 +793,15 @@ def main(argv=None):
             return 1
         print(json.dumps(state[args.task] if args.task else state, indent=1, sort_keys=True))
         return 0
+    if args.cmd == "cycle":
+        out = cycle(repo, writer=args.writer)
+        print(json.dumps(out, indent=1))
+        for w in out.get("warnings") or []:
+            print(f"WARNING: {w}", file=sys.stderr)
+        return 1 if out["refused"] or out["problems"] else 0
+
     if args.cmd == "print":
-        text = render(state_of(repo)[0], header=args.header)
+        text = printed(repo, header=args.header)
         if args.out:  # one step: a reader never sees half a list
             tmp = Path(args.out).with_name(f".{Path(args.out).name}.{os.getpid()}.tmp")
             tmp.write_text(text)

@@ -91,9 +91,10 @@ def test_the_tag_is_enough_for_approved_work_the_runner_takes_it_on_itself(tmp_p
     rec = go([tmp_path], Stand())
     s = state(tmp_path)
     assert s[mine]["assignee"] == "miles" and s[mine]["state"] == "REVIEW"
-    assert s[approved]["assignee"] == "miles"
-    assert sorted(rec["adopted"]) == sorted([mine, approved])
-    assert all(t["assignee"] != "miles" for t in s.values() if t["id"] not in (mine, approved))
+    # owner, 6 December (board B1): an agent's APPROVED_BY on a task it created itself approves nothing
+    assert not s[approved].get("assignee")
+    assert sorted(rec["adopted"]) == [mine]
+    assert all(t["assignee"] != "miles" for t in s.values() if t["id"] != mine)
 
 
 def test_a_migrated_task_counts_its_original_author(tmp_path):
@@ -207,7 +208,8 @@ def test_a_task_a_person_assigned_or_approved_runs_for_real(tmp_path):
                                               assignee="miles", approved_by="gregor")
     stand = Stand()
     go([tmp_path], stand)
-    assert sorted(stand.calls) == [("Approved", False), ("Idea", False)]
+    # owner, 6 December (board B1): tris approving the task tris created counts for nothing; it runs as a plan
+    assert sorted(stand.calls) == [("Approved", True), ("Idea", False)]
     assert ok
 
 
@@ -713,8 +715,9 @@ def test_a_failed_unpushed_check_refuses_the_sync(tmp_path, monkeypatch):
     g = repo(space)
     g("remote", "add", "origin", str(origin))
     g("push", "-q", "origin", "main")
-    real = R.git
-    monkeypatch.setattr(R, "git", lambda s, *a, **k: None if a and a[0] == "diff" else real(s, *a, **k))
+    real = L.git
+    monkeypatch.setattr(L, "git", lambda s, *a, **k: subprocess.CompletedProcess(a, 1, "", "")
+                        if a and a[0] == "diff" else real(s, *a, **k))
     assert R.safe_to_sync(space, online=False)
 
 
@@ -735,3 +738,71 @@ def test_no_git_call_can_stop_at_a_prompt(monkeypatch, tmp_path):
     L.git(tmp_path, "status", check=False)
     assert len(seen) == 2
     assert all(t and p == "0" and "BatchMode=yes" in s for t, p, s in seen)
+
+
+def test_a_task_for_the_old_hourly_runner_is_taskruns(tmp_path):
+    """Found by the meridian rehearsal (6 December): 20 open AI tasks name runner 'nightshift', the old name of
+    Miles's hourly run, which taskrun replaces. Another runner's task stays someone else's."""
+    t = L.Ledger(tmp_path, OWNER).add("Cadence for the hourly run", state="NEXT", tags=["AI"], runner="nightshift")
+    u = L.Ledger(tmp_path, OWNER).add("Assigned to the hourly run", state="NEXT", tags=["AI"], assignee="nightshift",
+                                      runner="nightshift")  # what meridian's 20 actually carry
+    L.Ledger(tmp_path, OWNER).add("Another runner's", state="NEXT", tags=["AI"], runner="market-phase")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Assigned to the hourly run", False), ("Cadence for the hourly run", False)]
+    assert state(tmp_path)[t]["state"] == state(tmp_path)[u]["state"] == "REVIEW"
+
+
+# --- owner decisions, ledger-switch board (6 December 2026) ----------------------------------------
+
+def test_an_agent_cannot_approve_its_own_task(tmp_path):
+    """B1: 'Agent shouldn't approve its own task.' Another writer's APPROVED_BY naming a person still counts."""
+    own = L.Ledger(tmp_path, MACHINE).add("Approves itself", state="NEXT", tags=["AI"], assignee="miles",
+                                          approved_by="gregor (said so)")
+    later = L.Ledger(tmp_path, MACHINE).add("Approves itself later", state="NEXT", tags=["AI"], assignee="miles")
+    L.Ledger(tmp_path, MACHINE).set(later, approved_by="gregor")
+    other = L.Ledger(tmp_path, "tris@hermes").add("Another agent's", state="NEXT", tags=["AI"], assignee="miles")
+    L.Ledger(tmp_path, MACHINE).set(other, approved_by="gregor (relayed)")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Another agent's", False), ("Approves itself", True),
+                                   ("Approves itself later", True)]
+
+
+def test_the_daily_canary_runs_without_a_persons_approval_and_nothing_else_does(tmp_path):
+    """B2: the canary's own fixed task (exact title and check) runs; the canary marker on anything else does not."""
+    import delegation_canary as C
+    title, check, _ = C._task("miles", "2026-12-06T0400")
+    L.Ledger(tmp_path, MACHINE).add(title, state="NEXT", tags=["AI"], assignee="miles", check=check, canary=True)
+    L.Ledger(tmp_path, MACHINE).add("rm -rf something", state="NEXT", tags=["AI"], assignee="miles",
+                                    check="true", canary=True)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == sorted([("rm -rf something", True), (title, False)])
+
+
+def test_an_agent_edit_that_resends_an_existing_approval_does_not_reapprove(tmp_path):
+    """Review B2 (verification after a2beb95a): a set replaces the whole properties drawer, so every property edit
+    re-sends APPROVED_BY. Only a newly written approval, or one a person sends, counts."""
+    agent_made = L.Ledger(tmp_path, "tris@hermes").add("Re-stamped", state="NEXT", tags=["AI"], assignee="miles",
+                                                       check="true", properties={"DONE_WHEN": "a"})
+    L.Ledger(tmp_path, OWNER).set(agent_made, properties={"DONE_WHEN": "a", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, MACHINE).set(agent_made, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    person_again = L.Ledger(tmp_path, "tris@hermes").add("Re-approved", state="NEXT", tags=["AI"], assignee="miles",
+                                                         check="true", properties={"DONE_WHEN": "a"})
+    L.Ledger(tmp_path, OWNER).set(person_again, properties={"DONE_WHEN": "a", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, MACHINE).set(person_again, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    L.Ledger(tmp_path, OWNER).set(person_again, properties={"DONE_WHEN": "b", "APPROVED_BY": "gregor"})
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Re-approved", False), ("Re-stamped", True)]
+
+
+def test_an_agent_cannot_approve_its_own_task_from_another_machine(tmp_path):
+    """Verification after 473d134f: the own-task rule compared writer names, so miles@mac could approve miles@dayshift's."""
+    t = L.Ledger(tmp_path, "miles@dayshift").add("Same agent, two machines", state="NEXT", tags=["AI"],
+                                                 assignee="miles", check="true")
+    L.Ledger(tmp_path, "miles@mac").set(t, approved_by="gregor")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Same agent, two machines", True)]

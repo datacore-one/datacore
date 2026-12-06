@@ -884,6 +884,25 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
             why = None
         if why:
             return f"Refused: nothing was filed. {why[0].upper() + why[1:]} Fix the check and file it again."
+    import taskledger  # noqa: PLC0415
+    if taskledger.switched(space_dir):  # phase E: a delegation is a create in the task ledger, under this host's writer
+        if etype != "item.create":
+            return (f"Refused: {space} runs on the task ledger; only a delegation (item.create) can be filed here. "
+                    "Change a task with the task tools.")
+        try:
+            # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
+            allowed = ("title", "assignee", "check", "done_when", "asked_by", "route", "body", "scheduled",
+                       "deadline", "tags", "priority", "runner", "spec", "requested_by", "hops")
+            data = {k: v for k, v in payload.items() if k in allowed and v not in (None, "")}
+            data.setdefault("state", "TODO")
+            if data.get("done_when"):
+                data["properties"] = {**(data.get("properties") or {}), "DONE_WHEN": data.pop("done_when")}
+            led = taskledger.Ledger(space_dir, taskledger.writer_here(ident["actor"]))
+            ev = led.append("create", payload["id"], taskledger.dates(data))
+        except Exception as exc:  # noqa: BLE001
+            return f"Ledger append failed: {type(exc).__name__}: {exc}"
+        _publish_soon(space_dir)
+        return f"appended item.create to {space} as {led.writer} (n={ev['n']}) item id {payload['id']}"
     try:
         # No actor argument by design: it comes from the registry, never the model.
         ev = guarded_append(EventLog(space_dir=space_dir, actor=ident["actor"]), etype, payload)

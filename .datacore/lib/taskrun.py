@@ -75,10 +75,19 @@ def readable(state, refused):
     return out
 
 
+OLD_RUNNER = "nightshift"  # the old name of the agent's hourly run, which taskrun replaces
+
+
+def is_mine(t, agent):
+    """Assigned to this agent, or (unassigned) to the hourly run it replaces (meridian rehearsal, 6 December)."""
+    assignee = t.get("assignee")
+    return assignee == agent or assignee == OLD_RUNNER or (not assignee and t.get("runner") == OLD_RUNNER)
+
+
 def query(state, agent, today, refused=None):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
     return sorted((t for t in readable(state, [] if refused is None else refused)
-                   if t.get("assignee") == agent and free(t, today)), key=order)
+                   if is_mine(t, agent) and free(t, today)), key=order)
 
 
 def safe(is_person):
@@ -89,6 +98,21 @@ def safe(is_person):
         except Exception:
             return False
     return check
+
+
+CANARY = re.compile(r"count the lines of (4-archive/delegation-canary/input-[0-9T-]+\.txt) and write only that number "
+                    r"into (4-archive/delegation-canary/count-[0-9T-]+\.txt)")
+
+
+def is_canary(data):
+    """The daily delegation canary's own task: the canary marker and exactly its fixed title and check. The marker
+    on anything else approves nothing (owner, 6 December: the canary may run without a person's approval)."""
+    m = CANARY.fullmatch(str(data.get("title") or "")) if data.get("canary") is True else None
+    if not m:
+        return False
+    src, out = m.groups()
+    return data.get("check") == (f'test -f {out} && test "$(wc -l < {src} | tr -d " ")" '
+                                 f'= "$(tr -d "[:space:]" < {out})"')
 
 
 def names_a_person(value, is_person):
@@ -126,6 +150,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     runner taking approved work on itself. A repeat inherits `source_ok`, its source occurrence's approval at its
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
+    made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
+    standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
         if e["type"] not in ("create", "set"):
@@ -134,6 +160,9 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         token = data.get("approved_by") or props.get("APPROVED_BY")
         if e["type"] == "create":
             changed_at = i
+            made_by = e["writer"]
+            if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
+                approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
                 if source_ok and (e["writer"] == runner or is_person(who)):  # as it stood when it closed (T1)
                     approved_at = i
@@ -143,8 +172,12 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        if names_a_person(token, is_person) or (e["type"] == "set" and is_person(who)
-                                                 and data.get("assignee") == agent and agent):
+        own = not is_person(who) and made_by is not None and who == L.actor(made_by)  # the same agent, any machine
+        resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
+        if token is not None or "approved_by" in data or "properties" in data:
+            standing = token
+        if (names_a_person(token, is_person) and not own and not resent) or (e["type"] == "set" and is_person(who)
+                                                              and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 
@@ -236,33 +269,8 @@ def held_marker(space):
 
 
 def safe_to_sync(space, online=True):
-    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and
-    hold nothing unpushed beyond the ledger and the log (re-review N5)."""
-    if not git(space, "rev-parse", "HEAD"):
-        return ""
-    branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
-    if branch != "main":
-        return f"on branch {branch}, not main"
-    if not git(space, "remote", "get-url", "origin"):
-        return ""  # nothing to push to
-    if online:
-        git(space, "fetch", "-q", "origin")
-    if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
-        return "origin/main is unknown: cannot tell what a push would publish"
-    diff = git(space, "diff", "--name-only", "origin/main...HEAD")
-    if diff is None:  # unknown is not empty: nothing is pushed (verification G1)
-        return "cannot tell what is unpushed: the comparison with origin/main failed"
-    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
-    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
-
-
-def commit_log(space, writer):
-    """The run's own log file goes into the space's history with the ledger (sync commits only the ledger)."""
-    own = f"log/{writer}"
-    if git(space, "rev-parse", "HEAD") and (Path(space) / own).exists():
-        git(space, "add", "--", own)
-        if git(space, "diff", "--cached", "--quiet", "--", own) is None:
-            git(space, "commit", "-q", "-m", f"log: {writer}", "--", own)
+    """The ledger's own sync check (shared with the hourly cycle)."""
+    return L.safe_to_sync(space, online)
 
 
 # --- one task ----------------------------------------------------------------------
@@ -287,7 +295,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     now_ = L.state_of(space)[0][tid]
     if now_["holder"] != writer:
         return {**out, "outcome": "taken"}, False
-    if not (now_.get("assignee") == agent and free({**now_, "holder": None}, today)):  # changed since the query
+    if not (is_mine(now_, agent) and free({**now_, "holder": None}, today)):  # changed since the query
         led.release(tid)
         return {**out, "outcome": "taken"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
@@ -363,7 +371,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     agent = L.actor(writer)
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
-    sync = sync or (lambda space: not L.sync(space, writer)["problems"])
+    sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
     is_person = safe(people or roster())
     rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
            "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
@@ -412,7 +420,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 release_left_over(space, writer, rec)
             for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
                 state, events = L.state_of(space)[0], L.load(space)[0]
-                mine = [t for t in readable(state, []) if t.get("assignee") == agent and t["state"] in OPEN]
+                mine = [t for t in readable(state, []) if is_mine(t, agent) and t["state"] in OPEN]
                 for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
                     L.Ledger(space, writer).set(t["id"], assignee=agent)
                     rec["adopted"].append(t["id"])
@@ -456,7 +464,6 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             if str(space) in rec["not_synced"]:  # never push what a person has not seen
                 continue
             try:
-                commit_log(space, writer)
                 sync(space)
             except Exception:
                 pass

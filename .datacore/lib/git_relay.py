@@ -131,6 +131,14 @@ def ledger_forks(repo: Path) -> list[str]:
     # CLI and the health check judge them. A problem this machine cannot judge
     # (a writer whose verify key it lacks) is "could not be established",
     # never "failed" (V5) -- the relay still holds back either way.
+    import taskledger
+    if taskledger.switched(repo):  # phase E: the task ledger's one check, beside the frozen old logs below
+        new = [f"task ledger: {p}" for p in taskledger.check(repo)]
+        return new + _old_ledger_forks(repo)
+    return _old_ledger_forks(repo)
+
+
+def _old_ledger_forks(repo: Path) -> list[str]:
     from ledger.log import TELEMETRY_DIR
     from ledger.verify import _rewind_problems, verdict_of, verify_log
     bad = []
@@ -176,6 +184,20 @@ def publication_forks(repo: Path, commit: str, ref: str) -> list[str]:
 
     [] means safe to publish. A missing `ref` compares nothing (a first push).
     """
+    import taskledger
+    grown = []
+    if taskledger.switched(repo) and ref:  # phase E: task ledger and log files only grow between ref and commit
+        before, after = taskledger.tree(repo, ref), taskledger.tree(repo, commit)
+        for name, old in before.items():
+            if not name.startswith((taskledger.DIR + "/", "log/")):
+                continue
+            new = after.get(name)
+            if new is None or not new.startswith(taskledger.complete(old)):
+                grown.append(f"rewind {name}: an existing line was changed or removed")
+    return grown + _old_publication_forks(repo, commit, ref)
+
+
+def _old_publication_forks(repo: Path, commit: str, ref: str) -> list[str]:
     import tempfile
     from ledger import fork
     from ledger.verify import verify_chain

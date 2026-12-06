@@ -103,8 +103,82 @@ def _hours(ms: int) -> str:
     return f"{h:.0f} h" if h < 48 else f"{h / 24:.0f} days"
 
 
+class LedgerTasks(dict):
+    """A switched space read natively: task id -> the task ledger's task, plus when each holder claimed it."""
+
+    def __init__(self, space):
+        import taskledger
+        events = taskledger.load(space)[0]
+        super().__init__(taskledger.fold(events)[0])
+        self.claimed = {}
+        for e in sorted(events, key=taskledger.order):
+            if e["type"] == "claim":
+                self.claimed[e["task"]] = e["at"]
+
+
+class _RequestView:
+    """One task-ledger task in the request reports' terms (a switched space; the reports themselves unchanged)."""
+
+    def __init__(self, t, claimed_at):
+        self.id, self.title = t["id"], t.get("title")
+        gave_up = t["state"] == "WAITING" and str(t.get("waiting_for") or "").startswith("a person: the check failed")
+        self.status = ("dismissed" if gave_up or t["state"] == "CANCELLED" else "verified" if t["state"] == "DONE"
+                       else "completed" if t["state"] == "REVIEW" else "claimed" if t.get("holder") else "created")
+        self.closed_reason = (f"{GAVE_UP} {t['waiting_for'].split('failed ', 1)[-1]}" if gave_up
+                              else "cancelled" if t["state"] == "CANCELLED" else None)
+        self.payload = {k: v for k, v in t.items() if k not in ("id", "title", "state", "holder")}
+        lines = []
+        for verb, at in (("item.create", t.get("created")), ("item.claim", claimed_at)):
+            ms = _iso_ms(at)
+            if ms is not None:
+                lines.append(f"{ms}.0000 {verb}: applied")
+        self.history = lines
+
+
+def _iso_ms(value) -> int | None:
+    if not value:
+        return None
+    try:
+        t = datetime.fromisoformat(str(value)[:25] if "T" in str(value) else str(value)[:10] + "T00:00:00+00:00")
+    except ValueError:
+        return None
+    return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+
+
+def _gaps_in_tasks(space: str, tasks: "LedgerTasks", *, now_ms, kind_of, grace_ms, stuck_ms) -> list[dict]:
+    out = []
+    for iid in sorted(tasks):
+        t = tasks[iid]
+        if t["state"] not in ("TODO", "NEXT", "WAITING"):
+            continue
+        assignee = t.get("assignee") or t.get("runner")
+        tags = t.get("tags") or []
+        if assignee and kind_of(assignee) == "human":
+            continue                      # the owner's own list
+        base = {"space": space, "id": iid, "title": t.get("title"), "assignee": assignee}
+        if t["state"] == "WAITING" and str(t.get("waiting_for") or "").startswith("a person: the check failed"):
+            out.append({**base, "kind": "gave_up", "since_ms": None, "detail": str(t["waiting_for"])[:300]})
+        elif t.get("holder"):
+            claimed = _iso_ms(tasks.claimed.get(iid))
+            if claimed is not None and now_ms - claimed > stuck_ms:
+                out.append({**base, "kind": "stuck", "since_ms": claimed,
+                            "detail": f"claimed {_hours(now_ms - claimed)} ago, not finished"})
+        elif not assignee:
+            if "AI" in (tags if isinstance(tags, list) else str(tags).split(":")):
+                out.append({**base, "kind": "no_assignee", "since_ms": _iso_ms(t.get("created")),
+                            "detail": "no assignee: no dispatcher will take it"})
+        elif t["state"] != "WAITING" and not t.get("attempt"):
+            start = _iso_ms(t.get("scheduled")) or _iso_ms(t.get("created"))
+            if start is not None and now_ms - start > grace_ms:
+                out.append({**base, "kind": "not_picked_up", "since_ms": start,
+                            "detail": f"due {_hours(now_ms - start)} ago, never picked up"})
+    return out
+
+
 def gaps_in(space: str, state, *, now_ms: int, kind_of: Callable = _default_kind_of,
             grace_ms: int = GRACE_MS, stuck_ms: int = STUCK_MS, gave_up_ms: int = GAVE_UP_MS) -> list[dict]:
+    if isinstance(state, LedgerTasks):
+        return _gaps_in_tasks(space, state, now_ms=now_ms, kind_of=kind_of, grace_ms=grace_ms, stuck_ms=stuck_ms)
     out = []
     for iid in sorted(state.items):
         it = state.items[iid]
@@ -153,8 +227,9 @@ def outcomes(folded: dict, *, now_ms: int, days: int = 7, kind_of: Callable = _d
     counts = {"finished": 0, "closed": 0, "gave_up": 0, "open": 0}
     not_done = []
     for space, state in sorted(folded.items()):
-        for iid in sorted(state.items):
-            it = state.items[iid]
+        pairs = ([(iid, _RequestView(state[iid], state.claimed.get(iid))) for iid in sorted(state)]
+                 if isinstance(state, LedgerTasks) else [(iid, state.items[iid]) for iid in sorted(state.items)])
+        for iid, it in pairs:
             p = it.payload or {}
             assignee, runner = p.get("assignee"), p.get("runner")
             if is_backlog(p) or not (assignee or runner):
@@ -232,10 +307,12 @@ def states(root, *, fold=None) -> tuple[dict, dict]:
     from ledger.union import ledger_spaces
     if fold is None:
         from ledger.hub import authoritative_state as fold
+    import taskledger
     out, errors = {}, {}
-    for space in ledger_spaces(root):
+    switched = [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and taskledger.switched(p)]
+    for space in sorted(set(ledger_spaces(root)) | set(switched)):
         try:
-            out[space.name] = fold(space)
+            out[space.name] = LedgerTasks(space) if taskledger.switched(space) else fold(space)
         except Exception as exc:  # noqa: BLE001 -- named, never skipped silently
             errors[space.name] = f"{type(exc).__name__}: {exc}"
     return out, errors
@@ -263,6 +340,18 @@ OPEN = ("created", "claimed")
 def who_has_what(folded: dict, *, now_ms: int) -> list[dict]:
     rows = []
     for space in sorted(folded):
+        if isinstance(folded[space], LedgerTasks):
+            for iid, t in sorted(folded[space].items()):
+                if t["state"] not in ("TODO", "NEXT", "WAITING"):
+                    continue
+                since = _iso_ms(folded[space].claimed.get(iid)) if t.get("holder") else (
+                    _iso_ms(t.get("scheduled")) or _iso_ms(t.get("created")))
+                rows.append({"assignee": t.get("assignee") or t.get("runner") or "(nobody)",
+                             "status": "claimed" if t.get("holder") else "created", "space": space, "id": iid,
+                             "title": t.get("title"), "since_ms": since,
+                             "age": ("?" if since is None else _hours(now_ms - since) if since <= now_ms
+                                     else f"due in {_hours(since - now_ms)}")})
+            continue
         for iid in sorted(folded[space].items):
             it = folded[space].items[iid]
             p = it.payload or {}
@@ -655,6 +744,12 @@ def _ended_head(it) -> str:
 
 def _requests(folded: dict):
     for space in sorted(folded):
+        if isinstance(folded[space], LedgerTasks):  # a switched space: its owner requests, in the reports' terms
+            tasks = folded[space]
+            for iid in sorted(tasks):
+                if tasks[iid].get("asked_by"):
+                    yield space, iid, _RequestView(tasks[iid], tasks.claimed.get(iid))
+            continue
         for iid in sorted(folded[space].items):
             it = folded[space].items[iid]
             if (it.payload or {}).get("asked_by"):
@@ -809,6 +904,13 @@ def briefing_line(found: list[dict], errors: dict) -> str:
 
 
 def _converge(path) -> bool:
+    import taskledger
+    if taskledger.switched(path):  # a switched space syncs with the task ledger's hourly cycle step
+        try:
+            r = taskledger.cycle(Path(path))
+            return not (r["refused"] or r["problems"])
+        except Exception:  # noqa: BLE001
+            return False
     try:
         r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "ledger_transport.py"),
                             "converge", "--space", str(path)], capture_output=True, text=True, timeout=180)
@@ -824,9 +926,10 @@ def refresh_open_requests(root, folded: dict) -> list[str]:
     claim made minutes earlier was not seen and "not picked up" went out for
     work in progress (2026-11-08). Returns the spaces refreshed."""
     names = [name for name, st in folded.items()
-             if any((it.payload or {}).get("asked_by") and it.status not in ENDED
+             if (any(t.get("asked_by") and t["state"] not in ("DONE", "CANCELLED") for t in st.values())
+                 if isinstance(st, LedgerTasks) else any((it.payload or {}).get("asked_by") and it.status not in ENDED
                     and it.status not in ("verified", "dismissed")
-                    for it in getattr(st, "items", {}).values())]
+                    for it in getattr(st, "items", {}).values()))]
     for name in names:
         _converge(Path(root) / name)
     return names

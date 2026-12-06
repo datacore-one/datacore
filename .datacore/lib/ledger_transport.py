@@ -344,6 +344,32 @@ def file_conflict_tasks(space: Path, kept: list[dict]) -> list[str]:
     from ledger.log import read_events
     from ledger.policy import guarded_append
     import roster
+    import taskledger
+    if taskledger.switched(space):  # phase E: one task per conflict under its key; the hourly cycle commits it
+        out = []
+        owner = roster.owner()
+        led = taskledger.Ledger(space, taskledger.writer_here())
+        due = (datetime.now(timezone.utc) + timedelta(days=CONFLICT_DUE_DAYS)).date().isoformat()
+        for k in kept:
+            iid = _conflict_item_id(space, k)
+            k["task"] = iid
+            where = f"{Path(space).name}/{k['path']}"
+            body = (f"Syncing {Path(space).name} met a content conflict in {k['path']}.\n"
+                    f"- this host's commit: {k['ours']}\n- the other side's commit: {k['theirs']}\n"
+                    f"- merged in: {k.get('merge', '?')} ({k['how']})\n"
+                    f"Both versions are in git history (git show <commit>:{k['path']}). Edit the file into the "
+                    f"version that should stand and commit, or close this task if the merge is right.")
+            try:  # the conflict's own id, as on the old ledger: the alert marker and the waiting check key on it (S5)
+                if iid not in taskledger.state_of(space)[0]:
+                    led.append("create", iid, taskledger.dates({
+                        "title": f"Resolve the sync conflict in {where}", "state": "TODO", "body": body,
+                        "deadline": due, "key": f"conflict:{iid}", **({"assignee": owner} if owner else {}),
+                        CONFLICT_KEY: {kk: k.get(kk) for kk in ("path", "ours", "theirs", "merge", "blob", "how")}}))
+            except Exception as exc:  # noqa: BLE001 -- the report still names the file
+                out.append(f"no task filed: {type(exc).__name__}: {exc}"[:200])
+                continue
+            out.append(iid)
+        return out
     out, filed = [], []
     try:
         actor = this_actor()
@@ -469,6 +495,11 @@ def _waiting(space: Path) -> list[tuple[str, str, bool]]:
                 candidates.append((path, iid))
     if not candidates:
         return []
+    import taskledger
+    if taskledger.switched(space):  # the task ledger: a conflict task is closed when it is DONE or CANCELLED
+        tasks = taskledger.state_of(space)[0]
+        return sorted((p, i, i in tasks) for p, i in candidates
+                      if not (i in tasks and tasks[i]["state"] in taskledger.FINAL))
     try:
         from ledger.fold import fold
         from ledger.log import read_events
