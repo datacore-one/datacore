@@ -784,7 +784,7 @@ sources with web search and add the topic to
 `0-personal/content/podcasts/queue/<tomorrow YYYY-MM-DD>-topics.json` — the
 same file and format `/tomorrow` step 9b writes (see there): append to the
 file's `topics` if it exists, reuse a same-titled topic's `notebook` id from an
-earlier `0-personal/content/podcasts/*-topics.json`. Winston builds the queue at
+earlier `0-personal/content/podcasts/queue/done/*-topics.json`. Winston builds the queue at
 05:30 UTC.
 
 ### 7. Session Meta-Analysis

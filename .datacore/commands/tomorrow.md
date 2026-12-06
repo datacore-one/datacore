@@ -746,7 +746,7 @@ Winston's 05:30 UTC research run builds them (`cos_research.sh`, Stage 1b).
                 "sources": ["https://...", "..."]}]}
    ```
    Reuse a topic's long-lived notebook: when an earlier file in
-   `0-personal/content/podcasts/*-topics.json` has the same title, copy its
+   `0-personal/content/podcasts/queue/done/*-topics.json` (or an older `0-personal/content/podcasts/*-topics.json`) has the same title, copy its
    `notebook` id; otherwise `null` (the runner creates one and records its id).
    If the file for tomorrow already exists, add to it rather than replacing it.
 4. **Show the owner** the topics, one line each with its source count, and
