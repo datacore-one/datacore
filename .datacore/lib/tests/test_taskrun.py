@@ -1,0 +1,355 @@
+"""The overnight runner over the task ledger (DIP-0011). Written before taskrun.py, in the fat-loss sandbox.
+
+The task ledger is the live one (merged into .datacore/lib); the executor is a stand-in.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+import taskledger as L
+import taskrun as R
+
+AGENT = "miles@dayshift"
+OWNER = "gregor@mac"
+TODAY = "2026-12-03"
+
+
+def work(space, title, writer=OWNER, assignee="miles", tags=("AI",), check="true", **fields):
+    return L.Ledger(space, writer).add(title, state=fields.pop("state", "NEXT"), tags=list(tags),
+                                        assignee=assignee, check=check, **fields)
+
+
+class Stand:
+    """The executor stand-in: records calls, answers from a script."""
+
+    def __init__(self, answers=None):
+        self.calls, self.answers = [], answers or {}
+
+    def __call__(self, task, plan_only, timeout):
+        self.calls.append((task["title"], plan_only))
+        answer = self.answers.get(task["title"], ("finished", "ok"))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def go(spaces, execute, **kw):
+    kw.setdefault("today", TODAY)
+    kw.setdefault("people", lambda actor: actor == "gregor")
+    kw.setdefault("sync", lambda space: True)
+    kw.setdefault("guard", lambda space: None)
+    kw.setdefault("escaped", lambda space, token: [])
+    return R.run([Path(s) for s in spaces], AGENT, execute, **kw)
+
+
+def state(space):
+    return L.state_of(space)[0]
+
+
+def records(space):
+    out = []
+    for path in sorted((Path(space) / "log").glob("*/*.jsonl")):
+        out += [json.loads(x) for x in path.read_text().splitlines()]
+    return [r for r in out if r["type"] == "run"]
+
+
+# The query --------------------------------------------------------------------
+
+def test_tonights_work_is_what_is_assigned_to_the_agent(tmp_path):
+    """The queue is the tasks assigned to the agent (31 October amendment); the AI tag is not needed then."""
+    yes = work(tmp_path, "Assigned AI work")
+    untagged = work(tmp_path, "Assigned, no AI tag", tags=("dev",))
+    unchecked = work(tmp_path, "Assigned, no check", check=None)
+    work(tmp_path, "Someone else's", assignee="tris")
+    work(tmp_path, "Unassigned, not adoptable", assignee=None)
+    work(tmp_path, "Later", scheduled="2026-12-10")
+    work(tmp_path, "Waiting", state="WAITING")
+    held = work(tmp_path, "Held for a person", attempt="run-1")
+    L.Ledger(tmp_path, "tris@hermes").claim(work(tmp_path, "Held by Tris"))
+    picked = {t["id"] for t in R.query(state(tmp_path), "miles", TODAY)}
+    assert picked == {yes, untagged, unchecked}
+    assert held not in picked
+
+
+ADOPTABLE = {"properties": {"SURFACE": "2-datacore/0-inbox", "DONE_WHEN": "a report exists"}}
+
+
+def test_the_tag_is_enough_for_approved_work_the_runner_takes_it_on_itself(tmp_path):
+    """Owner, 17 November (board D16): open AI tasks that say where the work lands and what done
+    means, approved (a person created them, or APPROVED_BY is set), unassigned and with no runner."""
+    mine = work(tmp_path, "Owner tagged it", assignee=None, check=None, **ADOPTABLE)
+    approved = work(tmp_path, "Approved machine idea", writer="winston-cadence@box", assignee=None, check=None,
+                    properties={**ADOPTABLE["properties"], "APPROVED_BY": "gregor"})
+    work(tmp_path, "Machine idea", writer="winston-cadence@box", assignee=None, check=None, **ADOPTABLE)
+    work(tmp_path, "No surface", assignee=None, check=None, properties={"DONE_WHEN": "x"})
+    work(tmp_path, "Another runner's", assignee=None, check=None, runner="market-phase", **ADOPTABLE)
+    work(tmp_path, "Not tagged", assignee=None, check=None, tags=("dev",), **ADOPTABLE)
+    rec = go([tmp_path], Stand())
+    s = state(tmp_path)
+    assert s[mine]["assignee"] == "miles" and s[mine]["state"] == "REVIEW"
+    assert s[approved]["assignee"] == "miles"
+    assert sorted(rec["adopted"]) == sorted([mine, approved])
+    assert all(t["assignee"] != "miles" for t in s.values() if t["id"] not in (mine, approved))
+
+
+def test_a_migrated_task_counts_its_original_author(tmp_path):
+    t = L.Ledger(tmp_path, "migration@mac").add("Old owner task", state="NEXT", tags=["AI"], author="gregor",
+                                                **ADOPTABLE)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Old owner task", False)]
+    assert state(tmp_path)[t]["assignee"] == "miles"
+
+
+def test_order_is_priority_then_schedule_then_creation_and_capped(tmp_path):
+    c = work(tmp_path, "C", priority="C")
+    a = work(tmp_path, "A", priority="A", scheduled="2026-12-02")
+    a0 = work(tmp_path, "A earlier", priority="A", scheduled="2026-12-01")
+    none = work(tmp_path, "No priority")
+    assert [t["id"] for t in R.query(state(tmp_path), "miles", TODAY)] == [a0, a, c, none]
+    stand = Stand()
+    go([tmp_path], stand, limit=2)
+    assert [t for t, _ in stand.calls] == ["A earlier", "A"]
+
+
+# Outcomes -----------------------------------------------------------------------
+
+def test_success_means_review_never_done_and_the_claim_is_given_back(tmp_path):
+    t = work(tmp_path, "Write the note")
+    no_check = work(tmp_path, "No check: a person confirms", check=None)
+    go([tmp_path], Stand())
+    assert state(tmp_path)[no_check]["state"] == "REVIEW"
+    s = state(tmp_path)[t]
+    assert s["state"] == "REVIEW" and s["holder"] is None and not s.get("attempt")
+    assert s["worker"] == AGENT
+
+
+def test_a_failed_check_releases_and_the_third_failure_hands_it_to_a_person(tmp_path):
+    t = work(tmp_path, "Fix the importer", check="false")
+    for night in range(3):
+        go([tmp_path], Stand())
+        s = state(tmp_path)[t]
+        assert s["holder"] is None and not s.get("attempt")
+        assert s["failures"] == night + 1
+    assert s["state"] == "WAITING" and "check" in s["waiting_for"]
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == []
+
+
+def test_an_unknown_outcome_holds_the_task_not_the_night(tmp_path):
+    first = work(tmp_path, "First", priority="A")
+    second = work(tmp_path, "Second", priority="B")
+    go([tmp_path], Stand({"First": ("unknown", "timed out")}))
+    s = state(tmp_path)
+    assert s[first]["attempt"] and s[first]["holder"] is None and s[first]["state"] == "NEXT"
+    assert s[second]["state"] == "REVIEW"
+    again = Stand()
+    go([tmp_path], again)
+    assert again.calls == []  # never picked again until a person clears it
+    L.Ledger(tmp_path, OWNER).set(first, attempt=None)
+    go([tmp_path], again)
+    assert again.calls == [("First", False)]
+
+
+def test_the_attempt_is_recorded_before_the_executor_starts(tmp_path):
+    t = work(tmp_path, "Crashes")
+    seen = []
+
+    def crash(task, plan_only, timeout):
+        seen.append(state(tmp_path)[task["id"]].get("attempt"))
+        raise RuntimeError("the process died")
+    go([tmp_path], crash)
+    assert seen[0] and state(tmp_path)[t]["attempt"] == seen[0]
+
+
+def test_one_tasks_failure_never_ends_the_run(tmp_path):
+    work(tmp_path, "Boom", priority="A")
+    ok = work(tmp_path, "Fine", priority="B")
+    rec = go([tmp_path], Stand({"Boom": RuntimeError("bad")}))
+    assert state(tmp_path)[ok]["state"] == "REVIEW"
+    assert [o["outcome"] for o in rec["tasks"]] == ["held", "review"]
+
+
+def test_a_usage_limit_stops_the_run_and_nothing_later_is_claimed(tmp_path):
+    a = work(tmp_path, "A", priority="A")
+    b = work(tmp_path, "B", priority="B")
+    rec = go([tmp_path], Stand({"A": ("limit", "usage limit reached")}))
+    s = state(tmp_path)
+    assert s[a]["attempt"]  # a limit message is no proof that nothing ran
+    assert s[b]["worker"] is None and s[b]["holder"] is None
+    assert rec["stopped"] == "usage limit"
+
+
+def test_plan_only_unless_a_person_created_assigned_or_approved_it(tmp_path):
+    t = work(tmp_path, "Machine-made idea", writer="winston-cadence@box")
+    ok = work(tmp_path, "Owner's work")
+    later = L.Ledger(tmp_path, "tris@hermes").add("Tris assigned it", state="NEXT", tags=["AI"], check="true")
+    L.Ledger(tmp_path, "tris@hermes").set(later, assignee="miles")
+    stand = Stand()
+    rec = go([tmp_path], stand)
+    assert ("Machine-made idea", True) in stand.calls and ("Owner's work", False) in stand.calls
+    assert ("Tris assigned it", True) in stand.calls
+    s = state(tmp_path)
+    assert s[t]["state"] == "WAITING" and "approval" in s[t]["waiting_for"]
+    assert s[ok]["state"] == "REVIEW"
+    assert rec["plan_only"] == sorted([t, later])
+
+
+def test_a_task_a_person_assigned_or_approved_runs_for_real(tmp_path):
+    t = L.Ledger(tmp_path, "tris@hermes").add("Idea", state="NEXT", tags=["AI"], check="true", assignee="miles")
+    L.Ledger(tmp_path, OWNER).set(t, assignee="miles")
+    ok = L.Ledger(tmp_path, "tris@hermes").add("Approved", state="NEXT", tags=["AI"], check="true",
+                                              assignee="miles", approved_by="gregor")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Approved", False), ("Idea", False)]
+    assert ok
+
+
+# One holder ----------------------------------------------------------------------
+
+def test_a_task_someone_else_claimed_first_is_skipped(tmp_path):
+    t = work(tmp_path, "Contested")
+    stand = Stand()
+
+    def claimed_meanwhile(space):  # another runner claims between the query and our claim
+        L.Ledger(space, "miles@mac").claim(t)
+        return True
+    rec = go([tmp_path], stand, before_claim=claimed_meanwhile)
+    assert stand.calls == []
+    assert [o["outcome"] for o in rec["tasks"]] == ["taken"]
+
+
+# Spaces, main branch, record, view ----------------------------------------------------
+
+def test_a_space_that_cannot_sync_sits_out_and_is_named(tmp_path):
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    work(good, "Good work")
+    work(bad, "Bad space work")
+    stand = Stand()
+    rec = go([good, bad], stand, sync=lambda space: space != bad)
+    assert [t for t, _ in stand.calls] == ["Good work"]
+    assert rec["sat_out"] == [str(bad)]
+
+
+def test_code_landing_on_main_holds_the_task_and_is_named(tmp_path):
+    t = work(tmp_path, "Pushes to main")
+    rec = go([tmp_path], Stand(), escaped=lambda space, token: ["lib/x.py"])
+    s = state(tmp_path)[t]
+    assert s["attempt"] and s["state"] == "NEXT"
+    assert rec["tasks"][0]["outcome"] == "held" and "main" in rec["tasks"][0]["why"]
+
+
+def test_escaped_finds_commits_on_main_outside_ledger_and_log(tmp_path):
+    g = lambda *a: subprocess.run(["git", "-c", "commit.gpgsign=false", *a], cwd=tmp_path, check=True,
+                                  capture_output=True, text=True)
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    (tmp_path / "a.txt").write_text("a")
+    g("add", "a.txt")
+    g("commit", "-q", "-m", "one")
+    token = R.guard(tmp_path)
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "ledger" / "m@x.jsonl").write_text("{}\n")
+    g("add", "ledger")
+    g("commit", "-q", "-m", "ledger")
+    assert R.escaped(tmp_path, token) == []
+    (tmp_path / "code.py").write_text("x")
+    g("add", "code.py")
+    g("commit", "-q", "-m", "code")
+    assert R.escaped(tmp_path, token) == ["code.py"]
+
+
+def test_every_run_writes_one_record_per_space_even_an_empty_one(tmp_path):
+    """Owner, 3 December: each space's log holds the run record for its own tasks."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    go([a, b], Stand())
+    work(b, "Something in b")
+    go([a, b], Stand())
+    ra, rb = records(a), records(b)
+    assert len(ra) == 2 and len(rb) == 2
+    assert ra[1]["data"]["tasks"] == [] and [t["title"] for t in rb[1]["data"]["tasks"]] == ["Something in b"]
+    assert ra[1]["data"]["run"] == rb[1]["data"]["run"]  # one run, one id, a record in each space
+    assert ra[0]["writer"] == AGENT
+
+
+def test_a_space_that_sat_out_still_gets_its_record(tmp_path):
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    go([good, bad], Stand(), sync=lambda space: space != bad)
+    assert records(bad)[0]["data"]["sat_out"] is True and records(good)[0]["data"]["sat_out"] is False
+
+
+def test_each_task_gets_the_time_limit_and_no_host_switch_changes_the_rules(tmp_path, monkeypatch):
+    """Safety limits are plan-only, the time limit and never-on-main (owner, 3 December); the
+    review rule is the spec's, not an environment switch (the 3 November amendment is replaced)."""
+    work(tmp_path, "Timed")
+    seen = []
+    monkeypatch.setenv("DATACORE_REVIEW_BEFORE_EXECUTION", "1")
+    go([tmp_path], lambda task, plan_only, timeout: (seen.append((plan_only, timeout)), ("finished", "ok"))[1],
+       timeout=900)
+    assert seen == [(False, 900)]
+
+
+def test_the_view_is_the_query_printed_read_only_and_never_hand_edited(tmp_path):
+    a = work(tmp_path, "Shown")
+    work(tmp_path, "Not mine", assignee="tris")
+    go([tmp_path], lambda task, plan_only, timeout: ("unknown", "x"))  # leaves it held: not in the view
+    view = (tmp_path / "org" / "nightshift.org").read_text()
+    assert "Shown" not in view and "Not mine" not in view
+    b = work(tmp_path, "Waiting to run", scheduled="2026-12-03")
+    R.print_view(tmp_path, "miles", TODAY)
+    view = (tmp_path / "org" / "nightshift.org").read_text()
+    ids = [line.split(":ID:")[1].strip() for line in view.splitlines() if ":ID:" in line]
+    assert ids == [t["id"] for t in R.query(state(tmp_path), "miles", TODAY)] == [b]
+    assert view.startswith("# Generated from the ledger")
+    assert a
+
+
+def test_the_command_line_runs_a_space_with_the_stand_in(tmp_path):
+    work(tmp_path, "Via the command line")
+    r = subprocess.run([sys.executable, str(Path(__file__).parent.parent / "taskrun.py"), "run", "--writer", AGENT,
+                        "--space", str(tmp_path), "--offline", "--executor", "standin", "--today", TODAY,
+                        "--people", "gregor"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["tasks"][0]["outcome"] == "review"
+
+
+def test_a_ledger_line_the_run_cannot_read_is_named_in_the_space_record(tmp_path):
+    """Found by the live trial (5 December): a refused line used to leave an empty record and a clean exit."""
+    a = tmp_path / "a"
+    work(a, "Readable")
+    work(a, "Second")  # a changed line shows in the next line's link
+    path = next((a / L.DIR).glob("*.jsonl"))
+    path.write_text(path.read_text().replace("Readable", "Changed"))  # breaks the chain
+    go([a], Stand())
+    assert any("chain broken" in p for p in records(a)[0]["data"]["problems"])
+
+
+def test_the_agents_answer_is_kept_in_the_run_record(tmp_path):
+    """Found by the live trial (5 December): the agent said 'Files written: none' and the record kept nothing."""
+    a = tmp_path / "a"
+    work(a, "Write it", check=None)
+    go([a], Stand({"Write it": ("finished", "x" * 5000 + " Files written: none")}))
+    kept = records(a)[0]["data"]["tasks"][0]["output"]
+    assert kept.endswith("Files written: none") and len(kept) <= 2000
+
+
+def test_the_executor_is_told_each_tasks_space(tmp_path):
+    """A run covers several spaces; the agent's inbox and the task's SURFACE are read against its own space."""
+    a, b = tmp_path / "1-a", tmp_path / "2-b"
+    work(a, "In a")
+    work(b, "In b")
+    seen = {}
+
+    def execute(task, plan_only, timeout):
+        seen[task["title"]] = task.get("space")
+        return "finished", "ok"
+    go([a, b], execute)
+    assert seen == {"In a": str(a), "In b": str(b)}
