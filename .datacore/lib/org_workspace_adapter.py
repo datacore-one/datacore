@@ -1275,6 +1275,23 @@ def _admit_to_generated(args, from_path, to_path):
     if not tid:
         return {"error": "the task has no :ID:; run ensure-ids on the source first"}
     space = ledger_space_for_file(to_path)
+    import taskledger
+    if taskledger.switched(space):  # phase E (review S1): the capture becomes a create in the task ledger
+        known = taskledger.state_of(space)[0].get(tid)
+        if known is not None and known["state"] in taskledger.FINAL:
+            return {"error": f"{tid} is already closed in the ledger ({known['state']}); left in {from_path.name}"}
+        if known is None:
+            import org_readonly
+            text = str(node._node)
+            org_readonly._commit_taskledger(space, text if text.startswith("*") else "* " + text,
+                                            org_readonly.writer_here(), False, base="")
+            if tid not in taskledger.state_of(space)[0]:
+                return {"error": f"the ledger did not admit {tid}; left in {from_path.name}"}
+        ws.remove_node(node)
+        ws.save(from_path)
+        project_space(space)
+        return {"moved": True, "admitted": True, "id": tid, "heading": node.heading,
+                "from": str(from_path), "to": str(to_path)}
     item = authoritative_state(space).items.get(tid)
     if item is not None and item.status in ("dismissed", "archived", "verified"):
         return {"error": f"{tid} is already closed in the ledger ({item.status}); left in {from_path.name}"}

@@ -748,3 +748,17 @@ def test_switching_back_carries_every_field_and_restores_the_marker_on_failure(t
     a, r = items["a1"].payload, items[rid].payload
     assert (a.get("waiting_for"), a.get("check"), a.get("approved_by")) == ("the owner", "test -s x", "gregor")
     assert (r.get("key"), r.get("check"), r.get("assignee")) == ("repair:x", "! grep -q x f", "miles")
+
+
+def test_a_capture_moves_from_the_inbox_into_a_switched_list(tmp_path):
+    """S1: moving a task from the inbox to the task list failed in a switched space."""
+    space, _, org = _funnel_space(tmp_path)
+    inbox = space / "org" / "inbox.org"
+    inbox.write_text("#+TITLE: Inbox\n\n* TODO Call the accountant  :admin:\n  :PROPERTIES:\n  :ID: cap-1\n"
+                     "  :ASSIGNEE: gregor\n  :DONE_WHEN: the call happened\n  :END:\n  Ask about the filing date.\n")
+    out = tool("move", "--from", str(inbox), "--to", org, "--id", "cap-1")
+    assert out.get("moved") and out.get("admitted"), out
+    t = L.state_of(space)[0]["cap-1"]
+    assert (t["title"], t["state"], t.get("assignee")) == ("Call the accountant", "TODO", "gregor")
+    assert t["properties"] == {"DONE_WHEN": "the call happened"} and t["body"] == "Ask about the filing date."
+    assert "cap-1" not in inbox.read_text() and "Call the accountant" in Path(org).read_text()
