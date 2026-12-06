@@ -399,3 +399,22 @@ def test_job_verify_closes_a_passing_jobs_task_in_a_switched_space(tmp_path, mon
     t = L.Ledger(tmp_path, "gregor@mac").add("Make nightly-x pass", state="NEXT")
     assert V._close_through_ledger(t) is True
     assert L.state_of(tmp_path)[0][t]["state"] == "DONE"
+
+
+def test_the_unpublished_queue_reads_a_switched_spaces_own_ledger(tmp_path):
+    import ledger_queue as Q
+    space, origin, g = bare_and_clone(tmp_path)
+    L.Ledger(space, "mac@mac").add("Pushed already", state="NEXT")
+    L.cycle(space, writer="mac@mac")
+    L.Ledger(space, "mac@mac").add("Not pushed yet", state="NEXT")
+    assert [i["title"] for i in Q.unpublished_creates(space)] == ["Not pushed yet"]
+
+
+def test_release_subscribers_never_fail_on_a_switched_space(tmp_path, monkeypatch):
+    """Owner-request release alerts in a switched space come back with the watcher's request reports (follow-up);
+    until then the subscriber reads no frozen old events there."""
+    import ledger.log
+    import ledger_subscribers as S
+    switch(tmp_path)
+    monkeypatch.setattr(ledger.log, "read_task_events", lambda space: ["a frozen old release"])
+    assert list(S._read_task_events(tmp_path)) == []

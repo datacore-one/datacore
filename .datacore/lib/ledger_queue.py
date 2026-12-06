@@ -45,13 +45,15 @@ def _upstream(space: Path) -> str | None:
 def unpublished_creates(space: Path) -> list[dict]:
     """item.create events here that the remote-tracking branch does not hold, oldest first."""
     space = Path(space)
-    folder = space / EVENTS
+    import taskledger
+    switched = taskledger.switched(space)
+    folder = space / (taskledger.DIR if switched else EVENTS)
     if not folder.is_dir():
         return []
     up = _upstream(space)
     out: list[dict] = []
     for path in sorted(folder.glob("*.jsonl")):
-        rel = f"{EVENTS}/{path.name}"
+        rel = f"{folder.name if switched else EVENTS}/{path.name}"
         remote = set()
         if up:
             shown = _git(space, "show", f"{up}:{rel}")
@@ -69,11 +71,12 @@ def unpublished_creates(space: Path) -> list[dict]:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            if ev.get("type") != "item.create":
+            if ev.get("type") != ("create" if switched else "item.create"):
                 continue
-            payload = ev.get("payload") or {}
-            out.append({"id": str(payload.get("id") or "?"), "title": str(payload.get("title") or "(untitled)"),
-                        "log": path.stem, "hlc": ev.get("hlc", "")})
+            payload = ev.get("data" if switched else "payload") or {}
+            out.append({"id": str((ev.get("task") if switched else payload.get("id")) or "?"),
+                        "title": str(payload.get("title") or "(untitled)"),
+                        "log": path.stem, "hlc": ev.get("at" if switched else "hlc", "")})
     return out
 
 
@@ -145,11 +148,14 @@ def note_published(space: Path) -> list[str]:
         return []
     titles = {}
     try:
-        from ledger.fold import fold
-        from ledger.log import read_events
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        items = authoritative_state(space).items
-        titles = {t: str((getattr(items.get(t), "payload", None) or {}).get("title") or t) for t in out}
+        import taskledger
+        if taskledger.switched(space):
+            tasks = taskledger.state_of(space)[0]
+            titles = {t: str((tasks.get(t) or {}).get("title") or t) for t in out}
+        else:
+            from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
+            items = authoritative_state(space).items
+            titles = {t: str((getattr(items.get(t), "payload", None) or {}).get("title") or t) for t in out}
     except Exception:  # noqa: BLE001 -- ids are enough
         titles = {t: t for t in out}
     text = (f"Published -- {space.name}: {_titles([{'title': titles[t]} for t in out])} reached the remote; "
