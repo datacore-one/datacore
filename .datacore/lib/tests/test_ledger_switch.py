@@ -523,3 +523,35 @@ def test_the_watchers_refresh_syncs_a_switched_space_with_the_task_ledger(tmp_pa
     assert W._converge(space) is True
     published = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, capture_output=True, text=True).stdout
     assert "ledger/tris@hermes.jsonl" in published
+
+
+# --- switching back: every change made while switched reaches the old ledger -----------------------
+
+def test_switching_back_carries_every_change_made_while_switched(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATACORE_ACTOR", "mac")  # the old writer refuses an undeclared host
+    import taskledger_migrate as M
+    import taskledger_switch_back as SB
+    from ledger.fold import fold, org_task_state
+    from ledger.log import EventLog, read_task_events
+    space = tmp_path / "2-sp"
+    keys = {"keys_dir": tmp_path / "keys", "registry_path": tmp_path / "registry.yaml"}
+    old = EventLog(space, "mac", **keys)
+    old.append("item.create", {"id": "a1", "title": "Keep me", "state": "TODO"})
+    old.append("item.create", {"id": "b1", "title": "Close me", "state": "NEXT"})
+    old.append("item.create", {"id": "d1", "title": "Reopen me", "state": "NEXT"})
+    old.append("item.dismiss", {"id": "d1", "kind": "dropped", "reason": "not now"})
+    rows = M.creates(list(fold(read_task_events(space)).items.values()), org_task_state, "migration@mac")
+    (space / L.DIR).mkdir()
+    (space / L.DIR / "migration@mac.jsonl").write_text("".join(L.dump(r) + "\n" for r in rows))
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    new = L.Ledger(space, "mac@mac")
+    new.set("a1", title="Kept, renamed", scheduled="2026-12-08", properties={"DONE_WHEN": "a check"})
+    new.set("b1", state="DONE")
+    new.set("d1", state="NEXT", reopen=True)
+    c = new.add("Added while switched", state="NEXT", tags=["AI"])
+    assert len(SB.plan(space)) >= 4
+    result = SB.apply(space, "mac", **keys)
+    assert result["differences"] == [] and (space / ".datacore" / "ledger-phase").read_text().strip() == "1"
+    items = fold(read_task_events(space)).items
+    assert items["a1"].title == "Kept, renamed" and org_task_state(items["b1"]) == "DONE"
+    assert org_task_state(items["d1"]) == "NEXT" and c in items
