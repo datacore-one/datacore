@@ -18,8 +18,8 @@ from pathlib import Path
 import taskledger as L
 import taskledger_migrate as M
 
-FIELDS = M.COMPARED + ("properties",)
-TOP = ("title", "parent", "tags", "scheduled", "deadline", "assignee")  # top-level payload fields of an old item
+# Every field is carried back (review S3), except bookkeeping that each ledger keeps for itself.
+IGNORED = {"id", "holder", "worker", "created", "created_by", "closed", "author"}
 ORG = ("priority", "body", "properties")                                # the old item's org drawer
 
 
@@ -33,10 +33,13 @@ def old_items(space):
         return authoritative_state(Path(tmp)).items
 
 
+def _view(fields_):
+    return {k: v for k, v in fields_.items() if k not in IGNORED and v not in (None, "", [], {})}
+
+
 def _old_view(item):
     from ledger.fold import org_task_state
-    have = M.fields(item, org_task_state)
-    return {k: have.get(k) for k in FIELDS}
+    return _view(M.fields(item, org_task_state))
 
 
 def _payload(tid, item, changed):
@@ -44,11 +47,9 @@ def _payload(tid, item, changed):
     out = {"id": tid}
     org = dict(((item.payload or {}).get("org") or {}) if item else {})
     for k, v in changed.items():
-        if k in TOP:
+        if k not in ORG:  # every other field lives at the top of the old item's payload
             out[k] = v
-        elif k == "state":
-            out["state"] = v
-        elif k in ORG:
+        else:
             if k == "properties":
                 kept = {p: x for p, x in (org.get("properties") or {}).items() if p in M.PRINTED_FROM_FIELDS}
                 org["properties"] = {**kept, **(v or {})}
@@ -66,24 +67,24 @@ def plan(space):
     old, new = old_items(space), L.state_of(space)[0]
     events = []
     for tid, t in sorted(new.items()):
-        want = {k: t.get(k) for k in FIELDS}
+        want = _view(t)
         close = {"id": tid, "kind": "done" if t["state"] == "DONE" else "dropped",
                  "reason": "closed in the task ledger while the space was switched"}
         item = old.get(tid)
         if item is None:
             first = dict(want, state=("TODO" if t["state"] in L.FINAL else t["state"]))
-            events.append(("item.create", _payload(tid, None, {k: v for k, v in first.items() if v is not None})))
+            events.append(("item.create", _payload(tid, None, first)))
             if t["state"] in L.FINAL:
                 events.append(("item.dismiss", close))
             continue
         have = _old_view(item)
         if have == want:
             continue
-        old_final, new_final = have["state"] in L.FINAL, t["state"] in L.FINAL
+        old_final, new_final = have.get("state") in L.FINAL, t["state"] in L.FINAL
         if old_final and not new_final:
             events.append(("item.reopen", {"id": tid}))
-        changed = {k: want[k] for k in FIELDS if have[k] != want[k] and k != "state"}
-        if not new_final and (have["state"] != t["state"] or old_final):
+        changed = {k: want.get(k) for k in set(have) | set(want) if have.get(k) != want.get(k) and k != "state"}
+        if not new_final and (have.get("state") != t["state"] or old_final):
             changed["state"] = t["state"]
         if changed:
             events.append(("item.update", _payload(tid, item, changed)))
@@ -99,8 +100,9 @@ def differences(space):
         if tid not in old:
             out.append({"task": tid, "field": "*", "old": None, "new": "present"})
             continue
-        have = _old_view(old[tid])
-        out += [{"task": tid, "field": k, "old": have[k], "new": t.get(k)} for k in FIELDS if have[k] != t.get(k)]
+        have, want = _old_view(old[tid]), _view(t)
+        out += [{"task": tid, "field": k, "old": have.get(k), "new": want.get(k)}
+                for k in sorted(set(have) | set(want)) if have.get(k) != want.get(k)]
     return out
 
 
@@ -110,9 +112,13 @@ def apply(space, actor, **eventlog_kw):
     space = Path(space)
     events = plan(space)
     (space / L.MARKER).write_text("1\n")  # the old writer refuses task events while the marker says taskledger
-    log = EventLog(space, actor, **eventlog_kw)
-    for kind, payload in events:
-        log.append(kind, payload)
+    try:
+        log = EventLog(space, actor, **eventlog_kw)
+        for kind, payload in events:
+            log.append(kind, payload)
+    except BaseException:
+        (space / L.MARKER).write_text("taskledger\n")  # a half switch-back leaves the task ledger in charge (S3)
+        raise
     return {"written": len(events), "differences": differences(space)}
 
 

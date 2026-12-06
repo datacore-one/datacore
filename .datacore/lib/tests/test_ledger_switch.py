@@ -717,3 +717,34 @@ def test_the_cycle_never_sets_aside_a_live_writer_and_holds_the_repository_lock(
     assert held == [str(space)] and not out["refused"]
     assert not (space / "ledger-refused").exists()
     assert "Appended during the cycle" in (space / L.DIR / "miles@dayshift.jsonl").read_text()
+
+
+def test_switching_back_carries_every_field_and_restores_the_marker_on_failure(tmp_path, monkeypatch):
+    """S3: only ten fields came back (check, waiting_for, approved_by, a repair's key lost) with 'zero differences'."""
+    import pytest
+    import taskledger_migrate as M
+    import taskledger_switch_back as SB
+    from ledger.fold import fold, org_task_state
+    from ledger.log import EventLog, read_task_events
+    monkeypatch.setenv("DATACORE_ACTOR", "mac")
+    space = tmp_path / "2-sp"
+    keys = {"keys_dir": tmp_path / "keys", "registry_path": tmp_path / "registry.yaml"}
+    EventLog(space, "mac", **keys).append("item.create", {"id": "a1", "title": "Keep me", "state": "TODO"})
+    rows = M.creates(list(fold(read_task_events(space)).items.values()), org_task_state, "migration@mac")
+    (space / L.DIR).mkdir()
+    (space / L.DIR / "migration@mac.jsonl").write_text("".join(L.dump(r) + "\n" for r in rows))
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    led = L.Ledger(space, "mac@mac")
+    led.set("a1", state="WAITING", waiting_for="the owner", check="test -s x", approved_by="gregor")
+    rid, _ = led.ensure("Repair: x", key="repair:x", assignee="miles", check="! grep -q x f")
+    real_append = EventLog.append
+    monkeypatch.setattr(EventLog, "append", lambda self, *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        SB.apply(space, "mac", **keys)
+    assert (space / ".datacore" / "ledger-phase").read_text().strip() == "taskledger"
+    monkeypatch.setattr(EventLog, "append", real_append)
+    assert SB.apply(space, "mac", **keys)["differences"] == []
+    items = fold(read_task_events(space)).items
+    a, r = items["a1"].payload, items[rid].payload
+    assert (a.get("waiting_for"), a.get("check"), a.get("approved_by")) == ("the owner", "test -s x", "gregor")
+    assert (r.get("key"), r.get("check"), r.get("assignee")) == ("repair:x", "! grep -q x f", "miles")
