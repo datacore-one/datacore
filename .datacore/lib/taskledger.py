@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 
 DIR = "ledger"
+MARKER = ".datacore/ledger-phase"  # a space whose marker says `taskledger` runs on this ledger (phase E)
 FINAL = {"DONE", "CANCELLED"}
 ORDER = ["NEXT", "TODO", "WAITING", "REVIEW", "DEFERRED", "DONE", "CANCELLED"]
 FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"}  # never changed by `set`
@@ -140,6 +141,14 @@ def check_change(old, new, writer):
         elif o is not None and not n.startswith(complete(o)):
             problems.append(f"{name}: an existing line was changed")
     return problems
+
+
+def switched(repo):
+    """True when the space runs on this ledger: its marker says `taskledger`. The one place the switch is read."""
+    try:
+        return (Path(repo) / MARKER).read_text().strip() == "taskledger"
+    except OSError:
+        return False
 
 
 # --- replay ----------------------------------------------------------------------

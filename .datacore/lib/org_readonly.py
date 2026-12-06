@@ -75,7 +75,10 @@ class ReadOnlyList(PermissionError):
 # -- the setting -------------------------------------------------------------
 
 def enabled(space) -> bool:
-    """True iff `space` opted into read-only lists. Unreadable config: off."""
+    """True iff `space` opted into read-only lists, or runs on the task ledger. Unreadable config: off."""
+    import taskledger
+    if taskledger.switched(space):
+        return True
     try:
         import yaml
         data = yaml.safe_load((Path(space) / CONFIG).read_text(encoding="utf-8")) or {}
