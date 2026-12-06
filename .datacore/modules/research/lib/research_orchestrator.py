@@ -1176,7 +1176,7 @@ def append_news_actions(inbox, actions, brief_path):
         context = action.get('context') or ''
         if title:
             literal_context = '\n'.join(org_prose(context))
-            blocks.append(f"** TODO {org_scalar(title)} :daily-news:research:\n:PROPERTIES:\n:CREATED: [{TODAY}]\n:SOURCE: Daily news brief {TODAY}\n:RESEARCH_URL: {org_scalar(str(brief_path.relative_to(DATA_DIR)))}\n:END:\n{literal_context}\n")
+            blocks.append(f"** TODO {org_scalar(title)} :daily_news:research:\n:PROPERTIES:\n:CREATED: [{TODAY}]\n:SOURCE: Daily news brief {TODAY}\n:RESEARCH_URL: {org_scalar(str(brief_path.relative_to(DATA_DIR)))}\n:END:\n{literal_context}\n")
     if blocks:
         write_org_text(inbox, text + '\n\n' + '\n'.join(blocks))
     return len(blocks)

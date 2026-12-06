@@ -38,6 +38,14 @@ def test_morning_research_run_builds_the_queue():
     assert "topic_podcasts.py" in text
 
 
+def test_daily_news_tasks_use_a_valid_org_tag():
+    # A hyphen voids every tag on the heading, and the commit check then refuses
+    # the autosave: Winston's personal space stopped syncing (2026-12-01..06).
+    text = _read(".datacore/modules/research/lib/research_orchestrator.py")
+    assert ":daily-news:" not in text
+    assert ":daily_news:research:" in text
+
+
 def test_pipeline_finds_the_documented_venv_client(tmp_path, monkeypatch):
     venv_bin = tmp_path / ".local/share/notebooklm-venv/bin"
     venv_bin.mkdir(parents=True)
