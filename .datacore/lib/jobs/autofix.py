@@ -612,7 +612,11 @@ def delegate(job, failures: list[str], rec: dict, *, root: Path,
                 route="dev")
         except Exception as exc:  # noqa: BLE001 -- delegation must not break verification
             return "refused", f"{type(exc).__name__}: {exc}"
-        return ("delegated", f"{tid} -> {assignee}") if added else ("exists", f"{tid} is still open for {job.name}")
+        if added:
+            return "delegated", f"{tid} -> {assignee}"
+        if taskledger.state_of(space)[0].get(tid, {}).get("state") == "CANCELLED":  # review S8: say what it is
+            return "exists", f"{tid}: the owner declined this repair for {job.name}; it is not filed again"
+        return "exists", f"{tid} is still open for {job.name}"
     payload = {"id": iid, "title": title, "assignee": assignee,
                "check": check, "body": body, "requested_by": actor,
                "autofix": True, "job": job.name, "machine": job.machine,

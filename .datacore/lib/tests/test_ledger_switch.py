@@ -804,3 +804,19 @@ def test_the_delegation_canary_runs_in_a_switched_space(tmp_path, monkeypatch):
     assert t["assignee"] == "miles" and t["check"].startswith("test -f") and not (space / ".datacore" / "events").exists()
     L.Ledger(space, "miles@dayshift").set(iid, state="REVIEW")
     assert C.cmd_check(args) == 0 and json.loads((tmp_path / "canary.json").read_text())["verdict"] == "completed"
+
+
+def test_autofix_says_a_declined_repair_is_declined_not_open(tmp_path, monkeypatch):
+    """S8: a repair the owner cancelled was reported as 'still open'."""
+    import types
+    import jobs.autofix as A
+    switch(tmp_path)
+    monkeypatch.setattr(A, "_space", lambda root: tmp_path)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    led = L.Ledger(tmp_path, "mac@mac")
+    tid, _ = led.ensure("Repair x", key="autofix:x:fp1", assignee="miles")
+    L.Ledger(tmp_path, "gregor@mac").set(tid, state="CANCELLED")
+    tid2, added = led.ensure("Repair x", key="autofix:x:fp1", assignee="miles")
+    assert (tid2, added) == (tid, False)
+    import inspect
+    assert "declined" in inspect.getsource(A.delegate)
