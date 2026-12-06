@@ -666,3 +666,38 @@ def test_a_series_loop_never_hangs_the_approval_check(tmp_path):
     led = L.Ledger(tmp_path, OWNER)
     a = led.add("A", state="NEXT", tags=["AI"], assignee="miles", previous="b-id", series="b-id")
     assert R.approved(L.load(tmp_path)[0], a, lambda x: x == "gregor", "miles", AGENT) is False
+
+
+# --- found by the final check (6 December 2026), each written before its fix -----------------------
+
+def test_only_the_runner_or_a_person_can_make_a_repeat_that_inherits_approval(tmp_path):
+    """F4: `previous` is bookkeeping, not approval: a machine naming an approved task as its source gets nothing."""
+    owners = work(tmp_path, "Owner's task", assignee="tris")
+    L.Ledger(tmp_path, MACHINE).add("Forged repeat", state="NEXT", tags=["AI"], assignee="miles",
+                                    check="touch FORGED", previous=owners, series=owners)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Forged repeat", True)]
+    assert not (tmp_path / "FORGED").exists()
+
+
+def test_a_long_chain_of_repeats_is_checked_without_recursion(tmp_path):
+    """F1: one occurrence per day for years must not hit Python's recursion limit."""
+    root = work(tmp_path, "Daily", check="true")
+    led, prev = L.Ledger(tmp_path, AGENT), root
+    for _ in range(sys.getrecursionlimit() + 50):
+        prev = led.add("Daily", state="NEXT", tags=["AI"], assignee="miles", check="true", previous=prev, series=root)
+    assert R.approved(L.load(tmp_path)[0], prev, lambda a: a == "gregor", "miles", AGENT) is True
+
+
+def test_an_offline_run_never_fetches(tmp_path, monkeypatch):
+    """F2: a dry look must not wait on the network or a credential prompt."""
+    g = repo(tmp_path)
+    g("remote", "add", "origin", str(tmp_path / "nowhere.git"))
+    work(tmp_path, "Dry")
+    calls = []
+    real = R.git
+    monkeypatch.setattr(R, "git", lambda space, *a, **k: calls.append(a) or real(space, *a, **k))
+    R.run([tmp_path], AGENT, Stand(), people=lambda a: a == "gregor", today=TODAY, sync=lambda s: True,
+          guard=lambda s: None, escaped=lambda s, t: [], online=False)
+    assert not any(a and a[0] == "fetch" for a in calls)

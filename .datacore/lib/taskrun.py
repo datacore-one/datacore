@@ -97,17 +97,34 @@ def names_a_person(value, is_person):
     return bool(m) and is_person(L.actor(m.group(1)))
 
 
+def create_of(events, task):
+    return next((e for e in events if e["task"] == task and e["type"] == "create"), None)
+
+
 def approved(events, task, is_person, agent=None, runner=None):
-    """See the module docstring; the reasons are in the tests' names (owner 17 November, reviews 6 December)."""
-    return _approved(events, task, is_person, agent, runner)
+    """See the module docstring; the reasons are in the tests' names (owner 17 November, reviews 6 December).
+    A repeat's chain is walked in a loop, oldest first, each occurrence as it stood when the next was made (F1)."""
+    chain = [task]
+    while True:
+        c = create_of(events, chain[-1])
+        source = (c.get("data") or {}).get("previous") if c else None
+        if not source or source in chain:
+            break
+        chain.append(source)
+    ok = False
+    for i in range(len(chain) - 1, 0, -1):
+        made = create_of(events, chain[i - 1])
+        ok = _approved([x for x in events if L.order(x) < L.order(made)], chain[i], is_person, agent, runner, ok)
+    return _approved(events, task, is_person, agent, runner, ok)
 
 
-def _approved(events, task, is_person, agent, runner):
+def _approved(events, task, is_person, agent, runner, source_ok):
     """Approved as the work now stands (owner, 17 November): a person created it or assigned it, or it carries
     an APPROVED_BY naming a person, at or after the last change to what the work is by anyone not a person.
     A create's author field counts only on a migration's create (independent review, 6 December). A person's
     assignment counts only when it names this agent; any other writer's change of assignee voids, except the
-    runner taking approved work on itself. A repeat made by the runner or a person inherits its series' approval."""
+    runner taking approved work on itself. A repeat inherits `source_ok`, its source occurrence's approval at its
+    close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -118,9 +135,7 @@ def _approved(events, task, is_person, agent, runner):
         if e["type"] == "create":
             changed_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
-                source = data.get("previous")              # counts, as it stood when it closed (third pass T1)
-                earlier = [x for x in events if L.order(x) < L.order(e)]
-                if source and source != task and _approved(earlier, source, is_person, agent, runner):
+                if source_ok and (e["writer"] == runner or is_person(who)):  # as it stood when it closed (T1)
                     approved_at = i
                 continue
             creator = data.get("author") if who == "migration" else who
@@ -182,7 +197,11 @@ def one_run(writer):
 def git(space, *args):
     if not Path(space).is_dir():
         return None
-    p = subprocess.run(["git", *args], cwd=space, capture_output=True, text=True)
+    try:  # never wait on a credential prompt or a hung network
+        p = subprocess.run(["git", *args], cwd=space, capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        return None
     return p.stdout.strip() if p.returncode == 0 else None
 
 
@@ -219,7 +238,7 @@ def held_marker(space):
     return Path(gitdir) / "taskrun-held" if gitdir else Path(space) / ".datacore" / "taskrun-held"
 
 
-def safe_to_sync(space):
+def safe_to_sync(space, online=True):
     """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and
     hold nothing unpushed beyond the ledger and the log (re-review N5)."""
     if not git(space, "rev-parse", "HEAD"):
@@ -229,7 +248,8 @@ def safe_to_sync(space):
         return f"on branch {branch}, not main"
     if not git(space, "remote", "get-url", "origin"):
         return ""  # nothing to push to
-    git(space, "fetch", "-q", "origin")
+    if online:
+        git(space, "fetch", "-q", "origin")
     if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
         return "origin/main is unknown: cannot tell what a push would publish"
     other = [p for p in (git(space, "diff", "--name-only", "origin/main...HEAD") or "").splitlines()
@@ -293,7 +313,10 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if outcome != "finished":
         return hold(f"outcome unknown: {str(output)[:300]}"), False
     if plan_only:
-        led.set(tid, state="WAITING", attempt=None, waiting_for="approval of the plan", plan=str(output)[:4000])
+        led.set(tid, state="WAITING", attempt=None, plan=str(output)[:4000],
+                waiting_for="approval: a person sets APPROVED_BY or assigns it to the agent, then NEXT"
+                            + (" (approving one occurrence of a repeating task approves the ones after it)"
+                               if task.get("series") else ""))
         led.release(tid)
         return {**out, "outcome": "plan"}, False
     passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")  # none: a person confirms
@@ -336,7 +359,7 @@ def print_view(space, agent, today):
 
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
-        sync=None, guard=guard, escaped=escaped, before_claim=None):
+        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks."""
     agent = L.actor(writer)
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
@@ -376,7 +399,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
         try:
             for space in spaces:
                 why = ("held for a person: " + held_marker(space).read_text().strip()[:200]
-                       if held_marker(space).exists() else safe_to_sync(space))
+                       if held_marker(space).exists() else safe_to_sync(space, online))
                 try:
                     ok = not why and sync(space)
                 except Exception as err:  # a space that cannot sync sits out; the others run
@@ -425,7 +448,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 print_view(space, agent, today)
         finally:
             for space in live:
-                why = "held for a person" if space in dirty else safe_to_sync(space)
+                why = "held for a person" if space in dirty else safe_to_sync(space, online)
                 if why:
                     rec["not_synced"].append(str(space))
                     rec["why_sat_out"].setdefault(str(space), why)
@@ -483,7 +506,7 @@ def main(argv=None):
         return 1
     people = set(a.people.split(",")).__contains__ if a.people else None
     rec = run(a.space, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
-              sync=(lambda space: True) if a.offline else None)
+              sync=(lambda space: True) if a.offline else None, online=not a.offline)
     print(json.dumps(rec, indent=1))
     return 2 if (rec["stopped"] or "").startswith("another run") else 0
 
