@@ -788,3 +788,19 @@ def test_job_verify_says_so_when_the_ledger_ignored_its_close(tmp_path, monkeypa
     L.Ledger(tmp_path, "mac@mac").claim(t)  # this host worked on it: its own DONE does not count
     assert V._close_through_ledger(t) is False
     assert L.state_of(tmp_path)[0][t]["state"] != "DONE"
+
+
+def test_the_delegation_canary_runs_in_a_switched_space(tmp_path, monkeypatch):
+    """S7: the canary read and wrote the old ledger, so it would fail every day in a switched space."""
+    import argparse
+    import delegation_canary as C
+    space, origin, g = bare_and_clone(tmp_path)
+    monkeypatch.setattr(C, "RESULT", tmp_path / "canary.json")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "winston@box")
+    args = argparse.Namespace(space=space, assignee="miles", max_age_hours=26)
+    assert C.cmd_run(args) == 0
+    iid = json.loads((tmp_path / "canary.json").read_text())["item"]
+    t = L.state_of(space)[0][iid]
+    assert t["assignee"] == "miles" and t["check"].startswith("test -f") and not (space / ".datacore" / "events").exists()
+    L.Ledger(space, "miles@dayshift").set(iid, state="REVIEW")
+    assert C.cmd_check(args) == 0 and json.loads((tmp_path / "canary.json").read_text())["verdict"] == "completed"
