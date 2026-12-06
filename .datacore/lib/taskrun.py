@@ -115,6 +115,16 @@ def is_canary(data):
                                  f'= "$(tr -d "[:space:]" < {out})"')
 
 
+def chief_of_staff():
+    """The roster's chief of staff (its role, never a name), whose approval counts for another agent's task (owner,
+    6 December)."""
+    try:
+        import roster
+        return roster.by_role("chief of staff")
+    except Exception:
+        return None
+
+
 def names_a_person(value, is_person):
     """APPROVED_BY counts when it names a person: "gregor (2026-11-16, interactive session)" does, "winston" not."""
     m = re.match(r"\s*([\w.-]+)", value) if isinstance(value, str) else None
@@ -160,7 +170,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         token = data.get("approved_by") or props.get("APPROVED_BY")
         if e["type"] == "create":
             changed_at = i
-            made_by = e["writer"]
+            author = data.get("author") if who == "migration" else None  # a migrated task: judged by its author
+            made_by = L.actor(author) if isinstance(author, str) and author else who
             if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
                 approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
@@ -172,11 +183,16 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        own = not is_person(who) and made_by is not None and who == L.actor(made_by)  # the same agent, any machine
+        own = not is_person(who) and made_by is not None and who == made_by  # the same agent, any machine
+        cos = chief_of_staff()
+        # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
+        # stamps); never on a task it made (owner, 6 December).
+        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos
+                  and (who == cos or (who == "migration" and e["type"] == "create")))
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
-        if (names_a_person(token, is_person) and not own and not resent) or (e["type"] == "set" and is_person(who)
+        if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
                                                               and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at

@@ -806,3 +806,32 @@ def test_an_agent_cannot_approve_its_own_task_from_another_machine(tmp_path):
     stand = Stand()
     go([tmp_path], stand)
     assert stand.calls == [("Same agent, two machines", True)]
+
+
+def test_the_chief_of_staff_approves_another_agents_task_but_never_its_own_and_cannot_be_forged(tmp_path, monkeypatch):
+    """Owner, 6 December (delegation board, clarified): the chief of staff may approve tasks another agent made. It
+    never approves its own, no other agent's approval counts, and its name written by another agent is no approval."""
+    monkeypatch.setattr(R, "chief_of_staff", lambda: "winston")
+    other = L.Ledger(tmp_path, "tris@hermes").add("Tris's task", state="NEXT", tags=["AI"], assignee="miles", check="true")
+    L.Ledger(tmp_path, "winston@box").set(other, approved_by="winston (nightly review)")
+    own = L.Ledger(tmp_path, "winston@box").add("Winston's task", state="NEXT", tags=["AI"], assignee="miles", check="true")
+    L.Ledger(tmp_path, "winston@box").set(own, approved_by="winston")
+    forged = L.Ledger(tmp_path, "tris@hermes").add("Forged", state="NEXT", tags=["AI"], assignee="miles", check="true")
+    L.Ledger(tmp_path, "data@claw").set(forged, approved_by="winston")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Forged", True), ("Tris's task", False), ("Winston's task", True)]
+
+
+def test_a_migrated_chief_of_staff_approval_counts_unless_it_made_the_task(tmp_path, monkeypatch):
+    """The nightly review's approvals came over in the migration, so the stamp's writer is the migration; it counts
+    like the chief of staff's own, still never on a task the chief of staff made (owner, 6 December)."""
+    monkeypatch.setattr(R, "chief_of_staff", lambda: "winston")
+    mig = L.Ledger(tmp_path, "migration@mac")
+    mig.add("Tris's migrated task", state="NEXT", tags=["AI"], assignee="miles", check="true", author="tris",
+            approved_by="winston")
+    mig.add("Winston's migrated task", state="NEXT", tags=["AI"], assignee="miles", check="true", author="winston",
+            approved_by="winston")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Tris's migrated task", False), ("Winston's migrated task", True)]
