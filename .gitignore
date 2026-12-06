@@ -16,6 +16,8 @@
 /7-*/
 /8-*/
 /9-*/
+# Two-digit spaces (10-nowva and on; added 2026-11-21)
+/[0-9][0-9]-*/
 
 # -----------------------------------------------------------------------------
 # INSTALLATION CONFIG (contains personal identifiers)
@@ -421,3 +423,9 @@ skills-lock.json
 # Python tool caches
 .pytest_cache/
 .ruff_cache/
+.cursor/rules/plur-context.mdc
+.cursor/rules/plur-reminder.mdc
+
+# Local git worktrees and plur install backups are never committed (2026-12-06)
+.datacore/worktrees/
+*.plur-backup-*
