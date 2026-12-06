@@ -55,7 +55,9 @@ def prompt_for(task, inbox, plan_only):
 def files_in(workdir, folder):
     """Every file under the landing folder with its change time (subfolders included)."""
     d = Path(workdir) / folder
-    return {str(p.relative_to(d)): p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()} if d.is_dir() else {}
+    skip = lambda rel: any(x in ("ledger", "log") or x.startswith(".") for x in rel.parts)  # the run's own files
+    return ({str(p.relative_to(d)): p.stat().st_mtime_ns for p in d.rglob("*")
+             if p.is_file() and not skip(p.relative_to(d))} if d.is_dir() else {})
 
 
 def delivered_files(task, workdir, folder, before):

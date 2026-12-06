@@ -23,7 +23,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -33,7 +32,6 @@ OPEN = ("TODO", "NEXT")
 PRIORITY = {"A": 0, "B": 1, "C": 2}
 MAX_FAILURES = 3
 OUTSIDE_MAIN_OK = (L.DIR + "/", "log/")
-HELD = ".datacore/taskrun-held"  # a person removes it after looking at what the agent committed
 # What the work is. A change to any of these by someone who is not a person voids an earlier approval.
 CONTENT = {"title", "body", "check", "properties", "tags", "priority", "scheduled", "deadline", "parent",
            "repeat", "surface", "done_when", "boundary", "context", "key_files"}
@@ -97,10 +95,12 @@ def names_a_person(value, is_person):
     return bool(m) and is_person(L.actor(m.group(1)))
 
 
-def approved(events, task, is_person):
+def approved(events, task, is_person, agent=None, runner=None):
     """Approved as the work now stands (owner, 17 November): a person created it or assigned it, or it carries
     an APPROVED_BY naming a person, at or after the last change to what the work is by anyone not a person.
-    A create's author field counts only on a migration's create (independent review, 6 December)."""
+    A create's author field counts only on a migration's create (independent review, 6 December). A person's
+    assignment counts only when it names this agent; any other writer's change of assignee voids, except the
+    runner taking approved work on itself. A repeat made by the runner or a person inherits its series' approval."""
     approved_at = changed_at = None
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -113,9 +113,14 @@ def approved(events, task, is_person):
             creator = data.get("author") if who == "migration" else who
             if is_person(L.actor(creator) if isinstance(creator, str) else None):
                 approved_at = i
-        elif not is_person(who) and CONTENT & set(data):
+            series = data.get("series")
+            if (series and series != task and (e["writer"] == runner or is_person(who))
+                    and approved(events, series, is_person, agent, runner)):
+                approved_at = i
+        elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        if names_a_person(token, is_person) or (e["type"] == "set" and is_person(who) and "assignee" in data):
+        if names_a_person(token, is_person) or (e["type"] == "set" and is_person(who)
+                                                 and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 
@@ -137,10 +142,16 @@ def roster():
         return lambda actor: False
 
 
+def lock_path(writer):
+    """The same place for a shell run and a scheduled one (the temp folder differs between them)."""
+    return Path.home() / ".cache" / "datacore" / f"taskrun-{writer}.lock"
+
+
 @contextlib.contextmanager
 def one_run(writer):
     """One run per writer at a time; a second one is refused, not queued."""
-    path = Path(tempfile.gettempdir()) / f"taskrun-{writer}.lock"
+    path = lock_path(writer)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w") as h:
         try:
             fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -155,6 +166,8 @@ def one_run(writer):
 # --- the main-branch check -------------------------------------------------------
 
 def git(space, *args):
+    if not Path(space).is_dir():
+        return None
     p = subprocess.run(["git", *args], cwd=space, capture_output=True, text=True)
     return p.stdout.strip() if p.returncode == 0 else None
 
@@ -171,8 +184,8 @@ def guard(space):
 
 
 def escaped(space, token):
-    """What the agent did to the space's history since `token`: a branch switch, or paths committed on main
-    or on HEAD outside the ledger and the log."""
+    """What changed in the space's history since `token`: a branch switch, or any path committed on main or
+    on HEAD. The runner commits nothing during a task, so every commit then is someone else's (re-review N4)."""
     if not token:
         return []
     out = []
@@ -181,9 +194,31 @@ def escaped(space, token):
         out.append(f"switched branch to {branch}")
     for base, ref in ((token["main"], main_ref(space)), (token["head"], "HEAD")):
         for p in (git(space, "diff", "--name-only", f"{base}..{ref}") or "").splitlines():
-            if p and not p.startswith(OUTSIDE_MAIN_OK) and p not in out:
+            if p and p not in out:
                 out.append(p)
     return out
+
+
+def held_marker(space):
+    """Where a held space is marked: inside .git, so no job ever commits it. A person removes it after looking."""
+    gitdir = git(space, "rev-parse", "--absolute-git-dir")
+    return Path(gitdir) / "taskrun-held" if gitdir else Path(space) / ".datacore" / "taskrun-held"
+
+
+def safe_to_sync(space):
+    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and
+    hold nothing unpushed beyond the ledger and the log (re-review N5)."""
+    if not git(space, "rev-parse", "HEAD"):
+        return ""
+    branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        return f"on branch {branch}, not main"
+    if git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
+        other = [p for p in (git(space, "diff", "--name-only", "origin/main...HEAD") or "").splitlines()
+                 if p and not p.startswith(OUTSIDE_MAIN_OK)]
+        if other:
+            return "unpushed work outside the ledger: " + ", ".join(other[:5])
+    return ""
 
 
 def commit_log(space, writer):
@@ -220,7 +255,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if not (now_.get("assignee") == agent and free({**now_, "holder": None}, today)):  # changed since the query
         led.release(tid)
         return {**out, "outcome": "taken"}, False
-    plan_only = not approved(L.load(space)[0], tid, is_person)
+    plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
     token = guard(space)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
     try:
@@ -293,78 +328,101 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     sync = sync or (lambda space: not L.sync(space, writer)["problems"])
     is_person = safe(people or roster())
     rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
-           "sat_out": [], "not_synced": [], "refused": [], "released": [], "stopped": None}
+           "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
+    live, where, dirty = [], {}, set()
+
+    def write_records():
+        rec["plan_only"].sort()
+        rec["finished"] = now()
+        for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
+            here, exists = str(space), space.exists()
+            try:
+                problems, ids = (L.state_of(space)[1], set(L.state_of(space)[0])) if exists else ([], set())
+            except Exception as err:
+                problems, ids = [f"{type(err).__name__}: {err}"], set()
+            L.Log(space, writer).write("run", {
+                **{k: rec[k] for k in ("run", "started", "finished", "stopped")},
+                "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
+                "not_synced": here in rec["not_synced"], "problems": problems,
+                "tasks": [t for t in rec["tasks"] if t.get("space") == here],
+                **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
+                "released": [i for i in rec["released"] if i in ids]})
+
     try:
         lock = one_run(writer)
         lock.__enter__()
     except BlockingIOError as err:
         rec["stopped"] = str(err)
+        write_records()
         return rec
-    live, where, dirty = [], {}, set()
     try:
-        for space in spaces:
-            try:
-                ok = not (space / HELD).exists() and sync(space)
-            except Exception:  # a space that cannot sync sits out; the others run
-                ok = False
-            (live if ok else rec["sat_out"]).append(space if ok else str(space))
-        for space in live:
-            release_left_over(space, writer, rec)
-        for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
-            state, events = L.state_of(space)[0], L.load(space)[0]
-            mine = [t for t in readable(state, []) if t.get("assignee") == agent and t["state"] in OPEN]
-            for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
-                L.Ledger(space, writer).set(t["id"], assignee=agent)
-                rec["adopted"].append(t["id"])
-                where[t["id"]] = str(space)
-        picked = []
-        for space in live:
-            refused = []
-            picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused)]
-            rec["refused"] += refused
-            where.update({tid: str(space) for tid in refused})
-        for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
-            try:
-                result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
-                                   guard, escaped, before_claim, today)
-            except Exception as err:  # never let one task end the night
-                result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
-                                "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
-            if result.get("escaped"):
-                dirty.add(space)
-                (space / HELD).parent.mkdir(parents=True, exist_ok=True)
-                (space / HELD).write_text(f"{now()} {rec['run']} task {task['id']}: {result['why']}\n")
-            rec["tasks"].append(result)
-            where[task["id"]] = str(space)
-            if result.get("outcome") == "plan":
-                rec["plan_only"].append(task["id"])
-            if stop:
-                rec["stopped"] = "usage limit"
-                break
-        for space in live:
-            print_view(space, agent, today)
-    finally:
-        rec["plan_only"].sort()
-        rec["not_synced"] = [str(s) for s in live if s in dirty]
-        rec["finished"] = now()
-        for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
-            here, exists = str(space), space.exists()
-            L.Log(space, writer).write("run", {
-                **{k: rec[k] for k in ("run", "started", "finished", "stopped")},
-                "sat_out": here in rec["sat_out"], "not_synced": here in rec["not_synced"],
-                "problems": L.state_of(space)[1] if exists else [],  # refused lines: reported, never silent
-                "tasks": [t for t in rec["tasks"] if t.get("space") == here],
-                **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
-                "released": [i for i in rec["released"] if exists and i in L.state_of(space)[0]]})
-        lock.__exit__(None, None, None)
-    for space in live:
-        if space in dirty:  # agent commits are never pushed: the space waits for a person
-            continue
         try:
-            commit_log(space, writer)
-            sync(space)
-        except Exception:
-            pass
+            for space in spaces:
+                why = ("held for a person: " + held_marker(space).read_text().strip()[:200]
+                       if held_marker(space).exists() else safe_to_sync(space))
+                try:
+                    ok = not why and sync(space)
+                except Exception as err:  # a space that cannot sync sits out; the others run
+                    ok, why = False, f"sync failed: {type(err).__name__}: {err}"
+                if ok:
+                    live.append(space)
+                else:
+                    rec["sat_out"].append(str(space))
+                    rec["why_sat_out"][str(space)] = why or "sync failed"
+            for space in live:
+                release_left_over(space, writer, rec)
+            for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
+                state, events = L.state_of(space)[0], L.load(space)[0]
+                mine = [t for t in readable(state, []) if t.get("assignee") == agent and t["state"] in OPEN]
+                for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
+                    L.Ledger(space, writer).set(t["id"], assignee=agent)
+                    rec["adopted"].append(t["id"])
+                    where[t["id"]] = str(space)
+            picked = []
+            for space in live:
+                refused = []
+                picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused)]
+                rec["refused"] += refused
+                where.update({tid: str(space) for tid in refused})
+            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
+                if space in dirty:  # held for a person: nothing more runs on whatever the agent left
+                    continue
+                try:
+                    result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
+                                       guard, escaped, before_claim, today)
+                except Exception as err:  # never let one task end the night
+                    result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
+                                    "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
+                if result.get("escaped"):
+                    dirty.add(space)
+                    held_marker(space).parent.mkdir(parents=True, exist_ok=True)
+                    held_marker(space).write_text(f"{now()} {rec['run']} task {task['id']}: {result['why']}\n")
+                rec["tasks"].append(result)
+                where[task["id"]] = str(space)
+                if result.get("outcome") == "plan":
+                    rec["plan_only"].append(task["id"])
+                if stop:
+                    rec["stopped"] = "usage limit"
+                    break
+            for space in live:
+                print_view(space, agent, today)
+        finally:
+            for space in live:
+                why = "held for a person" if space in dirty else safe_to_sync(space)
+                if why:
+                    rec["not_synced"].append(str(space))
+                    rec["why_sat_out"].setdefault(str(space), why)
+            write_records()
+        for space in live:
+            if str(space) in rec["not_synced"]:  # never push what a person has not seen
+                continue
+            try:
+                commit_log(space, writer)
+                sync(space)
+            except Exception:
+                pass
+    finally:
+        lock.__exit__(None, None, None)
     return rec
 
 
@@ -410,7 +468,7 @@ def main(argv=None):
     rec = run(a.space, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
               sync=(lambda space: True) if a.offline else None)
     print(json.dumps(rec, indent=1))
-    return 0
+    return 2 if (rec["stopped"] or "").startswith("another run") else 0
 
 
 if __name__ == "__main__":

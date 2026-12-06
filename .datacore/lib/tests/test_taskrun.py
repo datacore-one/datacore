@@ -245,7 +245,7 @@ def test_code_landing_on_main_holds_the_task_and_is_named(tmp_path):
     assert rec["tasks"][0]["outcome"] == "held" and "main" in rec["tasks"][0]["why"]
 
 
-def test_escaped_finds_commits_on_main_outside_ledger_and_log(tmp_path):
+def test_escaped_finds_every_commit_made_during_a_task(tmp_path):
     g = lambda *a: subprocess.run(["git", "-c", "commit.gpgsign=false", *a], cwd=tmp_path, check=True,
                                   capture_output=True, text=True)
     g("init", "-q", "-b", "main")
@@ -259,6 +259,9 @@ def test_escaped_finds_commits_on_main_outside_ledger_and_log(tmp_path):
     (tmp_path / "ledger" / "m@x.jsonl").write_text("{}\n")
     g("add", "ledger")
     g("commit", "-q", "-m", "ledger")
+    # any commit during a task is the agent's: even one touching only the ledger (re-review N4)
+    assert R.escaped(tmp_path, token) == ["ledger/m@x.jsonl"]
+    token = R.guard(tmp_path)
     assert R.escaped(tmp_path, token) == []
     (tmp_path / "code.py").write_text("x")
     g("add", "code.py")
@@ -526,3 +529,98 @@ def test_the_command_line_refuses_a_missing_space_a_bad_limit_and_no_executor(tm
     assert not (tmp_path / "nope").exists()
     assert run("--space", str(tmp_path), "--executor", "standin", "--offline", "--limit", "0").returncode != 0
     assert run("--space", str(tmp_path), "--offline").returncode != 0
+
+
+# --- found by the re-review (6 December 2026), each written before its fix -------------------------
+
+def test_a_persons_assignment_approves_only_when_it_names_this_agent(tmp_path):
+    t = work(tmp_path, "Owner gave it to tris", writer=MACHINE, assignee=None)
+    L.Ledger(tmp_path, OWNER).set(t, assignee="tris")
+    L.Ledger(tmp_path, MACHINE).set(t, assignee="miles")
+    u = work(tmp_path, "Owner gave it to miles", writer=MACHINE, assignee=None)
+    L.Ledger(tmp_path, OWNER).set(u, assignee="miles")
+    v = work(tmp_path, "Owner's, moved by a machine", assignee="tris")
+    L.Ledger(tmp_path, MACHINE).set(v, assignee="miles")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Owner gave it to miles", False), ("Owner gave it to tris", True),
+                                   ("Owner's, moved by a machine", True)]
+
+
+def test_a_space_off_main_or_with_unpushed_work_is_never_synced(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    space = tmp_path / "space"
+    g = repo(space)
+    g("remote", "add", "origin", str(origin))
+    g("push", "-q", "origin", "main")
+    g("fetch", "-q", "origin")
+    assert R.safe_to_sync(space) == ""
+    (space / "mine.py").write_text("a person's unpushed work")
+    g("add", "mine.py")
+    g("commit", "-q", "-m", "person")
+    assert "mine.py" in R.safe_to_sync(space)
+    g("reset", "-q", "--hard", "HEAD~1")
+    g("checkout", "-q", "-b", "feature")
+    assert "feature" in R.safe_to_sync(space)
+    work(space, "Waits")
+    stand = Stand()
+    rec = R.run([space], AGENT, stand, people=lambda a: a == "gregor", today=TODAY,
+                guard=lambda s: None, escaped=lambda s, t: [])
+    assert stand.calls == [] and str(space) in rec["sat_out"]
+    assert "feature" not in subprocess.run(["git", "branch", "--list"], cwd=origin, capture_output=True,
+                                           text=True).stdout
+
+
+def test_a_held_space_runs_no_more_tasks_and_its_marker_is_outside_git(tmp_path):
+    g = repo(tmp_path)
+    work(tmp_path, "A commits", priority="A")
+    work(tmp_path, "B after it", priority="B")
+    calls = []
+
+    def execute(task, plan_only, timeout):
+        calls.append(task["title"])
+        if task["title"] == "A commits":
+            (tmp_path / "x.py").write_text("x")
+            g("add", "x.py")
+            g("commit", "-q", "-m", "x")
+        return "finished", "ok"
+    go([tmp_path], execute, guard=R.guard, escaped=R.escaped)
+    assert calls == ["A commits"]
+    assert R.held_marker(tmp_path).exists() and ".git" in R.held_marker(tmp_path).parts
+    assert "taskrun-held" not in g("status", "--porcelain").stdout
+
+
+def test_an_approved_repeating_task_stays_approved_in_every_occurrence(tmp_path):
+    t = work(tmp_path, "Weekly", repeat="+1w", scheduled=TODAY)
+    go([tmp_path], Stand())
+    nxt = [s for s in state(tmp_path).values() if s.get("series") == t][0]
+    stand = Stand()
+    go([tmp_path], stand, today=nxt["scheduled"][:10])
+    assert stand.calls == [("Weekly", False)]
+
+
+def test_the_lock_is_held_through_the_final_sync_and_a_refused_run_leaves_a_record(tmp_path):
+    work(tmp_path, "One")
+    seen = []
+
+    def sync(space):
+        if seen:  # the final sync: a second run must be refused now
+            seen.append(go([tmp_path], Stand(), sync=lambda s: True)["stopped"])
+        seen.append("sync")
+        return True
+    go([tmp_path], Stand(), sync=sync)
+    assert seen[1] and "another run" in seen[1]
+    assert any(r["data"]["stopped"] and "another run" in r["data"]["stopped"] for r in records(tmp_path))
+    assert str(R.lock_path("x@y")).startswith(str(Path.home()))
+
+
+def test_a_ledger_line_whose_data_is_not_a_mapping_is_refused_at_the_door(tmp_path):
+    led = L.Ledger(tmp_path, OWNER)
+    work(tmp_path, "Good")
+    led.append("set", "whatever", ["not", "a", "mapping"])
+    problems = L.state_of(tmp_path)[1]
+    assert any("data" in p for p in problems)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Good", False)]

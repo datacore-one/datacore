@@ -169,3 +169,17 @@ def test_plan_only_work_waits_for_approval_instead_of_running():
     fake = Fake(text="ok")
     outcome, output = adapter(fake)(TASK, True, 60)
     assert fake.calls == [] and outcome == "finished" and "approv" in output
+
+
+def test_the_ledger_and_log_are_never_a_delivery(tmp_path):
+    """The runner's own spend line is written into the space's log during the task (re-review N8)."""
+    (tmp_path / "sp" / "log").mkdir(parents=True)
+    task = {**TASK, "space": str(tmp_path / "sp"), "properties": {"SURFACE": "sp/"}}
+
+    class Logs(Fake):
+        def run(self, prompt, **kw):
+            (tmp_path / "sp" / "log" / "spend.jsonl").write_text("{}")
+            (tmp_path / "sp" / "ledger").mkdir(exist_ok=True)
+            (tmp_path / "sp" / "ledger" / "w@x.jsonl").write_text("{}")
+            return super().run(prompt, **kw)
+    assert T.live(Logs(text="done"), workdir=str(tmp_path), inbox=None, spent=[].append)(task, False, 60)[0] == "unknown"

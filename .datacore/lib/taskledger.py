@@ -97,6 +97,8 @@ def parse(text, writer, need=LEDGER_FIELDS):
             return events, [f"{writer} line {i}: missing fields"]
         if e["writer"] != writer:
             return events, [f"{writer} line {i}: written by {e['writer']}"]
+        if not isinstance(e.get("data") or {}, dict):
+            return events, [f"{writer} line {i}: data is not a mapping"]
         if e["prev"] != prev:
             return events[:-1], [f"{writer} line {i}: chain broken (line {i - 1} or {i} was changed)"]
         if e["n"] != i:
