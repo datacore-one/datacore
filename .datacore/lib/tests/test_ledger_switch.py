@@ -913,3 +913,22 @@ def test_the_cycle_command_uses_the_writer_it_is_given(tmp_path, monkeypatch):
     monkeypatch.setattr(L, "cycle", lambda repo, online=True, writer=None: seen.append(writer) or
                         {"synced": [], "refused": "", "problems": [], "warnings": []})
     assert L.main(["--space", str(space), "--writer", "mac@mac", "cycle"]) == 0 and seen == ["mac@mac"]
+
+
+def test_a_merge_refused_for_another_writers_uncommitted_file_is_reported_not_a_crash(tmp_path):
+    """6 December (plur space): git refused the cycle's merge because another writer's uncommitted file would be
+    overwritten; there was no conflict to resolve, the resolver committed nothing and the cycle crashed."""
+    space, origin, g = bare_and_clone(tmp_path)
+    (space / "org").mkdir(exist_ok=True)
+    (space / "org" / "inbox.org").write_text("* TODO one\n")
+    g("add", "org/inbox.org"); g("commit", "-q", "-m", "inbox"); g("push", "-q", "origin", "main")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True, capture_output=True)
+    (other / "org" / "inbox.org").write_text("* TODO one\n* TODO two\n")
+    for a in (["-c", "user.email=o@o", "-c", "user.name=o", "commit", "-qam", "upstream edit"], ["push", "-q"]):
+        subprocess.run(["git", *a], cwd=other, check=True, capture_output=True)
+    (space / "org" / "inbox.org").write_text("* TODO one\n* TODO local, uncommitted\n")
+    L.Ledger(space, "mac@mac").add("A task", state="NEXT")
+    out = L.cycle(space, writer="mac@mac")
+    assert "inbox.org" in (out["refused"] + " ".join(out["problems"])), out
+    assert (space / "org" / "inbox.org").read_text() == "* TODO one\n* TODO local, uncommitted\n"
