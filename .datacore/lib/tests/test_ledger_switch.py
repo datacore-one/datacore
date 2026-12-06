@@ -498,3 +498,29 @@ def test_github_reconcile_closes_a_switched_task_through_the_door_not_the_printe
     assert L.state_of(space)[0][t]["state"] == "DONE"
     assert not any(str(f).endswith("next_actions.org") for files in commits for f in files)
     assert (space / "org" / "next_actions.org").read_text() != printed_before  # printed again by the ledger
+
+
+def test_owner_requests_in_a_switched_space_are_counted_and_reported(tmp_path):
+    import delegation_watch as W
+    space = tmp_path / "2-datacore"
+    switch(space)
+    tris, miles = L.Ledger(space, "tris@hermes"), L.Ledger(space, "miles@dayshift")
+    a = tris.add("Owner asked: draft the note", state="TODO", assignee="miles", asked_by="gregor")
+    b = tris.add("Owner asked: check the books", state="TODO", assignee="miles", asked_by="gregor")
+    miles.claim(a)
+    miles.set(b, state="REVIEW")
+    tris.add("Not an owner request", state="TODO", assignee="miles")
+    folded = W.states(tmp_path)[0]
+    assert W.requests_line(folded) == "Your requests: 1 open, 1 finished (each finished one was reported to you)."
+    views = {iid: it for _, iid, it in W._requests(folded)}
+    assert views[a].status == "claimed" and views[b].status == "completed"
+
+
+def test_the_watchers_refresh_syncs_a_switched_space_with_the_task_ledger(tmp_path, monkeypatch):
+    import delegation_watch as W
+    space, origin, g = bare_and_clone(tmp_path)
+    L.Ledger(space, "tris@hermes").add("Owner asked", state="TODO", assignee="miles", asked_by="gregor")
+    monkeypatch.setattr(W.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("old transport")))
+    assert W._converge(space) is True
+    published = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, capture_output=True, text=True).stdout
+    assert "ledger/tris@hermes.jsonl" in published

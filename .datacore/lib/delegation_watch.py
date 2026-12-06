@@ -116,6 +116,25 @@ class LedgerTasks(dict):
                 self.claimed[e["task"]] = e["at"]
 
 
+class _RequestView:
+    """One task-ledger task in the request reports' terms (a switched space; the reports themselves unchanged)."""
+
+    def __init__(self, t, claimed_at):
+        self.id, self.title = t["id"], t.get("title")
+        gave_up = t["state"] == "WAITING" and str(t.get("waiting_for") or "").startswith("a person: the check failed")
+        self.status = ("dismissed" if gave_up or t["state"] == "CANCELLED" else "verified" if t["state"] == "DONE"
+                       else "completed" if t["state"] == "REVIEW" else "claimed" if t.get("holder") else "created")
+        self.closed_reason = (f"{GAVE_UP} {t['waiting_for'].split('failed ', 1)[-1]}" if gave_up
+                              else "cancelled" if t["state"] == "CANCELLED" else None)
+        self.payload = {k: v for k, v in t.items() if k not in ("id", "title", "state", "holder")}
+        lines = []
+        for verb, at in (("item.create", t.get("created")), ("item.claim", claimed_at)):
+            ms = _iso_ms(at)
+            if ms is not None:
+                lines.append(f"{ms}.0000 {verb}: applied")
+        self.history = lines
+
+
 def _iso_ms(value) -> int | None:
     if not value:
         return None
@@ -208,10 +227,9 @@ def outcomes(folded: dict, *, now_ms: int, days: int = 7, kind_of: Callable = _d
     counts = {"finished": 0, "closed": 0, "gave_up": 0, "open": 0}
     not_done = []
     for space, state in sorted(folded.items()):
-        if isinstance(state, LedgerTasks):  # phase E follow-up: outcome measures for a switched space
-            continue
-        for iid in sorted(state.items):
-            it = state.items[iid]
+        pairs = ([(iid, _RequestView(state[iid], state.claimed.get(iid))) for iid in sorted(state)]
+                 if isinstance(state, LedgerTasks) else [(iid, state.items[iid]) for iid in sorted(state.items)])
+        for iid, it in pairs:
             p = it.payload or {}
             assignee, runner = p.get("assignee"), p.get("runner")
             if is_backlog(p) or not (assignee or runner):
@@ -726,7 +744,11 @@ def _ended_head(it) -> str:
 
 def _requests(folded: dict):
     for space in sorted(folded):
-        if isinstance(folded[space], LedgerTasks):  # phase E follow-up: owner requests in a switched space
+        if isinstance(folded[space], LedgerTasks):  # a switched space: its owner requests, in the reports' terms
+            tasks = folded[space]
+            for iid in sorted(tasks):
+                if tasks[iid].get("asked_by"):
+                    yield space, iid, _RequestView(tasks[iid], tasks.claimed.get(iid))
             continue
         for iid in sorted(folded[space].items):
             it = folded[space].items[iid]
@@ -882,6 +904,13 @@ def briefing_line(found: list[dict], errors: dict) -> str:
 
 
 def _converge(path) -> bool:
+    import taskledger
+    if taskledger.switched(path):  # a switched space syncs with the task ledger's hourly cycle step
+        try:
+            r = taskledger.cycle(Path(path))
+            return not (r["refused"] or r["problems"])
+        except Exception:  # noqa: BLE001
+            return False
     try:
         r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "ledger_transport.py"),
                             "converge", "--space", str(path)], capture_output=True, text=True, timeout=180)
@@ -896,10 +925,11 @@ def refresh_open_requests(root, folded: dict) -> list[str]:
     The watcher read its own copy, synced on the quarter hour it runs at, so a
     claim made minutes earlier was not seen and "not picked up" went out for
     work in progress (2026-11-08). Returns the spaces refreshed."""
-    names = [name for name, st in folded.items() if not isinstance(st, LedgerTasks)
-             and any((it.payload or {}).get("asked_by") and it.status not in ENDED
+    names = [name for name, st in folded.items()
+             if (any(t.get("asked_by") and t["state"] not in ("DONE", "CANCELLED") for t in st.values())
+                 if isinstance(st, LedgerTasks) else any((it.payload or {}).get("asked_by") and it.status not in ENDED
                     and it.status not in ("verified", "dismissed")
-                    for it in getattr(st, "items", {}).values())]
+                    for it in getattr(st, "items", {}).values()))]
     for name in names:
         _converge(Path(root) / name)
     return names
