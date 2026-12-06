@@ -470,6 +470,85 @@ def reappend(repo, writer, base, mine):
     return len(lost)
 
 
+OUTSIDE_MAIN_OK = (DIR + "/", "log/")  # what a sync may publish beside a person's work: the ledger and the log
+
+
+def _out(repo, *args):
+    p = git(repo, *args, check=False)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def safe_to_sync(repo, online=True):
+    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and hold
+    nothing unpushed beyond the ledger and the log. Shared by the overnight runner and the hourly cycle."""
+    if not Path(repo).is_dir() or not _out(repo, "rev-parse", "HEAD"):
+        return ""
+    branch = _out(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        return f"on branch {branch}, not main"
+    if not _out(repo, "remote", "get-url", "origin"):
+        return ""  # nothing to push to
+    if online:
+        _out(repo, "fetch", "-q", "origin")
+    if not _out(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
+        return "origin/main is unknown: cannot tell what a push would publish"
+    diff = _out(repo, "diff", "--name-only", "origin/main...HEAD")
+    if diff is None:  # unknown is not empty: nothing is pushed
+        return "cannot tell what is unpushed: the comparison with origin/main failed"
+    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
+    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
+
+
+def changed_writers(repo):
+    """Writers whose own ledger file or log folder changed here and is not committed yet."""
+    status = _out(repo, "status", "--porcelain", "--untracked-files=all", "--", DIR, "log") or ""
+    found = set()
+    for line in status.splitlines():
+        path = line[3:].strip().strip('"')
+        if path.startswith(DIR + "/") and path.endswith(".jsonl"):
+            found.add(writer_of(path))
+        elif path.startswith("log/") and len(path.split("/")) > 2:
+            found.add(path.split("/")[1])
+    return sorted(w for w in found if WRITER.match(w or ""))
+
+
+def cycle(repo, online=True, writer=None):
+    """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
+    the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
+    why = safe_to_sync(repo, online)
+    if why:
+        return {"synced": [], "refused": why, "problems": []}
+    writers = changed_writers(repo)
+    problems = []
+    for w in writers:  # every writer that changed here commits first: no live writer is ever set aside
+        problems += commit_own(repo, w)["refused"]
+    r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online)
+    problems += r["problems"] + r["refused"]
+    return {"synced": writers, "refused": "", "problems": problems}
+
+
+def commit_own(repo, writer, result=None):
+    """The commit step of one writer: its own ledger file (rebuilt on its committed copy if a committed line
+    changed; never half a line) and its own log folder. Nothing else is touched."""
+    repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
+    result = result if result is not None else {"refused": []}
+    head = "HEAD" if has(repo, "HEAD") else None
+    before, now = (tree(repo, head) if head else {}), tree(repo, None)
+    if own in now and own in before and not now[own].startswith(complete(before[own])):
+        result["refused"].append(f"{own}: an existing line was changed")
+        reappend(repo, writer, before.get(own), now.get(own))
+    path = repo / own
+    if path.exists() and path.read_text() != complete(path.read_text()):
+        path.write_text(complete(path.read_text()))  # never commit half a line
+    own_log = f"log/{writer}"
+    paths = [p for p in (own, own_log) if (repo / p).exists()]
+    if paths:  # a writer commits its own ledger file and its own log folder, nothing else
+        git(repo, "add", "--", *paths)
+        if git(repo, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode:
+            git(repo, "commit", "-q", "-m", f"ledger: {writer}", "--", *paths)
+    return result
+
+
 def sync(repo, writer, online=True):
     """Commit your own file, then (when online) merge and push. Returns what happened."""
     repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
@@ -477,27 +556,23 @@ def sync(repo, writer, online=True):
     head = "HEAD" if has(repo, "HEAD") else None
     before, now = (tree(repo, head) if head else {}), tree(repo, None)
 
-    # The commit-time check: other writers' files go back to what was committed;
-    # an own file whose committed lines changed is rebuilt on its committed copy.
+    # Another writer's uncommitted lines are set aside for a person, never committed and never lost
+    # (owner, 29 November: nothing is discarded). The hourly cycle commits every writer that changed on this
+    # host first (commit_own), so a writer still active here is never set aside.
     for problem in check_change(before, now, writer):
-        result["refused"].append(problem)
         name = problem.split(":")[0]
         if name == own:
-            reappend(repo, writer, before.get(own), now.get(own))
-        elif name in before:
-            aside = repo / "ledger-refused" / f"{writer_of(name)}.{sha(now[name])[:12]}.jsonl"
-            aside.parent.mkdir(exist_ok=True)
+            continue  # commit_own rebuilds its own file
+        result["refused"].append(problem)
+        aside = repo / "ledger-refused" / f"{writer_of(name)}.{sha(now.get(name) or '')[:12]}.jsonl"
+        aside.parent.mkdir(exist_ok=True)
+        if now.get(name) is not None:
             aside.write_text(now[name])  # kept for a person to decide, never committed
+        if name in before:
             (repo / name).write_text(before[name])
-        else:
-            (repo / name).unlink()
-    path = repo / own
-    if path.exists() and path.read_text() != complete(path.read_text()):
-        path.write_text(complete(path.read_text()))  # never commit half a line
-    if path.exists():
-        git(repo, "add", "--", own)
-        if git(repo, "diff", "--cached", "--quiet", "--", own, check=False).returncode:
-            git(repo, "commit", "-q", "-m", f"ledger: {writer}", "--", own)
+        elif (repo / name).exists():
+            (repo / name).unlink()  # its lines are safe in ledger-refused/
+    commit_own(repo, writer, result)
     if not online:
         return result
 
@@ -626,6 +701,7 @@ def main(argv=None):
     for name in ("claim", "release"):
         sub.add_parser(name).add_argument("task")
     sub.add_parser("check")
+    sub.add_parser("cycle", help="the hourly sync of a switched space: each changed writer's own files")
     st = sub.add_parser("state")
     st.add_argument("task", nargs="?")
     pr = sub.add_parser("print")
@@ -645,6 +721,11 @@ def main(argv=None):
             return 1
         print(json.dumps(state[args.task] if args.task else state, indent=1, sort_keys=True))
         return 0
+    if args.cmd == "cycle":
+        out = cycle(repo)
+        print(json.dumps(out, indent=1))
+        return 1 if out["refused"] or out["problems"] else 0
+
     if args.cmd == "print":
         text = printed(repo, header=args.header)
         if args.out:  # one step: a reader never sees half a list

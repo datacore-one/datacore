@@ -236,33 +236,8 @@ def held_marker(space):
 
 
 def safe_to_sync(space, online=True):
-    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and
-    hold nothing unpushed beyond the ledger and the log (re-review N5)."""
-    if not git(space, "rev-parse", "HEAD"):
-        return ""
-    branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
-    if branch != "main":
-        return f"on branch {branch}, not main"
-    if not git(space, "remote", "get-url", "origin"):
-        return ""  # nothing to push to
-    if online:
-        git(space, "fetch", "-q", "origin")
-    if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
-        return "origin/main is unknown: cannot tell what a push would publish"
-    diff = git(space, "diff", "--name-only", "origin/main...HEAD")
-    if diff is None:  # unknown is not empty: nothing is pushed (verification G1)
-        return "cannot tell what is unpushed: the comparison with origin/main failed"
-    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
-    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
-
-
-def commit_log(space, writer):
-    """The run's own log file goes into the space's history with the ledger (sync commits only the ledger)."""
-    own = f"log/{writer}"
-    if git(space, "rev-parse", "HEAD") and (Path(space) / own).exists():
-        git(space, "add", "--", own)
-        if git(space, "diff", "--cached", "--quiet", "--", own) is None:
-            git(space, "commit", "-q", "-m", f"log: {writer}", "--", own)
+    """The ledger's own sync check (shared with the hourly cycle)."""
+    return L.safe_to_sync(space, online)
 
 
 # --- one task ----------------------------------------------------------------------
@@ -363,7 +338,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     agent = L.actor(writer)
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
-    sync = sync or (lambda space: not L.sync(space, writer)["problems"])
+    sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
     is_person = safe(people or roster())
     rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
            "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
@@ -456,7 +431,6 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             if str(space) in rec["not_synced"]:  # never push what a person has not seen
                 continue
             try:
-                commit_log(space, writer)
                 sync(space)
             except Exception:
                 pass

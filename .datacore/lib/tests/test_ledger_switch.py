@@ -232,3 +232,82 @@ def test_ledger_health_judges_a_switched_space_by_the_task_ledgers_check(tmp_pat
     rows = []
     r = H.check(tmp_path, per_space=rows)
     assert r["ok"] is False and ("2-datacore", "broken") in rows
+
+
+# --- the hourly cycle syncs a switched space: each changed writer's own files, once, safely -------
+
+def bare_and_clone(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    space = tmp_path / "2-sp"
+    g = lambda *a: subprocess.run(["git", "-c", "commit.gpgsign=false", *a], cwd=space, check=True,
+                                  capture_output=True, text=True)
+    space.mkdir()
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    switch(space)
+    g("add", ".datacore")
+    g("commit", "-q", "-m", "space")
+    g("remote", "add", "origin", str(origin))
+    g("push", "-q", "origin", "main")
+    return space, origin, g
+
+
+def test_the_cycle_syncs_each_changed_writer_and_its_log(tmp_path):
+    space, origin, g = bare_and_clone(tmp_path)
+    L.Ledger(space, "mac@mac").add("By the task tool", state="NEXT")
+    L.Ledger(space, "miles@dayshift").add("By the runner", state="NEXT")
+    L.Log(space, "miles@dayshift").write("run", {"tasks": []})
+    out = L.cycle(space)
+    assert sorted(out["synced"]) == ["mac@mac", "miles@dayshift"] and not out["refused"]
+    published = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin,
+                               capture_output=True, text=True).stdout
+    assert "ledger/mac@mac.jsonl" in published and "ledger/miles@dayshift.jsonl" in published
+    assert "log/miles@dayshift/" in published
+
+
+def test_the_cycle_never_syncs_a_space_off_main(tmp_path):
+    space, origin, g = bare_and_clone(tmp_path)
+    g("checkout", "-q", "-b", "feature")
+    L.Ledger(space, "mac@mac").add("Waits", state="NEXT")
+    out = L.cycle(space)
+    assert "feature" in out["refused"] and out["synced"] == []
+
+
+def test_a_sync_never_deletes_another_writers_uncommitted_file(tmp_path):
+    """Found by the cycle test: a sync by one writer deleted another local writer's new, uncommitted ledger
+    file (the owner's rule of 29 November: nothing is discarded). It is set aside instead, never lost."""
+    space, origin, g = bare_and_clone(tmp_path)
+    L.Ledger(space, "miles@dayshift").add("Not yet committed", state="NEXT")
+    r = L.sync(space, "mac@mac")
+    kept = [p.read_text() for p in (space / "ledger-refused").glob("*")] if (space / "ledger-refused").exists() else []
+    on_disk = (space / L.DIR / "miles@dayshift.jsonl")
+    assert (on_disk.exists() and "Not yet committed" in on_disk.read_text()) or any("Not yet committed" in k for k in kept)
+
+
+def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_others_as_they_were(tmp_path):
+    import shutil
+    lib = Path(__file__).resolve().parents[1]
+    scripts, root, state, trace = tmp_path / "scripts", tmp_path / "data", tmp_path / "state", tmp_path / "trace"
+    scripts.mkdir()
+    for name, marker in (("2-datacore", "taskledger"), ("9-old", "1")):
+        space = root / name
+        (space / ".datacore/events").mkdir(parents=True)
+        (space / ".git").mkdir()
+        (space / ".datacore/ledger-phase").write_text(marker + "\n")
+    shutil.copyfile(lib / "ledger_phase1_cycle.sh", scripts / "cycle.sh")
+    shutil.copyfile(lib / "runtime_shell.sh", scripts / "runtime_shell.sh")
+    stub = ("import os, sys\nopen(os.environ['AUDIT_TRACE'], 'a').write('{name} ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+            "print('{{\"ok\": true}}')\n")
+    for name in ("ledger_transport", "taskledger", "ledger_ingest_org", "ledger_project_org"):
+        (scripts / f"{name}.py").write_text(stub.format(name=name))
+    env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state), DATACORE_PYTHON=sys.executable,
+               AUDIT_TRACE=str(trace))
+    proc = subprocess.run(["bash", str(scripts / "cycle.sh")], env=env, capture_output=True, text=True, timeout=60)
+    lines = trace.read_text().splitlines()
+    assert any(l.startswith("taskledger") and "2-datacore" in l and "cycle" in l for l in lines), proc.stdout
+    assert not any(l.startswith("ledger_transport") and "2-datacore" in l for l in lines)
+    assert any(l.startswith("ledger_project_org") and "2-datacore" in l for l in lines)
+    assert any(l.startswith("ledger_transport") and "9-old" in l for l in lines)
+    assert any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)

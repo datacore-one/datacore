@@ -713,8 +713,9 @@ def test_a_failed_unpushed_check_refuses_the_sync(tmp_path, monkeypatch):
     g = repo(space)
     g("remote", "add", "origin", str(origin))
     g("push", "-q", "origin", "main")
-    real = R.git
-    monkeypatch.setattr(R, "git", lambda s, *a, **k: None if a and a[0] == "diff" else real(s, *a, **k))
+    real = L.git
+    monkeypatch.setattr(L, "git", lambda s, *a, **k: subprocess.CompletedProcess(a, 1, "", "")
+                        if a and a[0] == "diff" else real(s, *a, **k))
     assert R.safe_to_sync(space, online=False)
 
 

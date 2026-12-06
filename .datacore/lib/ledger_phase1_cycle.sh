@@ -125,13 +125,37 @@ converge_one() {
   rc=1
   return 1
 }
+switched() { [ "$(cat "$1/.datacore/ledger-phase" 2>/dev/null | tr -d '[:space:]')" = "taskledger" ]; }
+sync_switched() {
+  # A space on the task ledger (phase E): each writer that changed here commits its own file, then one
+  # merge and push (taskledger.py cycle). Refused off main or with unpushed work beside the ledger.
+  local d="$1" name log
+  name="$(basename "$d")"
+  log="$STATE/phase1-converge-$name.log"
+  if "$PY" "$LIB/taskledger.py" --space "$d" cycle > "$log" 2>&1; then
+    rm -f "$STATE/phase1-converge-$name.failed"
+    return 0
+  fi
+  echo "sync $name: FAILED (task ledger): $(grep -v '^[[:space:]]*$' "$log" | tail -3 | tr '\n' ' ') (see $log)"
+  tail -3 "$log" > "$STATE/phase1-converge-$name.failed"
+  FAILED_SPACES="$FAILED_SPACES$name "
+  rc=1
+  return 1
+}
 rc=0
 offline=0
+SWITCHED=()
 # A link to a space (`4-firm -> 3-firm`, left by a rename) is not a second
 # space: its target is reached under its own name, and the projector refuses
 # links, so listing it failed every cycle with nothing stuck.
 for d in "$DATACORE_ROOT"/[0-9]*-*; do
   [ -L "$d" ] && continue
+  if switched "$d"; then
+    [ -d "$d/.git" ] || continue
+    sync_switched "$d"
+    SWITCHED+=("$d")
+    continue
+  fi
   [ -d "$d/.datacore/events" ] && [ -d "$d/.git" ] || continue
   converge_one "$d"
 done
@@ -142,6 +166,13 @@ for d in "$DATACORE_ROOT"/[0-9]*-*; do
   if [ -d "$d/.datacore/events" ] && [ "$(cat "$d/.datacore/ledger-phase" 2>/dev/null | tr -d '[:space:]')" = "1" ]; then
     failed_now "$(basename "$d")" || PHASE1+=("$d")
   fi
+done
+# A switched space is printed by the task ledger: no ingest, no second publish (the print changes nothing).
+for s in ${SWITCHED[@]+"${SWITCHED[@]}"}; do  # bash 3.2 with set -u: an empty array is unbound
+  name=$(basename "$s")
+  if failed_now "$name"; then echo "print $name: skipped, its sync failed"; continue; fi
+  "$PY" "$LIB/ledger_project_org.py" --space "$name" 2>&1 | grep -v "authored"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || rc=${PIPESTATUS[0]}
 done
 if [ "${#PHASE1[@]}" -eq 0 ]; then
   if [ "$rc" -ne 0 ]; then echo "no healthy Phase-1 space left to ingest or project"; finish "$rc"; exit $?; fi
