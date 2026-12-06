@@ -311,3 +311,18 @@ def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_othe
     assert any(l.startswith("ledger_project_org") and "2-datacore" in l for l in lines)
     assert any(l.startswith("ledger_transport") and "9-old" in l for l in lines)
     assert any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)
+
+
+def test_the_decision_board_accepts_a_current_switched_list_and_refuses_a_stale_one(tmp_path):
+    import pytest
+    import gtd_decision_board as B
+    import ledger_project_org as P
+    space, t = printed_space(tmp_path)
+    org = space / "org" / "next_actions.org"
+    current = B._authority([str(org.resolve())], require_projection=True)[str(org.resolve())]
+    assert current["phase"] == 2 and current["root"]
+    L.Ledger(space, "gregor@mac").add("Added after the print", state="NEXT")
+    with pytest.raises(ValueError):
+        B._authority([str(org.resolve())], require_projection=True)
+    P.project_space(space)
+    assert B._authority([str(org.resolve())], require_projection=True)

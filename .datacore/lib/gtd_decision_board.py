@@ -32,6 +32,7 @@ Usage:
     [--week week.json] [--overrides overrides.json] [--redact WORD] \\
     [--prefill w37-weekly-review.decisions.json]
 """
+import datetime
 import argparse
 import base64
 import hashlib
@@ -298,6 +299,24 @@ def _authority(inputs, *, require_projection=False):
             raise ValueError('generated source has no available ledger')
         mode = phase(space) if space is not None else 0
         current = {'space': str(space) if space else None, 'phase': mode}
+        if mode == 2 and path == (space / ORG).resolve():  # switched: the task ledger's own print
+            import hashlib
+            import taskledger
+            from ledger_project_org import taskledger_text, HEADER_COPY
+            if require_projection:
+                header_file = space / HEADER_COPY
+                header = header_file.read_text().rstrip("\n") if header_file.exists() else ""
+                state = taskledger.state_of(space)[0]
+                on_disk = path.read_text()
+                stamps = (time.time(), path.stat().st_mtime)
+                import datetime as _dt
+                renders = [taskledger.render(state, header=header, now=_dt.datetime.fromtimestamp(
+                    at, _dt.timezone.utc).isoformat()) for at in stamps]
+                if on_disk not in renders:
+                    raise ValueError('the printed list and the task ledger differ; print it before building a review')
+            current['root'] = hashlib.sha256(taskledger_text(space).encode()).hexdigest()
+            result[name] = current
+            continue
         if mode == 1 and path == (space / ORG).resolve():
             from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
             state = authoritative_state(space)
@@ -392,7 +411,7 @@ def build(args):
             from ledger_project_org import phase, ORG
             from org_space import ledger_space_for_file
             space_root = ledger_space_for_file(path)
-            generated = space_root is not None and phase(space_root) == 1 and path == (space_root / ORG).resolve()
+            generated = space_root is not None and phase(space_root) in (1, 2) and path == (space_root / ORG).resolve()
             opts = []
             for k in keys:
                 lab, cons = _option(section, k, nxt, when)
