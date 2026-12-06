@@ -499,7 +499,8 @@ def _close_through_ledger(task_id: str) -> bool | None:
                 return _adapter_complete(str(Path(TASK_FILE).with_name("inbox.org")), task_id)
             if t["state"] not in ("DONE", "CANCELLED"):
                 taskledger.Ledger(space, taskledger.writer_here()).set(task_id, state="DONE")
-            return True
+            # The ledger ignores DONE on work this writer did itself (review S9): report what is really there.
+            return taskledger.state_of(space)[0][task_id]["state"] in ("DONE", "CANCELLED")
         if space is None or phase(space) != 1:
             return None
         from ledger.fold import fold

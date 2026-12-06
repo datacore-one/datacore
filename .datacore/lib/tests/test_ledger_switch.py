@@ -762,3 +762,29 @@ def test_a_capture_moves_from_the_inbox_into_a_switched_list(tmp_path):
     assert (t["title"], t["state"], t.get("assignee")) == ("Call the accountant", "TODO", "gregor")
     assert t["properties"] == {"DONE_WHEN": "the call happened"} and t["body"] == "Ask about the filing date."
     assert "cap-1" not in inbox.read_text() and "Call the accountant" in Path(org).read_text()
+
+
+def test_a_conflict_task_in_a_switched_space_keeps_its_conflict_id_so_it_alerts_once(tmp_path, monkeypatch):
+    """S5: the conflict task got a generated id, so the alert marker (keyed by conflict id) never stuck."""
+    import ledger_transport as T
+    import roster
+    switch(tmp_path)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    monkeypatch.setattr(roster, "owner", lambda: "gregor")
+    k = {"path": "org/inbox.org", "ours": "aaa111", "theirs": "bbb222", "merge": "ccc333", "how": "union"}
+    (tid,) = T.file_conflict_tasks(tmp_path, [dict(k)])
+    assert tid == T._conflict_item_id(tmp_path, k) and T._alerted_marker(tid) is not None
+
+
+def test_job_verify_says_so_when_the_ledger_ignored_its_close(tmp_path, monkeypatch):
+    """S9: DONE on a task this writer worked on is ignored by the ledger; job_verify still reported it closed."""
+    import job_verify as V
+    switch(tmp_path)
+    (tmp_path / "org").mkdir(exist_ok=True)
+    (tmp_path / "org" / "next_actions.org").write_text("")
+    monkeypatch.setattr(V, "TASK_FILE", str(tmp_path / "org" / "next_actions.org"))
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    t = L.Ledger(tmp_path, "gregor@mac").add("Make nightly-x pass", state="NEXT")
+    L.Ledger(tmp_path, "mac@mac").claim(t)  # this host worked on it: its own DONE does not count
+    assert V._close_through_ledger(t) is False
+    assert L.state_of(tmp_path)[0][t]["state"] != "DONE"
