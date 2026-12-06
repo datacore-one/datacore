@@ -869,6 +869,8 @@ def test_the_machines_own_sync_during_a_task_is_not_the_agents_commit(tmp_path):
     assert seen(lambda: put(f"log/{AGENT}/2026-12.jsonl", "{}\n")) == []
     assert seen(lambda: put(f"ledger/miles@{machine}.jsonl", "{}\n", mode="a")) == []
     assert seen(lambda: put("org/inbox.org", "* two\n", mode="a")) == []
+    put("org/nightshift.org", "* NEXT a\n")
+    assert seen(lambda: put("org/nightshift.org", "* NEXT b\n")) == []  # the runner's own printed view, replaced
     other = ("-c", "user.email=other@machine")
     assert seen(lambda: put("lib/theirs.py", "x", *other)) == []  # pulled in: another machine made it
     for forged in ("ledger/miles@elsewhere.jsonl", f"ledger/gregor@{machine}.jsonl", f"ledger/winston@{machine}.jsonl", "ledger/gregor@forged.jsonl"):
