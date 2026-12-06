@@ -696,3 +696,24 @@ def test_the_fence_refuses_every_state_change_and_logs_only_records(tmp_path):
             log.append(kind, payload)
     log.append("spend.record", {"cents": 5})
     assert [e["type"] for e in L.log_entries(tmp_path)] == ["spend.record"]
+
+
+def test_the_cycle_never_sets_aside_a_live_writer_and_holds_the_repository_lock(tmp_path, monkeypatch):
+    """S2: a writer appending during the cycle had its lines set aside; three syncers could overlap."""
+    import contextlib
+    import ledger_transport
+    space, origin, g = bare_and_clone(tmp_path)
+    L.Ledger(space, "mac@mac").add("Committed by the cycle", state="NEXT")
+    L.Ledger(space, "miles@dayshift").add("Appended during the cycle", state="NEXT")
+    held = []
+
+    @contextlib.contextmanager
+    def lock(path):
+        held.append(str(path))
+        yield
+    monkeypatch.setattr(ledger_transport, "_repo_lock", lock)
+    monkeypatch.setattr(L, "changed_writers", lambda repo: ["mac@mac"])  # miles appends after the list was taken
+    out = L.cycle(space)
+    assert held == [str(space)] and not out["refused"]
+    assert not (space / "ledger-refused").exists()
+    assert "Appended during the cycle" in (space / L.DIR / "miles@dayshift.jsonl").read_text()

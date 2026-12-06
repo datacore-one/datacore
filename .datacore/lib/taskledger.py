@@ -552,13 +552,25 @@ def cycle(repo, online=True, writer=None):
     why = safe_to_sync(repo, online)
     if why:
         return {"synced": [], "refused": why, "problems": []}
-    writers = changed_writers(repo)
-    problems = []
-    for w in writers:  # every writer that changed here commits first: no live writer is ever set aside
-        problems += commit_own(repo, w)["refused"]
-    r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online)
-    problems += r["problems"] + r["refused"]
+    with _repo_lock(repo):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
+        writers = changed_writers(repo)
+        problems = []
+        for w in writers:  # every writer that changed here commits its own files first
+            problems += commit_own(repo, w)["refused"]
+        # Then one merge and push, without setting anything aside: a writer that appended after the list was
+        # taken keeps its lines where they are, and the next cycle commits them.
+        r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
+        problems += r["problems"] + r["refused"]
     return {"synced": writers, "refused": "", "problems": problems}
+
+
+def _repo_lock(repo):
+    """The per-repository lock the fleet sync already takes (one lock for every syncer on this host)."""
+    try:
+        from ledger_transport import _repo_lock as lock
+    except ImportError:  # a core without the old transport: this file's own lock, one per repository
+        return _locked(Path(repo) / ".git")
+    return lock(Path(repo))
 
 
 def commit_own(repo, writer, result=None):
@@ -583,7 +595,7 @@ def commit_own(repo, writer, result=None):
     return result
 
 
-def sync(repo, writer, online=True):
+def sync(repo, writer, online=True, others=True):
     """Commit your own file, then (when online) merge and push. Returns what happened."""
     repo, own = Path(repo), f"{DIR}/{writer}.jsonl"
     result = {"pushed": False, "merged": False, "repaired": False, "refused": [], "problems": []}
@@ -596,7 +608,7 @@ def sync(repo, writer, online=True):
     # Another writer's uncommitted lines are set aside for a person, never committed and never lost
     # (owner, 29 November: nothing is discarded). The hourly cycle commits every writer that changed on this
     # host first (commit_own), so a writer still active here is never set aside.
-    for problem in check_change(before, now, writer):
+    for problem in (check_change(before, now, writer) if others else []):
         name = problem.split(":")[0]
         if name == own:
             continue  # commit_own rebuilds its own file
