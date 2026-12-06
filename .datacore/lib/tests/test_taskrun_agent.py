@@ -199,3 +199,20 @@ def test_a_surface_naming_the_ledger_or_log_folder_lands_in_the_inbox(tmp_path):
     (tmp_path / "sp" / "ledger").mkdir()
     for s in ("sp/log/", "sp/ledger/"):
         assert T.landing({**TASK, "properties": {"SURFACE": s}}, str(tmp_path), "sp/0-inbox") == "sp/0-inbox", s
+
+
+def test_the_agent_runs_under_the_commit_guard_and_the_runner_does_not(monkeypatch):
+    """NIGHTSHIFT_RUN=1 makes the pre-commit hook refuse a commit on a code repository's main branch. The old
+    executor set it; here it covers the agent only, so the runner's own ledger commits are unchanged."""
+    import os
+    monkeypatch.delenv("NIGHTSHIFT_RUN", raising=False)
+    seen = []
+
+    class Fake:
+        def run(self, *a, **kw):
+            seen.append(os.environ.get("NIGHTSHIFT_RUN"))
+            raise RuntimeError("died")
+    execute = T.live(Fake(), ".", "inbox", lambda s: None)
+    with pytest.raises(RuntimeError):
+        execute({"id": "t1", "title": "x", "space": "."}, False, 1)
+    assert seen == ["1"] and "NIGHTSHIFT_RUN" not in os.environ
