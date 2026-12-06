@@ -74,7 +74,11 @@ echo "=== $(date -u '+%F %H:%MZ') phase-1 cycle ==="
 offline_only() {
   # The reason may be prefixed -- a push reports `push fetch failed (offline?)`,
   # since the same classifier names both halves of the transport.
-  grep -q '"reason": "[^"]*fetch failed (offline?)"' "$1" 2>/dev/null
+  # And it may be SUFFIXED: since 2026-10-03 the transport keeps git's own words
+  # (`fetch failed (offline?) -- git said: fatal: ...`). Anchoring on the closing
+  # quote stopped matching that, and on 2026-12-02 three Gitea timeouts on
+  # nightshift (4-forge, 6-meridian, 7-megaphone) were written as a FAIL.
+  grep -q '"reason": "[^"]*fetch failed (offline?)' "$1" 2>/dev/null
 }
 # ONE SPACE'S CONVERGE IS ONE SPACE'S CONVERGE (SYN-7, audit B-F4). This used
 # to end the whole cycle on any failed converge: one refused autosave in
