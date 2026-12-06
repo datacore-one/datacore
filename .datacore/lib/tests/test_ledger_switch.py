@@ -836,3 +836,34 @@ def test_the_cycle_reports_an_older_host_writing_the_old_ledger_after_the_switch
     assert any("old ledger" in w for w in out["warnings"]) and out["problems"] == [], out
     again = L.cycle(space, writer="mac@mac")
     assert again["warnings"] == [] and again["problems"] == [], again
+
+
+def test_github_reconcile_keeps_a_change_printed_while_it_talked_to_github(tmp_path, monkeypatch):
+    """Review B4 (verification): the base is the text the scratch copy was taken from, not the print as it stands
+    after the GitHub calls; otherwise a change printed in that window is reverted."""
+    import gh_reconcile as G
+    import ledger_project_org as P
+    space, t = printed_space(tmp_path)
+    other = L.Ledger(space, "gregor@mac").add("Other task", state="NEXT")
+    P.project_space(space)
+    (space / "org" / "inbox.org").write_text("")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    monkeypatch.setattr(G.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0, "stderr": "", "stdout": ""})())
+    monkeypatch.setattr(G, "load_config", lambda d: ({}, {}))
+    monkeypatch.setattr(G, "build_output_index", lambda d: {})
+    monkeypatch.setattr(G, "for_space", lambda cfg, s: None)
+    monkeypatch.setattr(G, "git_pull_ff", lambda s: None)
+    monkeypatch.setattr(G, "git_commit_push", lambda s, files, msg: True)
+
+    def close_first(org_file, *a, **k):
+        text = Path(org_file).read_text()
+        if "* NEXT Existing task" not in text:
+            return 0
+        L.Ledger(space, "tris@hermes").set(other, state="WAITING")  # meanwhile, someone else's change is printed
+        P.project_space(space)
+        Path(org_file).write_text(text.replace("* NEXT Existing task", "* DONE Existing task", 1))
+        return 1
+    monkeypatch.setattr(G, "reconcile_file", close_first)
+    assert G.reconcile_all(tmp_path, dry_run=False) == 1
+    s = L.state_of(space)[0]
+    assert s[t]["state"] == "DONE" and s[other]["state"] == "WAITING", (s[t]["state"], s[other]["state"])

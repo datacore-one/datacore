@@ -1158,8 +1158,8 @@ def reconcile_all(data_dir: Path, dry_run: bool) -> int:
             if switched and org_file.name == "next_actions.org":
                 import tempfile
                 target = Path(tempfile.mkdtemp(prefix="gh-reconcile-")) / org_file.name
-                target.write_text(org_file.read_text())
-                scratch[org_file] = target
+                scratch[org_file] = (target, org_file.read_text())  # the base: the text the copy was taken from
+                target.write_text(scratch[org_file][1])
             n = reconcile_file(
                 target, space_owner, space_repo, dry_run, extra_repos,
                 data_dir=data_dir, output_index=output_index,
@@ -1169,7 +1169,7 @@ def reconcile_all(data_dir: Path, dry_run: bool) -> int:
                 if org_file in scratch:
                     if not dry_run:
                         import org_readonly  # type: ignore[import]
-                        org_readonly.commit_text(space_dir, target.read_text(), base=org_file.read_text())
+                        org_readonly.commit_text(space_dir, target.read_text(), base=scratch[org_file][1])
                 else:
                     changed_files.append(org_file)
 
