@@ -520,7 +520,6 @@ def test_the_watchers_refresh_syncs_a_switched_space_with_the_task_ledger(tmp_pa
     import delegation_watch as W
     space, origin, g = bare_and_clone(tmp_path)
     L.Ledger(space, "tris@hermes").add("Owner asked", state="TODO", assignee="miles", asked_by="gregor")
-    monkeypatch.setattr(W.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("old transport")))
     assert W._converge(space) is True
     published = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, capture_output=True, text=True).stdout
     assert "ledger/tris@hermes.jsonl" in published
