@@ -91,9 +91,10 @@ def test_the_tag_is_enough_for_approved_work_the_runner_takes_it_on_itself(tmp_p
     rec = go([tmp_path], Stand())
     s = state(tmp_path)
     assert s[mine]["assignee"] == "miles" and s[mine]["state"] == "REVIEW"
-    assert s[approved]["assignee"] == "miles"
-    assert sorted(rec["adopted"]) == sorted([mine, approved])
-    assert all(t["assignee"] != "miles" for t in s.values() if t["id"] not in (mine, approved))
+    # owner, 6 December (board B1): an agent's APPROVED_BY on a task it created itself approves nothing
+    assert not s[approved].get("assignee")
+    assert sorted(rec["adopted"]) == [mine]
+    assert all(t["assignee"] != "miles" for t in s.values() if t["id"] != mine)
 
 
 def test_a_migrated_task_counts_its_original_author(tmp_path):
@@ -207,7 +208,8 @@ def test_a_task_a_person_assigned_or_approved_runs_for_real(tmp_path):
                                               assignee="miles", approved_by="gregor")
     stand = Stand()
     go([tmp_path], stand)
-    assert sorted(stand.calls) == [("Approved", False), ("Idea", False)]
+    # owner, 6 December (board B1): tris approving the task tris created counts for nothing; it runs as a plan
+    assert sorted(stand.calls) == [("Approved", True), ("Idea", False)]
     assert ok
 
 
@@ -749,3 +751,31 @@ def test_a_task_for_the_old_hourly_runner_is_taskruns(tmp_path):
     go([tmp_path], stand)
     assert sorted(stand.calls) == [("Assigned to the hourly run", False), ("Cadence for the hourly run", False)]
     assert state(tmp_path)[t]["state"] == state(tmp_path)[u]["state"] == "REVIEW"
+
+
+# --- owner decisions, ledger-switch board (6 December 2026) ----------------------------------------
+
+def test_an_agent_cannot_approve_its_own_task(tmp_path):
+    """B1: 'Agent shouldn't approve its own task.' Another writer's APPROVED_BY naming a person still counts."""
+    own = L.Ledger(tmp_path, MACHINE).add("Approves itself", state="NEXT", tags=["AI"], assignee="miles",
+                                          approved_by="gregor (said so)")
+    later = L.Ledger(tmp_path, MACHINE).add("Approves itself later", state="NEXT", tags=["AI"], assignee="miles")
+    L.Ledger(tmp_path, MACHINE).set(later, approved_by="gregor")
+    other = L.Ledger(tmp_path, "tris@hermes").add("Another agent's", state="NEXT", tags=["AI"], assignee="miles")
+    L.Ledger(tmp_path, MACHINE).set(other, approved_by="gregor (relayed)")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == [("Another agent's", False), ("Approves itself", True),
+                                   ("Approves itself later", True)]
+
+
+def test_the_daily_canary_runs_without_a_persons_approval_and_nothing_else_does(tmp_path):
+    """B2: the canary's own fixed task (exact title and check) runs; the canary marker on anything else does not."""
+    import delegation_canary as C
+    title, check, _ = C._task("miles", "2026-12-06T0400")
+    L.Ledger(tmp_path, MACHINE).add(title, state="NEXT", tags=["AI"], assignee="miles", check=check, canary=True)
+    L.Ledger(tmp_path, MACHINE).add("rm -rf something", state="NEXT", tags=["AI"], assignee="miles",
+                                    check="true", canary=True)
+    stand = Stand()
+    go([tmp_path], stand)
+    assert sorted(stand.calls) == sorted([("rm -rf something", True), (title, False)])

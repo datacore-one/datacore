@@ -100,6 +100,21 @@ def safe(is_person):
     return check
 
 
+CANARY = re.compile(r"count the lines of (4-archive/delegation-canary/input-[0-9T-]+\.txt) and write only that number "
+                    r"into (4-archive/delegation-canary/count-[0-9T-]+\.txt)")
+
+
+def is_canary(data):
+    """The daily delegation canary's own task: the canary marker and exactly its fixed title and check. The marker
+    on anything else approves nothing (owner, 6 December: the canary may run without a person's approval)."""
+    m = CANARY.fullmatch(str(data.get("title") or "")) if data.get("canary") is True else None
+    if not m:
+        return False
+    src, out = m.groups()
+    return data.get("check") == (f'test -f {out} && test "$(wc -l < {src} | tr -d " ")" '
+                                 f'= "$(tr -d "[:space:]" < {out})"')
+
+
 def names_a_person(value, is_person):
     """APPROVED_BY counts when it names a person: "gregor (2026-11-16, interactive session)" does, "winston" not."""
     m = re.match(r"\s*([\w.-]+)", value) if isinstance(value, str) else None
@@ -135,6 +150,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     runner taking approved work on itself. A repeat inherits `source_ok`, its source occurrence's approval at its
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
+    made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
         if e["type"] not in ("create", "set"):
@@ -143,6 +159,9 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         token = data.get("approved_by") or props.get("APPROVED_BY")
         if e["type"] == "create":
             changed_at = i
+            made_by = e["writer"]
+            if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
+                approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
                 if source_ok and (e["writer"] == runner or is_person(who)):  # as it stood when it closed (T1)
                     approved_at = i
@@ -152,8 +171,9 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        if names_a_person(token, is_person) or (e["type"] == "set" and is_person(who)
-                                                 and data.get("assignee") == agent and agent):
+        own = not is_person(who) and e["writer"] == made_by  # an agent's APPROVED_BY on a task it created
+        if (names_a_person(token, is_person) and not own) or (e["type"] == "set" and is_person(who)
+                                                              and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 
