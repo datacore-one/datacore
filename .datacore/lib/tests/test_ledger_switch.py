@@ -682,3 +682,17 @@ def test_hermes_cannot_file_an_already_approved_delegation(tmp_path, monkeypatch
     (t,) = L.state_of(space)[0].values()
     assert "approved_by" not in t and "key" not in t and "author" not in t
     assert not R.approved(L.load(space)[0], t["id"], lambda a: a == "gregor", "miles", "miles@dayshift")
+
+
+def test_the_fence_refuses_every_state_change_and_logs_only_records(tmp_path):
+    """S6: approval.grant and owner.set were logged as success instead of refused."""
+    import pytest
+    from ledger.log import EventLog, LedgerSwitched
+    switch(tmp_path)
+    log = EventLog(tmp_path, "mac", sign=False)
+    for kind, payload in (("approval.grant", {"id": "x"}), ("owner.set", {"owner": "mac"}),
+                          ("policy.set", {}), ("ledger.void", {"target": "x"})):
+        with pytest.raises(LedgerSwitched):
+            log.append(kind, payload)
+    log.append("spend.record", {"cents": 5})
+    assert [e["type"] for e in L.log_entries(tmp_path)] == ["spend.record"]

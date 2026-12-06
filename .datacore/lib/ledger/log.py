@@ -73,6 +73,11 @@ from file_utils import atomic_write_text, fsync_directory
 _VALID_ACTOR = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 
+#: What the old writer may still record in a switched space, into the task ledger's log: records, never state.
+SWITCHED_LOG_KINDS = frozenset({"metric.attest", "artifact.attest", "agent.checkin", "spend.record",
+                                "projection.attest"})
+
+
 class LedgerSwitched(RuntimeError):
     """The space runs on the task ledger (taskledger.switched): task writes and state go through its door."""
 
@@ -586,9 +591,9 @@ class EventLog:
         has not yet pulled, so its completion can never fold before the lease.
         """
         if _switched(self.space_dir):  # phase E: task events refused loudly, everything else to the task ledger's log
-            if type.startswith("item."):
-                raise LedgerSwitched(f"{self.space_dir} runs on the task ledger: write {type} through taskledger "
-                                     "(add, set, claim, release), not the old event log")
+            if type not in SWITCHED_LOG_KINDS:  # every state change is refused; only records go to the log (S6)
+                raise LedgerSwitched(f"{self.space_dir} runs on the task ledger: {type} is not written to the old "
+                                     "event log there (tasks go through taskledger: add, set, claim, release)")
             import socket
             import taskledger
             actor = str(self.actor)
