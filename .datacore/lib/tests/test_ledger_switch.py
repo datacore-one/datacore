@@ -178,3 +178,30 @@ def test_autofix_breaker_and_open_repair_read_the_runners_failure_count(tmp_path
     t = L.state_of(tmp_path)[0][tid]
     assert t["state"] == "NEXT" and not t.get("failures") and A.breaker(tmp_path, "x", "fp1")["open"] is False
     assert not (tmp_path / ".datacore" / "events").exists()
+
+
+# --- the delegation watcher reads a switched space from the task ledger --------------------------
+
+def test_the_watcher_finds_gaps_in_a_switched_space(tmp_path):
+    import datetime as dt
+    import delegation_watch as W
+    root = tmp_path
+    space = root / "2-datacore"
+    switch(space)
+    owner, agent = L.Ledger(space, "gregor@mac"), L.Ledger(space, "miles@dayshift")
+    nobody = owner.add("AI work for nobody", state="NEXT", tags=["AI"])
+    waiting = owner.add("Assigned, never picked up", state="NEXT", tags=["AI"], assignee="miles",
+                        scheduled="2026-12-01")
+    held = owner.add("Claimed long ago", state="NEXT", tags=["AI"], assignee="miles")
+    agent.claim(held)
+    gave = owner.add("Handed back", state="NEXT", tags=["AI"], assignee="miles")
+    agent.set(gave, state="WAITING", waiting_for="a person: the check failed 3 times (exit 1)")
+    owner.add("The owner's own", state="NEXT", assignee="gregor")
+    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+    kinds = lambda name: {"gregor": "human", "miles": "agent"}.get(name)
+    found, errors = W.scan(root, now_ms=int(later.timestamp() * 1000), kind_of=kinds)
+    by = {g["id"]: g["kind"] for g in found}
+    assert errors == {}
+    assert by == {nobody: "no_assignee", waiting: "not_picked_up", held: "stuck", gave: "gave_up"}
+    rows = W.who_has_what(W.states(root)[0], now_ms=int(later.timestamp() * 1000))
+    assert {r["id"] for r in rows} >= {waiting, held}
