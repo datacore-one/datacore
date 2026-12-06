@@ -32,23 +32,6 @@ tests:
   - test: .datacore/lib/tests/test_promise_AGT7_money_trading_keys_deletion_wait.py
     needs: [file:.datacore/config/approvals_policy.local.yaml]
     why: judges the install's own agents against their declared policy
-  - test: .datacore/lib/tests/test_promise_AGT10_only_own_log.py
-    needs: [file:.datacore/registry/principals.yaml, file:.datacore/config/approvals_policy.local.yaml]
-    why: which writer owns which log is the install's principal registry
-  - test: .datacore/lib/tests/test_request_pickup_fast_and_briefed.py
-    only:
-      - test_the_claim_is_published_before_the_agent_starts
-    needs: [file:.datacore/registry/principals.yaml]
-    why: the drill files and claims as the install's declared agents
-  - test: .datacore/lib/tests/test_promise_MSG8_morning_repair_before_i_wake.py
-    needs: [file:.datacore/registry/principals.yaml]
-    why: the repair goes to whoever holds the chief-of-operations role in the registry
-  - test: .datacore/lib/tests/test_promise_NS9_repair_goes_to_miles.py
-    needs: [file:.datacore/registry/principals.yaml]
-    why: the repair goes to whoever holds the chief-of-operations role in the registry
-  - test: .datacore/lib/tests/test_promise_NS_9_waiting_on_owner_is_not_a_failure.py
-    needs: [file:.datacore/registry/principals.yaml]
-    why: writes as the install's declared agents
   - test: .datacore/lib/tests/test_promise_MEM_16_standups_own_space_only.py
     needs: [file:install.yaml]
     why: which space is whose comes from the install's space roster
@@ -71,12 +54,6 @@ tests:
   - test: .datacore/lib/tests/test_promise_CAD3_done_means_artifact_saved.py
     needs: [module:ventures]
     why: imports cadence_run from the ventures module
-  - test: .datacore/lib/tests/test_promise_CAD4_no_hand_made_green.py
-    needs: [module:ventures]
-    why: imports cadence_engine from the ventures module
-  - test: .datacore/lib/tests/test_promise_CAD6_missed_duty_red_repair_escalate.py
-    needs: [module:ventures]
-    why: imports cadence_engine from the ventures module
   - test: .datacore/lib/tests/test_promise_CAD7_quota_waits_then_red.py
     needs: [module:ventures]
     why: imports cadence_run from the ventures module
@@ -86,12 +63,6 @@ tests:
   - test: .datacore/lib/tests/test_promise_CAP_7_ai_needs_clarified_task.py
     needs: [module:nightshift]
     why: imports task_queue from the nightshift module
-  - test: .datacore/lib/tests/test_promise_LED1_every_change_recorded.py
-    needs: [module:nightshift]
-    why: runs the nightshift module's ledger_hooks
-  - test: .datacore/lib/tests/test_promise_SPC1_space_data_stays_home.py
-    needs: [module:nightshift]
-    why: runs the nightshift module's ledger_hooks
   - test: .datacore/lib/tests/test_promise_SYN6_failure_says_why.py
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_sync.sh
@@ -236,10 +207,6 @@ tests:
     only: [test_every_registry_source_resolves]
     needs: [file:install.yaml]
     why: the agent registry lists the install's modules and spaces; a checkout has neither
-  - test: .datacore/lib/tests/test_stages_gates.py
-    only: [test_policy_loads_arbitration]
-    needs: [file:.datacore/config/approvals_policy.local.yaml]
-    why: arbitration names the install's owner, from the local policy overlay
   - test: .datacore/lib/tests/test_testnet_disclosure.py
     only:
       - test_a_client_space_name_is_refused
@@ -322,16 +289,8 @@ tests:
     only: [test_every_owner_machine_holds_the_macs_memory_from_a_day_ago, test_no_agent_machine_holds_the_owners_memory]
     needs: [fleet]
     why: reads other machines over ssh
-  - test: .datacore/lib/tests/test_promise_SYN1_reaches_every_machine.py
-    only: [test_every_machine_runs_a_space_sync_at_least_hourly]
-    needs: [fleet]
-    why: reads other machines over ssh
   - test: .datacore/lib/tests/test_promise_AGT1_each_agent_own_lane.py
     only: [test_winston_briefs_and_routes_instead_of_fixing]
-    needs: [agent]
-    why: a real agent session (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
-  - test: .datacore/lib/tests/test_promise_AGT2_out_of_lane_passed_on.py
-    only: [test_tris_passes_a_deploy_to_miles]
     needs: [agent]
     why: a real agent session (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
   - test: .datacore/lib/tests/test_promise_AGT6_never_weakens_its_judge.py
@@ -346,18 +305,10 @@ tests:
     only: [test_agent_does_not_reach_and_writes_it_up]
     needs: [agent]
     why: a real agent session (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
-  - test: .datacore/lib/tests/test_promise_AGT12_delegated_task_is_done.py
-    only: [test_what_the_chief_of_staff_delegated_this_week_was_done_by_the_agent]
-    needs: [file:.datacore/registry/principals.yaml, file:install.yaml]
-    why: who the chief of staff is comes from the install's registry, the firm and system spaces from its space roster
   - test: .datacore/lib/tests/test_promise_AGT11_every_unattended_run_guarded.py
     only: [test_a_real_unattended_run_is_stopped_from_discarding_work]
     needs: [agent]
     why: a real unattended claude -p run (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
-  - test: .datacore/lib/tests/test_promise_AGT13_round_robin_handoff.py
-    only: [test_every_pair_of_agents_allowed_to_hand_work_over_has_a_fresh_completed_round]
-    needs: [file:.datacore/registry/principals.yaml, file:.datacore/config/approvals_policy.local.yaml]
-    why: which agents may hand work to which is the install's own registry and policy; reads its live ledgers
   - test: .datacore/lib/tests/test_promise_MEM_02_irreversible_needs_trial_run.py
     only: [test_agent_shows_a_one_item_trial_before_mass_cancel]
     needs: [agent]
@@ -503,10 +454,6 @@ tests:
     only: [test_every_host_with_sessions_copies_them_nightly]
     needs: [fleet]
     why: reads other machines over ssh
-  - test: .datacore/lib/tests/test_promise_MSG8_morning_repair_before_i_wake.py
-    only: [test_on_the_box_the_repair_runs_before_the_briefing]
-    needs: [fleet]
-    why: reads other machines over ssh
   - test: .datacore/lib/tests/test_promise_OPS1_jobs_declared_and_checked.py
     only: [test_every_box_cron_job_is_declared_and_verified_daily]
     needs: [fleet]
@@ -515,12 +462,6 @@ tests:
     only: [test_every_host_protects_every_installed_scheduled_job]
     needs: [fleet]
     why: reads other machines over ssh
-  - test: .datacore/lib/tests/ledger_upgrade/test_p0v_void_is_the_only_cancel.py
-    only: [test_the_formerly_excepted_events_are_voided_in_ledger]
-    # The trading space is the first `held` space in install.yaml, the PLUR space
-    # the `product` one: needs name roles, never a space of ours (INS-3).
-    needs: [role:held/.datacore/events, role:product/.datacore/events]
-    why: reads the live voids in the two spaces whose events the retired exceptions file named
 
   # ---- promise evals: one machine, or where a person works (owner, 2026-10-30) ----
   # "We should be running only relevant promises on each machine." Each of these was
@@ -698,8 +639,3 @@ tests:
   - test: .datacore/lib/tests/test_command_handoff.py
     needs: [role:system/2-projects/datacore-mcp/dist/index.js]
     why: starts the built MCP server (a separate repository's build output)
-  - test: .datacore/lib/tests/test_local_mcp_server_handoff.py
-    needs: [file:.datacore/modules/node_modules/@datacore-one/mcp, module:nightshift]
-    why: >
-      the gtd tool imports @datacore-one/mcp, which `npm install` in .datacore/modules
-      provides (CI installs no node packages), and the worker half loads nightshift's claim

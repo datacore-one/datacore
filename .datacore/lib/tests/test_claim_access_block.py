@@ -77,9 +77,3 @@ def test_unreadable_block_file_keeps_the_host_paused(state):
     next(state.glob('claim-access-block-data.json')).write_text('{not json')
     paused, reason = B.status('data', now)
     assert paused and 'unreadable' in reason
-
-
-# ── wired into the real dispatcher ────────────────────────────────────────────
-
-from tests.test_promise_NS_9_waiting_on_owner_is_not_a_failure import fleet, _events  # noqa: E402,F401
-# Delegates as winston and dispatches as miles: a declared roster, not the
