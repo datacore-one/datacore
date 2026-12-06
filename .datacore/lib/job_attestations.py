@@ -21,6 +21,32 @@ class Attestation:
     ok: bool
 
 
+def _from_log(space, latest, ours, registry, now):
+    """Job verifications a switched space's writers recorded in the task ledger's log."""
+    import datetime
+    import taskledger
+    for entry in taskledger.log_entries(space):
+        data = entry.get("data") or {}
+        if entry.get("type") != "metric.attest" or data.get("metric") != "job.verify":
+            continue
+        actor = taskledger.actor(entry["writer"])
+        job, ok, failures = data.get("job"), data.get("ok"), data.get("failures")
+        if not (isinstance(job, str) and job.strip() and type(ok) is bool and isinstance(failures, list)
+                and ok == (not failures)) or not ours(actor):
+            raise CorruptLogError('invalid job verification evidence')
+        timestamp = datetime.datetime.fromisoformat(entry["at"]).timestamp()
+        if timestamp > now:
+            continue
+        name, _ = principal_of(actor, path=registry)
+        if name is None:
+            continue
+        hlc = f"{int(timestamp * 1000):013d}.{int(entry['n']) % 10000:04d}.{actor}"
+        jobs = latest.setdefault(name, {})
+        previous = jobs.get(job)
+        if previous is None or hlc > previous.hlc:
+            jobs[job] = Attestation(hlc, timestamp, ok)
+
+
 def latest_jobs(root: Path, now: float, *, registry: Path | None = None,
                 principal: str | None = None) -> dict[str, dict[str, Attestation]]:
     """Latest eligible attestation per principal/contract across all chains.
@@ -56,8 +82,12 @@ def latest_jobs(root: Path, now: float, *, registry: Path | None = None,
         # an unsigned or foreign line in a writer's file is not an attestation.
         # A space without a hub reads exactly as before.
         from ledger.hub import HubError, authoritative_events
+        import taskledger
+        if taskledger.switched(space):  # phase E: frozen history read as it lies, new evidence from the log
+            _from_log(space, latest, _ours, registry, now)
         try:
-            events, kw = authoritative_events(space, read_events(space))
+            events, kw = (read_events(space), {}) if taskledger.switched(space) else \
+                authoritative_events(space, read_events(space))
         except (HubError, ValueError) as exc:
             raise CorruptLogError(f'{space.name}: the hub authority does not verify ({exc})') from exc
         # ... and a reversed or refused record is no evidence (Codex round 6, N4).

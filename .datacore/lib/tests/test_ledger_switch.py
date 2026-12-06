@@ -334,3 +334,16 @@ def test_the_old_claim_loop_leaves_a_switched_space_to_taskrun(tmp_path, capsys)
     assert ledger_claim.main(["--space", str(tmp_path), "--actor", "miles"], transport=None) == 0
     assert "taskrun" in capsys.readouterr().out
     assert not (tmp_path / ".datacore" / "events").exists()
+
+
+# --- telemetry: job verifications in a switched space come from the task ledger's log ------------
+
+def test_job_verifications_in_a_switched_space_are_read_from_its_log(tmp_path):
+    import time
+    import job_attestations as J
+    space = tmp_path / "2-datacore"
+    switch(space)
+    L.Log(space, "miles@dayshift").write("metric.attest", {"metric": "job.verify", "job": "nightly-x",
+                                                           "ok": True, "failures": []})
+    latest = J.latest_jobs(tmp_path, time.time() + 60)
+    assert latest["miles"]["nightly-x"].ok is True

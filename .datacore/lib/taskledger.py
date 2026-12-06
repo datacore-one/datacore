@@ -127,6 +127,13 @@ def check(repo):
     return problems
 
 
+def log_entries(repo):
+    """Every entry of the log beside the ledger, oldest file first; each file read only up to its first bad
+    line (the same rule as the ledger). The one reader of telemetry in a switched space."""
+    for path in sorted((Path(repo) / "log").glob("*/*.jsonl")):
+        yield from parse(path.read_text(), path.parent.name, LOG_FIELDS)[0]
+
+
 def check_change(old, new, writer):
     """Files only grow, and only your own. `old`/`new` map path -> text."""
     problems = []
