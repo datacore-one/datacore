@@ -201,6 +201,7 @@ GEMINI.md
 # stayed untracked-but-not-ignored, one `git add -A` away from the public repo.
 # Independent review 2026-09-03.
 .datacore/modules/health
+.datacore/modules/trading
 !.datacore/modules/analytics/
 !.datacore/modules/decisions/
 !.datacore/modules/github/
