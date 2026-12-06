@@ -844,3 +844,8 @@ def test_a_job_on_the_owners_machine_is_a_task_for_the_owner_not_a_repair(tmp_pa
     err = capsys.readouterr().err
     assert filed == ["mac-x"] and len(sent) == 1
     assert "owner's machine" in err and "could NOT delegate" not in err
+
+
+def test_tests_never_file_repairs_into_the_live_inbox(tmp_path_factory):
+    import job_verify
+    assert str(tmp_path_factory.getbasetemp()) in job_verify.TASK_FILE
