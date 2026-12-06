@@ -890,7 +890,10 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
             return (f"Refused: {space} runs on the task ledger; only a delegation (item.create) can be filed here. "
                     "Change a task with the task tools.")
         try:
-            data = {k: v for k, v in payload.items() if k != "id" and v not in (None, "")}
+            # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
+            allowed = ("title", "assignee", "check", "done_when", "asked_by", "route", "body", "scheduled",
+                       "deadline", "tags", "priority", "runner", "spec", "requested_by", "hops")
+            data = {k: v for k, v in payload.items() if k in allowed and v not in (None, "")}
             data.setdefault("state", "TODO")
             if data.get("done_when"):
                 data["properties"] = {**(data.get("properties") or {}), "DONE_WHEN": data.pop("done_when")}
