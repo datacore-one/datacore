@@ -820,3 +820,15 @@ def test_autofix_says_a_declined_repair_is_declined_not_open(tmp_path, monkeypat
     assert (tid2, added) == (tid, False)
     import inspect
     assert "declined" in inspect.getsource(A.delegate)
+
+
+def test_the_cycle_reports_an_older_host_writing_the_old_ledger_after_the_switch(tmp_path):
+    """S4: the marker reaches every host by git; a host on an older core keeps writing .datacore/events silently."""
+    space, origin, g = bare_and_clone(tmp_path)
+    assert L.cycle(space, writer="mac@mac")["problems"] == []
+    (space / ".datacore" / "events").mkdir(parents=True, exist_ok=True)
+    (space / ".datacore" / "events" / "box.jsonl").write_text('{"type": "item.create"}\n')
+    g("add", ".datacore/events")
+    g("commit", "-q", "-m", "ledger: autosave (an older host)")
+    out = L.cycle(space, writer="mac@mac")
+    assert any("old ledger" in p for p in out["problems"]), out

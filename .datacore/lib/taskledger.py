@@ -544,14 +544,26 @@ def changed_writers(repo):
     return sorted(w for w in found if WRITER.match(w or ""))
 
 
+def old_ledger_writes(repo):
+    """Commits to the old ledger's event files since the switch marker landed: only a host still on an older core
+    writes there, and the task ledger never reads them (review S4: the marker reaches every host by git)."""
+    marker = _out(repo, "log", "-1", "--format=%H", "--", MARKER)
+    if not marker:
+        return []
+    found = _out(repo, "log", "--format=%h %an: %s", f"{marker}..HEAD", "--", ".datacore/events") or ""
+    return [line for line in found.splitlines() if line.strip()]
+
+
 def cycle(repo, online=True, writer=None):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
     the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
     if not is_work_tree(repo):
         return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": []}
+    stale = [f"the old ledger was written after the switch (a host still on an older core?): {c}"
+             for c in old_ledger_writes(repo)]
     why = safe_to_sync(repo, online)
     if why:
-        return {"synced": [], "refused": why, "problems": []}
+        return {"synced": [], "refused": why, "problems": stale}
     with _repo_lock(repo):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
         writers = changed_writers(repo)
         problems = []
@@ -561,7 +573,7 @@ def cycle(repo, online=True, writer=None):
         # taken keeps its lines where they are, and the next cycle commits them.
         r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
         problems += r["problems"] + r["refused"]
-    return {"synced": writers, "refused": "", "problems": problems}
+    return {"synced": writers, "refused": "", "problems": stale + problems}
 
 
 def _repo_lock(repo):
