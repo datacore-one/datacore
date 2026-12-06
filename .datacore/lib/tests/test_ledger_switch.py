@@ -361,3 +361,13 @@ def test_one_freshness_check_for_a_printed_list(tmp_path):
         P.list_revision(space)
     P.project_space(space)
     assert P.list_revision(space) != root
+
+
+def test_cadence_runs_in_a_switched_space_are_read_from_its_log(tmp_path):
+    import cadence_liveness as C
+    space = tmp_path / "6-meridian"
+    switch(space)
+    L.Log(space, "miles@dayshift").write("metric.attest", {"metric": "cadence.run", "duty": "risk-review", "ok": True})
+    L.Log(space, "winston@box").write("metric.attest", {"metric": "cadence.run", "duty": "other"})
+    runs = C._attests(space, "miles", "cadence.run")
+    assert [p["duty"] for _, p in runs] == ["risk-review"]

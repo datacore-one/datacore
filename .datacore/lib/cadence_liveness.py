@@ -152,8 +152,15 @@ def _attests(space: Path, actor: str, metric: str) -> list[tuple[datetime, dict]
     from ledger.events import from_line
     p = space / ".datacore" / "events" / f"{actor}.jsonl"
     out = []
+    import taskledger
+    if taskledger.switched(space):  # phase E: the frozen signed history below, plus the actor's log entries
+        for entry in taskledger.log_entries(space):
+            data = entry.get("data") or {}
+            if (entry.get("type") == "metric.attest" and data.get("metric") == metric
+                    and taskledger.actor(entry["writer"]) == actor):
+                out.append((datetime.fromisoformat(entry["at"]).astimezone(timezone.utc), data))
     if not p.exists():
-        return out
+        return sorted(out, key=lambda r: r[0])
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             e = from_line(line.strip())
@@ -161,7 +168,7 @@ def _attests(space: Path, actor: str, metric: str) -> list[tuple[datetime, dict]
             continue
         if e.type == "metric.attest" and (e.payload or {}).get("metric") == metric and _sig_ok(e):
             out.append((datetime.fromtimestamp(float(str(e.hlc).split(".")[0]) / 1000, timezone.utc), e.payload))
-    return out
+    return sorted(out, key=lambda r: r[0])
 
 
 def space_named(root: Path, name: str) -> Path | None:
