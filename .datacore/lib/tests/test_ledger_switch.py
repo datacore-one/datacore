@@ -347,3 +347,17 @@ def test_job_verifications_in_a_switched_space_are_read_from_its_log(tmp_path):
                                                            "ok": True, "failures": []})
     latest = J.latest_jobs(tmp_path, time.time() + 60)
     assert latest["miles"]["nightly-x"].ok is True
+
+
+def test_one_freshness_check_for_a_printed_list(tmp_path):
+    """The decision board and the chief of staff's gate both ask: is this printed list the ledger's? One answer."""
+    import pytest
+    import ledger_project_org as P
+    space, _ = printed_space(tmp_path)
+    root = P.list_revision(space)
+    assert root
+    L.Ledger(space, "gregor@mac").add("Added after the print", state="NEXT")
+    with pytest.raises(ValueError):
+        P.list_revision(space)
+    P.project_space(space)
+    assert P.list_revision(space) != root

@@ -158,6 +158,37 @@ def taskledger_text(space: Path) -> str:
     return taskledger.printed(space, header=header)
 
 
+def list_revision(space: Path, state=None) -> str:
+    """Is the printed next_actions.org the ledger's own print? Its revision if so, else ValueError. One check for
+    every reader that must not act on a stale list (the decision board, the chief of staff's gate). The print is
+    compared at now and at the file's last change, since the one-day retention of closed tasks rolls."""
+    import hashlib
+    import time
+    from ledger.projection_state import snapshot
+    space = Path(space)
+    path = space / ORG
+    stamps = (time.time(), path.stat().st_mtime)
+    on_disk = path.read_text()
+    if phase(space) == 2:
+        import datetime as _dt
+        import taskledger
+        header_file = space / HEADER_COPY
+        header = header_file.read_text().rstrip("\n") if header_file.exists() else ""
+        state = taskledger.state_of(space)[0]
+        prints = [taskledger.render(state, header=header, now=_dt.datetime.fromtimestamp(at, _dt.timezone.utc).isoformat())
+                  for at in stamps]
+        if on_disk not in prints:
+            raise ValueError("the printed list and the task ledger differ; print it before acting on it")
+        return hashlib.sha256(taskledger_text(space).encode()).hexdigest()
+    if state is None:
+        from ledger.hub import authoritative_state
+        state = authoritative_state(space)
+    items = snapshot(on_disk, space.name)["items"]
+    if not any(snapshot(rendered(space, as_of=at, state=state), space.name)["items"] == items for at in stamps):
+        raise ValueError("generated Org and ledger differ; reconcile before acting on it")
+    return state.state_root()
+
+
 def phase(space: Path) -> int:
     """0 authored, 1 the old ledger, 2 the task ledger (taskledger.switched: the one place the switch is read)."""
     import taskledger
