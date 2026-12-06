@@ -206,12 +206,85 @@ def push(host: str) -> str:
     return "ok" if ok else "FAIL"
 
 
+# ── Gemini Notebook (notebooklm-py) login, the client that can make audio ──
+# Winston builds the morning podcasts with notebooklm-py inside his k3s pod
+# (owner, 2026-12-06). Like nlm, its login can only be made in a browser on the
+# Mac, so the Mac hands him a copy: verified here first, streamed straight into
+# his volume (never a temp file on the host, never printed), verified there.
+NB_STATE = Path.home() / ".notebooklm" / "profiles" / "default" / "storage_state.json"
+NB_LOCAL = Path.home() / ".local/share/notebooklm-venv/bin/notebooklm"
+NB_HOSTS = {  # host -> how to run a command where the agent lives
+    "winston": "sudo -n k3s kubectl -n firm exec -i deploy/winston -c cron --",
+}
+NB_REMOTE_BIN = "$HOME/.local/share/notebooklm-venv/bin/notebooklm"
+NB_REMOTE_DIR = "$HOME/.notebooklm/profiles/default"
+
+
+def _run_input(cmd: list[str], data: bytes, timeout: int) -> tuple[int, str]:
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+    return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
+
+
+def _nb_status_ok(output: str) -> bool:
+    return '"status": "ok"' in output
+
+
+def _nb_local_ok() -> bool:
+    nb = shutil.which("notebooklm") or (str(NB_LOCAL) if NB_LOCAL.exists() else None)
+    if not nb or not NB_STATE.exists():
+        return False
+    code, out = _run([nb, "auth", "check", "--test", "--json"], LIST_TIMEOUT)
+    return code == 0 and _nb_status_ok(out)
+
+
+def push_notebooklm(host: str) -> str:
+    """Hand HOST the Mac's notebooklm-py login. ok / FAIL, never the value."""
+    exec_prefix = NB_HOSTS.get(host)
+    if not exec_prefix:
+        print(f"  {host:12} n-a    no notebooklm install route for this host")
+        return "n-a"
+    if not _nb_local_ok():
+        print(f"  {host:12} FAIL   the Mac's Gemini Notebook login does not work: "
+              "run `notebooklm login --browser chrome`; nothing pushed")
+        return "FAIL"
+    install = (f"mkdir -p {NB_REMOTE_DIR} && chmod -R go-rwx $HOME/.notebooklm && umask 077 && "
+               f"cat > {NB_REMOTE_DIR}/storage_state.json.new && "
+               f"(cp -p {NB_REMOTE_DIR}/storage_state.json {NB_REMOTE_DIR}/storage_state.json.bak 2>/dev/null; true) && "
+               f"mv {NB_REMOTE_DIR}/storage_state.json.new {NB_REMOTE_DIR}/storage_state.json && "
+               f"chmod 600 {NB_REMOTE_DIR}/storage_state.json")
+    code, out = _run_input(["ssh", "-o", "BatchMode=yes", host,
+                            f"{exec_prefix} sh -c '{install}'"], NB_STATE.read_bytes(), 60)
+    if code != 0:
+        print(f"  {host:12} FAIL   install failed (exit {code})")
+        return "FAIL"
+    code, out = _run(["ssh", "-o", "BatchMode=yes", host,
+                      f"{exec_prefix} sh -c 'cd $HOME && {NB_REMOTE_BIN} auth check --test --json'"],
+                     LIST_TIMEOUT)
+    ok = code == 0 and _nb_status_ok(out)
+    print(f"  {host:12} {'ok' if ok else 'FAIL'}   notebooklm login "
+          f"{'verified live' if ok else 'pushed but its live check failed'} ({fingerprint(NB_STATE)})")
+    return "ok" if ok else "FAIL"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("op", choices=["check", "sync"])
+    ap.add_argument("op", choices=["check", "sync", "sync-notebooklm"])
     ap.add_argument("--hosts", default=",".join(DEFAULT_HOSTS))
     a = ap.parse_args()
     hosts = [h.strip() for h in a.hosts.split(",") if h.strip()]
+
+    # The notebooklm-py login goes first and on its own: the legacy nlm below
+    # cannot make audio any more, and its failures must not stop the client that can.
+    nb_bad = []
+    if a.op in ("sync", "sync-notebooklm"):
+        print("notebooklm login sync\n")
+        nb_bad = [h for h in hosts if h in NB_HOSTS and push_notebooklm(h) != "ok"]
+        print()
+        if a.op == "sync-notebooklm":
+            return 1 if nb_bad else 0
 
     if not _nlm_bin():
         print("nlm is not installed on this machine — cannot refresh or verify")
@@ -236,6 +309,7 @@ def main() -> int:
     states = [push(h) for h in hosts]
     print()
     bad = [h for h, s in zip(hosts, states) if s != "ok"]
+    bad += [f"{h} (notebooklm)" for h in nb_bad]
     if bad:
         print(f"  {len(bad)} host(s) NOT healthy: {', '.join(bad)}")
         return 1

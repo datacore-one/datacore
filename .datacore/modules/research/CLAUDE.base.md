@@ -205,9 +205,13 @@ python3 .datacore/modules/research/lib/research_orchestrator.py [--limit N] [--d
 
 ## Integration with Nightshift
 
-Nightshift is scheduling only: `nightshift-research.timer` (02:00 UTC) runs
-`nightshift run --command=/research-daily`, which dispatches to the entrypoint
-above. Results feed the morning briefing.
+**Retired 2026-12-06 (owner).** `nightshift-research.timer` (02:00 UTC on the
+nightshift server) is disabled: Winston is the one runner. His 05:30 UTC
+`cos_research.sh` runs the entrypoint above, then builds the podcast topics that
+`/tomorrow` (step 9b) and `/wrap-up` (6c) queued in
+`0-personal/content/podcasts/queue/` with `lib/topic_podcasts.py`, and sends the
+notebook links. Do not re-enable the timer: two runners split the queue and
+podcast the same day twice.
 
 ## Focus Areas in research_learning.org
 
