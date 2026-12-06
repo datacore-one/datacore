@@ -471,3 +471,30 @@ def test_hermes_files_a_delegation_into_a_switched_space_through_the_door(tmp_pa
     (t,) = [t for t in L.state_of(space)[0].values()]
     assert t["title"] == "Write the weekly note" and t["assignee"] == "miles" and t["created_by"].startswith("tris@")
     assert not (space / ".datacore" / "events").exists()
+
+
+def test_github_reconcile_closes_a_switched_task_through_the_door_not_the_printed_file(tmp_path, monkeypatch):
+    import gh_reconcile as G
+    space, t = printed_space(tmp_path)
+    (space / "org" / "inbox.org").write_text("")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    monkeypatch.setattr(G.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0, "stderr": "", "stdout": ""})())
+    monkeypatch.setattr(G, "load_config", lambda d: ({}, {}))
+    monkeypatch.setattr(G, "build_output_index", lambda d: {})
+    monkeypatch.setattr(G, "for_space", lambda cfg, s: None)
+    monkeypatch.setattr(G, "git_pull_ff", lambda s: None)
+    commits = []
+    monkeypatch.setattr(G, "git_commit_push", lambda s, files, msg: commits.append(files) or True)
+
+    def close_first(org_file, *a, **k):  # stands in for "its pull request was merged"
+        text = Path(org_file).read_text()
+        if "* NEXT Existing task" not in text:
+            return 0
+        Path(org_file).write_text(text.replace("* NEXT Existing task", "* DONE Existing task", 1))
+        return 1
+    monkeypatch.setattr(G, "reconcile_file", close_first)
+    printed_before = (space / "org" / "next_actions.org").read_text()
+    assert G.reconcile_all(tmp_path, dry_run=False) == 1
+    assert L.state_of(space)[0][t]["state"] == "DONE"
+    assert not any(str(f).endswith("next_actions.org") for files in commits for f in files)
+    assert (space / "org" / "next_actions.org").read_text() != printed_before  # printed again by the ledger

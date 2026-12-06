@@ -1148,14 +1148,30 @@ def reconcile_all(data_dir: Path, dry_run: bool) -> int:
 
         space_closed = 0
         changed_files: List[Path] = []
+        # A switched space's next_actions.org is the task ledger's read-only print (phase E): the reconcile runs
+        # on a scratch copy, and the difference goes through the task tools' one funnel into the ledger.
+        import taskledger  # type: ignore[import]
+        switched = taskledger.switched(space_dir)
+        scratch: dict = {}
         for org_file in org_files:
+            target = org_file
+            if switched and org_file.name == "next_actions.org":
+                import tempfile
+                target = Path(tempfile.mkdtemp(prefix="gh-reconcile-")) / org_file.name
+                target.write_text(org_file.read_text())
+                scratch[org_file] = target
             n = reconcile_file(
-                org_file, space_owner, space_repo, dry_run, extra_repos,
+                target, space_owner, space_repo, dry_run, extra_repos,
                 data_dir=data_dir, output_index=output_index,
             )
             if n > 0:
                 space_closed += n
-                changed_files.append(org_file)
+                if org_file in scratch:
+                    if not dry_run:
+                        import org_readonly  # type: ignore[import]
+                        org_readonly.commit_text(space_dir, target.read_text())
+                else:
+                    changed_files.append(org_file)
 
         total_closed += space_closed
 
