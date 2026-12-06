@@ -770,6 +770,23 @@ Any quick tasks to delegate to AI? (brief, or Enter to skip)
 > [user input]
 ```
 
+#### 6c. Tomorrow's podcast topics
+
+The owner listens to research podcasts in the NotebookLM app each morning
+(owner, 2026-12-06). When this session surfaced a theme worth an episode — a
+paper, a design question, a competitor move, something touching agent
+orchestration, AI memory, self-learning or RSI — propose **at most one** topic
+in the §10 report, beside the task proposals ("say 'podcast 1'"). Most sessions
+propose none; never invent one to fill the slot.
+
+On the owner's yes (in `fast` / unattended mode: queue it), find 4–6 fetchable
+sources with web search and add the topic to
+`0-personal/content/podcasts/queue/<tomorrow YYYY-MM-DD>-topics.json` — the
+same file and format `/tomorrow` step 9b writes (see there): append to the
+file's `topics` if it exists, reuse a same-titled topic's `notebook` id from an
+earlier `0-personal/content/podcasts/*-topics.json`. Winston builds the queue at
+05:30 UTC.
+
 ### 7. Session Meta-Analysis
 
 **Get the counters from the archive, not from memory:**
