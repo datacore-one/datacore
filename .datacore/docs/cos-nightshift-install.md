@@ -43,21 +43,19 @@ Use distinct writer names, e.g. `work-mac`, `work-windows`, `cos`, `nightshift`.
 Register the workstation writers as belonging to the human principal; register
 the services as agents. Distribute the installation's private principal/host
 configuration to its own machines, not to a public module repository. Keep
-private signing keys local to their writer.
+each machine's identity file local.
 
 For each new private space, on the first workstation:
 
 ```sh
-python3 .datacore/lib/ledger_cli.py init --space 0-personal --actor work-mac
-python3 .datacore/lib/ledger_ingest_org.py --root .
-python3 .datacore/lib/ledger_phase1_flip.py --root . --space 0-personal --flip
-python3 .datacore/lib/ledger_phase1_flip.py --root . --space 0-personal --flip --apply
+mkdir -p 0-personal/.datacore && echo taskledger > 0-personal/.datacore/ledger-phase
+python3 .datacore/lib/taskledger.py --space 0-personal check
 ```
 
-`init` supplies the edit protocol and local-state ignore rule. The flip checks
-preservation before making `next_actions.org` a generated view. Existing
-installations must upgrade every active reader before enabling a new edit
-protocol; never repair a mismatch by overwriting a projection baseline.
+The marker puts the space on the task ledger: tasks live in `ledger/`, and
+`org/next_actions.org` is printed from them. Do this only for a space whose
+`next_actions.org` holds no tasks yet. There is no importer for an existing
+hand-written list; add its tasks with `taskledger.py add` first.
 Commit/publish the space's initialized files, then clone that space on the
 other machines. Give each machine its own local identity; do not clone the
 first machine's private identity or runtime-state directory.
@@ -74,21 +72,14 @@ drop folder, explicitly allow the intended report files, for example:
 Review existing rules rather than pasting over them. `server_setup doctor`
 checks a representative Nightshift report path. It does not upload artifacts.
 
-Signing is optional and must be described honestly. With signing off, chain
-integrity is checked but a cryptographic author claim is not established. With
-signing on, enable `DATACORE_LEDGER_SIGN=1` for each writer and distribute only
-the public registry through the trusted installation configuration. The server
-setup's `--sign` creates the two service keys using the existing key manager;
-it never creates the human's private key. Confirm public keys before trusting
-them. Check all replicas with:
+Events are not signed. The check reports a changed, missing or foreign line, not
+a forged author:
 
 ```sh
-python3 .datacore/lib/ledger_cli.py verify --space 0-personal --full
+python3 .datacore/lib/taskledger.py --space 0-personal check
 ```
 
-Use `--strict` for a space whose complete history is signed. Unknown/missing
-verification keys are not a pass. Enabling signing does not retroactively sign
-old events. Separate actor names are not OS isolation; service accounts and
+Separate actor names are not OS isolation; service accounts and
 credential access determine the actual privilege boundary.
 
 ## 3. Connect Cursor locally
@@ -149,7 +140,7 @@ profile; `owner` is the user's registered human principal, not a copied name:
 .datacore/venv/bin/python3 .datacore/lib/server_setup.py apply --root . --owner owner --host mini
 ```
 
-Add `--sign` to both plan and apply if signing was selected. Apply checks
+Apply checks
 prerequisites, declares the service writers, and writes a local server profile
 and `schedules.local.yaml`; it starts nothing. A rerun refuses to overwrite a
 different local profile. If a roster exists, register both service writers on
@@ -198,12 +189,10 @@ produced output; no system can promise durable records on unwritable storage.
 
 ```sh
 .datacore/modules/nightshift/nightshift status
-.datacore/modules/nightshift/nightshift audit-reconcile
-python3 .datacore/lib/ledger_done_report.py report --root . --days 7
 ```
 
 Recovery never reruns tasks. Recovered ledger records still need normal Git
-publication. Signed events and a second logical actor do not prove independent
+publication. A second logical actor does not prove independent
 review if both writers share credentials or filesystem privileges.
 
 Before handing over the installation, perform one harmless delegated task

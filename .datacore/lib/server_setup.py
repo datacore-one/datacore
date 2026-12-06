@@ -18,8 +18,8 @@ import sys
 import yaml
 
 
-def plan(root, owner, cos, executor, host, signing=False, briefing_space='0-personal'):
-    from ledger_install import validate_actor
+def plan(root, owner, cos, executor, host, briefing_space='0-personal'):
+    from install_identity import validate_actor
     for actor in (owner, cos, executor, host):
         validate_actor(actor)
     if len({owner, cos, executor}) != 3:
@@ -29,8 +29,7 @@ def plan(root, owner, cos, executor, host, signing=False, briefing_space='0-pers
         raise ValueError('briefing space must be an installed space with org/')
     py = str(root / '.datacore/venv/bin/python3')
     q = shlex.quote
-    common = {'DATACORE_ROOT': str(root), 'DATACORE_PATH': str(root),
-              'DATACORE_LEDGER_SIGN': '1' if signing else '0'}
+    common = {'DATACORE_ROOT': str(root), 'DATACORE_PATH': str(root)}
     def job(name, cron, command, actor):
         return {'id': name, 'description': name.replace('-', ' '), 'schedule': cron,
                 'command': command, 'enabled': True,
@@ -43,13 +42,14 @@ def plan(root, owner, cos, executor, host, signing=False, briefing_space='0-pers
     ]
     jobs[-1]['environment']['COS_BRIEFINGS_ROOT'] = str(root / briefing_space / 'notes/briefings')
     return {'version': 1, 'root': str(root), 'owner': owner, 'cos': cos,
-            'executor': executor, 'host': host, 'signing': signing,
+            'executor': executor, 'host': host,
             'chat': 'optional', 'schedules': jobs}
 
 
 def prerequisites(root):
     """Check installed entry points and interpreter, never acquire packages on startup."""
     import subprocess
+    import taskledger
     checks = []
     for rel in ('.datacore/venv/bin/python3', '.datacore/lib/ledger_phase1_cycle.sh',
                 '.datacore/modules/nightshift/nightshift', '.datacore/modules/chief-of-staff/lib/cli.py',
@@ -57,17 +57,15 @@ def prerequisites(root):
         checks.append({'check': rel, 'ok': (root / rel).is_file()})
     py = root / '.datacore/venv/bin/python3'
     if py.is_file():
-        p = subprocess.run([str(py), '-c', 'import yaml, org_workspace, cryptography'],
+        p = subprocess.run([str(py), '-c', 'import yaml, org_workspace'],
                            capture_output=True, timeout=30)
         checks.append({'check': 'Python execution dependencies', 'ok': p.returncode == 0})
     spaces = sorted(p for p in root.glob('[0-9]*-*') if (p / 'org').is_dir())
     checks.append({'check': 'at least one installed private space', 'ok': bool(spaces)})
     for space in spaces:
-        for name, valid in (('ledger-phase', {'1'}), ('ledger-edit-protocol', {'1', '2'})):
-            marker = space / '.datacore' / name
-            checks.append({'check': f'{space.name}/{name}',
-                           'ok': marker.is_file() and marker.read_text().strip() in valid,
-                           'fix': 'Use ledger_cli init, ingest, then ledger_phase1_flip; see the installation guide.'})
+        checks.append({'check': f'{space.name} runs on the task ledger', 'ok': taskledger.switched(space),
+                       'fix': 'For a NEW space: write the word taskledger into .datacore/ledger-phase and '
+                              'commit it; see the installation guide.'})
         top = subprocess.run(['git', '-C', str(space), 'rev-parse', '--show-toplevel'],
                              capture_output=True, text=True, timeout=10)
         remote = subprocess.run(['git', '-C', str(space), 'remote', 'get-url', 'origin'],
@@ -84,7 +82,7 @@ def prerequisites(root):
 
 def apply(doc):
     from file_utils import atomic_write_yaml
-    from ledger_install import add_principal, declare_identity
+    from install_identity import add_principal, declare_identity
     root = Path(doc['root'])
     missing = [c['check'] for c in prerequisites(root) if not c['ok']]
     if missing:
@@ -111,9 +109,6 @@ def apply(doc):
     add_principal(doc['owner'], kind='human')
     for actor in (doc['cos'], doc['executor']):
         add_principal(actor, kind='agent')
-        if doc['signing']:
-            from ledger.keys import ensure_keypair
-            ensure_keypair(actor)
     if not roster.exists():
         atomic_write_yaml(roster, {'roles': {'always_on': doc['host'], 'executor': doc['host']},
             'servers': {doc['host']: {'kind': 'server', 'ledger_actors': [doc['cos'], doc['executor']],
@@ -132,16 +127,15 @@ def main():
     ap.add_argument('--executor-actor', default='nightshift')
     ap.add_argument('--host', default='server')
     ap.add_argument('--briefing-space', default='0-personal')
-    ap.add_argument('--sign', action='store_true')
     args = ap.parse_args()
     root = args.root.resolve()
     os.environ['DATACORE_ROOT'] = str(root)
-    from ledger_install import InstallRefused
+    from install_identity import InstallRefused
     try:
         if args.command == 'doctor':
             checks = prerequisites(root)
             print(json.dumps({'checks': checks, 'prerequisites_ok': all(c['ok'] for c in checks),
-                              'remaining': 'Verify private-space remotes, signing trust, provider login and the handoff drill before activation.'}))
+                              'remaining': 'Verify private-space remotes, provider login and the handoff drill before activation.'}))
             return 0 if all(c['ok'] for c in checks) else 1
         if args.command == 'activate':
             if platform.system() != 'Darwin':
@@ -159,7 +153,7 @@ def main():
         if not args.owner:
             raise ValueError('--owner is required')
         doc = plan(root, args.owner, args.cos_actor, args.executor_actor, args.host,
-                   args.sign, args.briefing_space)
+                   args.briefing_space)
         print(json.dumps(doc if args.command == 'plan' else {'written': apply(doc)}, indent=2))
         return 0
     except (OSError, ValueError, RuntimeError, InstallRefused) as exc:
