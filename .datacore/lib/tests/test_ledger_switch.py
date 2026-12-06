@@ -867,3 +867,20 @@ def test_github_reconcile_keeps_a_change_printed_while_it_talked_to_github(tmp_p
     assert G.reconcile_all(tmp_path, dry_run=False) == 1
     s = L.state_of(space)[0]
     assert s[t]["state"] == "DONE" and s[other]["state"] == "WAITING", (s[t]["state"], s[other]["state"])
+
+
+def test_a_moved_capture_keeps_its_subtasks_and_the_parent_it_is_given(tmp_path):
+    """S1 (verification): the capture's subtasks left the inbox and reached nothing, and --parent-id was ignored."""
+    space, _, org = _funnel_space(tmp_path)
+    home = L.Ledger(space, "gregor@mac").add("The admin project", state="NEXT")
+    inbox = space / "org" / "inbox.org"
+    inbox.write_text("#+TITLE: Inbox\n\n* TODO Prepare the filing\n  :PROPERTIES:\n  :ID: cap-2\n  :END:\n"
+                     "** TODO Collect the receipts\n   :PROPERTIES:\n   :ID: sub-1\n   :END:\n"
+                     "** TODO Ask about the date\n")
+    out = tool("move", "--from", str(inbox), "--to", org, "--id", "cap-2", "--parent-id", home)
+    assert out.get("moved"), out
+    s = L.state_of(space)[0]
+    assert s["cap-2"].get("parent") == home
+    subs = sorted(t["title"] for t in s.values() if t.get("parent") == "cap-2")
+    assert subs == ["Ask about the date", "Collect the receipts"], subs
+    assert "Prepare the filing" not in inbox.read_text()
