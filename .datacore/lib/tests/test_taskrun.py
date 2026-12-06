@@ -701,3 +701,37 @@ def test_an_offline_run_never_fetches(tmp_path, monkeypatch):
     R.run([tmp_path], AGENT, Stand(), people=lambda a: a == "gregor", today=TODAY, sync=lambda s: True,
           guard=lambda s: None, escaped=lambda s, t: [], online=False)
     assert not any(a and a[0] == "fetch" for a in calls)
+
+
+# --- found by the verification pass (6 December 2026), each written before its fix -----------------
+
+def test_a_failed_unpushed_check_refuses_the_sync(tmp_path, monkeypatch):
+    """G1: when the diff against origin/main cannot be read, nothing is known, so nothing is pushed."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    space = tmp_path / "space"
+    g = repo(space)
+    g("remote", "add", "origin", str(origin))
+    g("push", "-q", "origin", "main")
+    real = R.git
+    monkeypatch.setattr(R, "git", lambda s, *a, **k: None if a and a[0] == "diff" else real(s, *a, **k))
+    assert R.safe_to_sync(space, online=False)
+
+
+def test_no_git_call_can_stop_at_a_prompt(monkeypatch, tmp_path):
+    """G2: the runner's and the ledger's git calls carry a timeout, no terminal prompt and ssh in batch mode."""
+    seen = []
+    real = subprocess.run
+
+    def spy(cmd, *a, **k):
+        if cmd and cmd[0] == "git":
+            seen.append((k.get("timeout"), (k.get("env") or {}).get("GIT_TERMINAL_PROMPT"),
+                         (k.get("env") or {}).get("GIT_SSH_COMMAND", "")))
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", spy)
+    repo(tmp_path)
+    seen.clear()
+    R.git(tmp_path, "status")
+    L.git(tmp_path, "status", check=False)
+    assert len(seen) == 2
+    assert all(t and p == "0" and "BatchMode=yes" in s for t, p, s in seen)

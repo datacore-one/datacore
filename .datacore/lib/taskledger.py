@@ -389,9 +389,17 @@ class Log:
 
 # --- transport: plain git ------------------------------------------------------
 
-def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=repo,
-                       capture_output=True, text=True)
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}  # never wait on a prompt
+
+
+def git(repo, *args, check=True, timeout=120):
+    """Every git call of the ledger and the runner: a timeout, and no password, passphrase or host-key prompt."""
+    cmd = ["git", "-c", "commit.gpgsign=false", *args]
+    try:
+        p = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, **GIT_ENV})
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
     if check and p.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
     return p

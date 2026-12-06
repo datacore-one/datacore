@@ -195,13 +195,10 @@ def one_run(writer):
 # --- the main-branch check -------------------------------------------------------
 
 def git(space, *args):
+    """The ledger's git (timeout, no prompts): stdout, or None when it failed or the folder is missing."""
     if not Path(space).is_dir():
         return None
-    try:  # never wait on a credential prompt or a hung network
-        p = subprocess.run(["git", *args], cwd=space, capture_output=True, text=True, timeout=120,
-                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except subprocess.TimeoutExpired:
-        return None
+    p = L.git(space, *args, check=False)
     return p.stdout.strip() if p.returncode == 0 else None
 
 
@@ -252,8 +249,10 @@ def safe_to_sync(space, online=True):
         git(space, "fetch", "-q", "origin")
     if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
         return "origin/main is unknown: cannot tell what a push would publish"
-    other = [p for p in (git(space, "diff", "--name-only", "origin/main...HEAD") or "").splitlines()
-             if p and not p.startswith(OUTSIDE_MAIN_OK)]
+    diff = git(space, "diff", "--name-only", "origin/main...HEAD")
+    if diff is None:  # unknown is not empty: nothing is pushed (verification G1)
+        return "cannot tell what is unpushed: the comparison with origin/main failed"
+    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
     return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
 
 
