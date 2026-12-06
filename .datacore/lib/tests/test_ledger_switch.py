@@ -249,7 +249,7 @@ def test_a_sync_never_deletes_another_writers_uncommitted_file(tmp_path):
     assert (on_disk.exists() and "Not yet committed" in on_disk.read_text()) or any("Not yet committed" in k for k in kept)
 
 
-def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_others_as_they_were(tmp_path):
+def test_the_hourly_script_syncs_and_prints_a_switched_space_and_only_converges_the_others(tmp_path):
     import shutil
     lib = Path(__file__).resolve().parents[1]
     scripts, root, state, trace = tmp_path / "scripts", tmp_path / "data", tmp_path / "state", tmp_path / "trace"
@@ -273,7 +273,7 @@ def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_othe
     assert not any(l.startswith("ledger_transport") and "2-datacore" in l for l in lines)
     assert any(l.startswith("ledger_project_org") and "2-datacore" in l for l in lines)
     assert any(l.startswith("ledger_transport") and "9-old" in l for l in lines)
-    assert any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)
+    assert not any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)  # converged, never printed
 
 
 def test_the_decision_board_accepts_a_current_switched_list_and_refuses_a_stale_one(tmp_path):
