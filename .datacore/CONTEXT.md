@@ -231,7 +231,6 @@ _Avoid_: check-in, mood score
   other. Never bare "memory" in a routing instruction.
 - **"agent"** was used for both a role (`journal-coordinator`) and a ledger
   identity. Resolved: the identity is an **Actor**.
-- **"task"** vs **"delegation"**: an org task mirrored into the ledger carries
-  an `org` block and `ledger_claim.py` skips exactly those, so a task written by
-  a command can never be picked up by the fleet. If an agent should do it
-  tonight, it is a **delegation** (an `:AI:` tag), not a task.
+- **"task"** vs **"delegation"**: on the task ledger (DIP-0034) a delegation is
+  an ordinary task with the `AI` tag and an agent as assignee; assigning it is
+  the approval. A task without both is never picked up by the overnight runner.

@@ -10,14 +10,15 @@ Claude weekly usage limit and were counted as failed repairs. Host-state faults
 agent that could not fix them from a fresh copy. And the agent was told only
 the item title -- "Repair X: failing on box since ..." -- never the error.
 
-This pins the five things the task's DONE_WHEN names:
+In the task ledger a repair is one task under the key autofix:<job>:<fingerprint>,
+and the overnight runner counts its failed checks. This pins:
 
-  1. a job that fails three repair attempts across days gets no new repair
-     items until its definition or code changes (fingerprint), or it passes;
-  2. a usage-limit failure pauses repairs and is not counted as a code fault;
+  1. a job whose repair failed three attempts gets no new repair until its
+     definition or code changes (fingerprint);
+  2. the usage-limit line is classified as a usage limit, not a code fault;
   3. a host-state failure is escalated to the owner once, not delegated;
-  4. the repairer's prompt carries the job's real error text;
-  5. every repair outcome is recorded as a learning candidate.
+  4. the repair task carries the job's real error text;
+  5. the owner can reset a tripped breaker.
 """
 from __future__ import annotations
 
@@ -49,41 +50,41 @@ def _job(root: Path, name="box-x", machine="box", artifact=None, **extra):
 
 @pytest.fixture
 def unit(tmp_path, monkeypatch):
-    """autofix against a real ledger in a scratch root; item.create captured."""
+    """autofix against a real task ledger in a scratch root (a switched system space)."""
     from jobs import autofix
-    import ledger.policy
     import actor_identity
     monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
-    appended = []
-    monkeypatch.setattr(ledger.policy, "guarded_append",
-                        lambda log, kind, payload: appended.append((kind, payload)))
-    monkeypatch.setattr(actor_identity, "this_actor", lambda: "winston")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "winston@box")
+    monkeypatch.setattr(actor_identity, "this_actor", lambda *a, **k: "winston")
     monkeypatch.setattr(autofix, "contract_sha", lambda name, manifest: "abc")
     roster = tmp_path / "infrastructure.yaml"
     roster.write_text("servers:\n"
                       "  winston: {kind: server, manifest_machine: box, ledger_actors: [winston], "
                       "access: {actor: winston}}\n")
     space = tmp_path / "2-datacore"
-    (space / ".datacore" / "events").mkdir(parents=True)
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    monkeypatch.setattr(autofix, "_space", lambda root: space)
     producer = tmp_path / ".datacore" / "lib" / "producer.sh"
     producer.parent.mkdir(parents=True)
     producer.write_text("#!/bin/sh\necho v1\n")
-    return types.SimpleNamespace(autofix=autofix, root=tmp_path, space=space, roster=roster,
-                                 appended=appended, producer=producer)
+    return types.SimpleNamespace(autofix=autofix, root=tmp_path, space=space, roster=roster, producer=producer)
 
 
-def _failed_repair(u, iid: str, fp: str, *, kind: str | None = None, job="box-x"):
-    """One past repair item, claimed and released once by its assignee."""
-    from ledger.log import EventLog
-    EventLog(u.space, "winston").append("item.create", {
-        "id": iid, "title": f"Repair {job}", "assignee": "winston", "autofix": True,
-        "job": job, "machine": "box", "contract_sha": "abc", "fingerprint": fp})
-    EventLog(u.space, "winston").append("item.claim", {"id": iid, "owner": "winston"})
-    rel = {"id": iid, "owner": "winston", "error": "check failed: still red"}
-    if kind:
-        rel["kind"] = kind
-        rel["error"] = USAGE_LINE
-    EventLog(u.space, "winston").append("item.release", rel)
+def _repairs(u, job="box-x"):
+    import taskledger
+    return [t for t in taskledger.state_of(u.space)[0].values()
+            if str(t.get("key") or "").startswith(f"autofix:{job}:")]
+
+
+def _failed_repair(u, fp: str, failures: int, *, job="box-x", state="TODO"):
+    """One repair task under its key whose check the runner has failed `failures` times."""
+    import taskledger
+    led = taskledger.Ledger(u.space, "winston@box")
+    tid = led.add(f"Repair {job}", key=f"autofix:{job}:{fp}", assignee="winston", job=job, machine="box",
+                  contract_sha="abc", fingerprint=fp)
+    led.set(tid, failures=failures, **({"state": state} if state != "TODO" else {}))
+    return tid
 
 
 def _delegate(u, job, failures=("box-x.log: regex '^OK$' did not match",)):
@@ -93,41 +94,42 @@ def _delegate(u, job, failures=("box-x.log: regex '^OK$' did not match",)):
 
 # ── 1. the breaker: three failed attempts across days, then no new items ──────
 
-def test_three_failed_repairs_across_days_stop_new_repair_items(unit):
+def test_three_failed_repair_attempts_stop_new_repair_tasks(unit):
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
+    _failed_repair(unit, fp, 3)
 
     state, why = _delegate(unit, job)
 
-    assert [k for k, _ in unit.appended] == [], (
-        f"a fourth day's repair item was filed for a job whose last three repairs failed: {why}")
+    assert len(_repairs(unit)) == 1, f"a second repair was filed for a job whose repair failed three times: {why}"
     assert state == "escalate", (state, why)
     assert "3" in why and "until" in why, why
 
 
-def test_two_failed_repairs_still_delegate(unit):
-    """Control: the breaker is not a hair trigger."""
+def test_two_failed_attempts_on_a_finished_repair_still_delegate(unit):
+    """Control: the breaker is not a hair trigger, and a finished repair blocks nothing."""
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    from ledger.log import EventLog
-    for day in ("20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
-        # Finished items: an open one now blocks a second repair (2026-11-04,
-        # test_autofix_wasted_repairs), so the count is what is under test here.
-        EventLog(unit.space, "winston").append("item.dismiss", {
-            "id": f"autofix-box-x-{day}", "reason": "closed for this test"})
+    _failed_repair(unit, fp, 2, state="DONE")
     state, why = _delegate(unit, job)
     assert state == "delegated", why
-    assert unit.appended[0][1].get("fingerprint") == fp, "the repair item does not carry the fingerprint"
+    new = [t for t in _repairs(unit) if t["state"] == "TODO"]
+    assert len(new) == 1 and new[0]["fingerprint"] == fp, "the repair task does not carry the fingerprint"
+
+
+def test_an_open_repair_is_the_repair(unit):
+    job = _job(unit.root)
+    fp = unit.autofix.fingerprint(job, unit.root)
+    tid = _failed_repair(unit, fp, 1)
+    state, why = _delegate(unit, job)
+    assert state == "exists" and tid in why, (state, why)
+    assert len(_repairs(unit)) == 1
 
 
 def test_a_change_to_the_producer_reopens_the_breaker(unit):
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
+    _failed_repair(unit, fp, 3)
     assert _delegate(unit, job)[0] == "escalate"
 
     unit.producer.write_text("#!/bin/sh\necho v2 fixed\n")
@@ -140,22 +142,9 @@ def test_a_change_to_the_producer_reopens_the_breaker(unit):
 def test_a_change_to_the_contract_reopens_the_breaker(unit, monkeypatch):
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
+    _failed_repair(unit, fp, 3)
     monkeypatch.setattr(unit.autofix, "contract_sha", lambda name, manifest: "def")
     assert _delegate(unit, job)[0] == "delegated"
-
-
-def test_a_pass_resets_the_breaker(unit):
-    from ledger.log import EventLog
-    job = _job(unit.root)
-    fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
-    EventLog(unit.space, "winston").append("metric.attest", {
-        "metric": "job.verify", "job": "box-x", "ok": True, "failures": []})
-    state, why = _delegate(unit, job)
-    assert state == "delegated", f"the job passed after its failed repairs, yet stayed broken: {why}"
 
 
 # ── 2. a usage limit pauses repairs and is not a code fault ───────────────────
@@ -166,54 +155,6 @@ def test_the_weekly_limit_line_is_a_usage_limit_not_a_code_fault():
     assert claim_backoff.is_usage_limit(USAGE_LINE)
     assert not claim_backoff.is_usage_limit("rate limit exceeded, retry in 20s")
     assert autofix.classify_failure(USAGE_LINE) == "usage_limit"
-
-
-def test_usage_limit_releases_do_not_count_towards_the_breaker(unit):
-    job = _job(unit.root)
-    fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp, kind="usage_limit")
-    # ...but the most recent one is a fresh usage limit, so repairs are paused:
-    state, why = _delegate(unit, job)
-    assert state == "paused", (state, why)
-    assert unit.appended == []
-    assert "usage limit" in why
-
-    b = unit.autofix.breaker(unit.root, "box-x", fp, now_ms=time.time() * 1000 + 7 * 3600_000)
-    assert b["attempts"] == 0, f"usage-limit releases were counted as failed repairs: {b}"
-    assert not b["open"] and not b["usage_pause"], b
-
-
-def test_the_dispatcher_pauses_on_a_usage_limit_and_keeps_the_repair(fleet, monkeypatch):  # noqa: F811
-    import ledger_claim
-    import claim_backoff
-    from jobs import autofix
-    from ledger_claim import MAX_ATTEMPTS
-    root, space, drill = fleet
-    calls = []
-
-    def weekly_limit(title, route, cwd, item_id="", hops=0, actor=""):
-        calls.append(item_id)
-        return False, USAGE_LINE, {}
-    monkeypatch.setattr(ledger_claim, "run_task", weekly_limit)
-    a = drill.delegate(space, by="winston", to="miles", id="autofix-box-x-20261021",
-                       title="Repair box-x", check="test -f a.txt", autofix=True, job="box-x",
-                       machine="box", fingerprint="f1")
-    b = drill.delegate(space, by="winston", to="miles", id="autofix-box-y-20261021",
-                       title="Repair box-y", check="test -f b.txt", autofix=True, job="box-y",
-                       machine="box", fingerprint="f2")
-
-    first = drill.dispatch(space, "miles")
-    assert len(calls) == 1, f"kept spending the budget after a usage limit: {first[:400]}"
-    later = [drill.dispatch(space, "miles") for _ in range(MAX_ATTEMPTS + 2)]
-    assert len(calls) == 1, "a host on its usage limit claimed again before the probe interval"
-    for iid in (a, b):
-        assert drill.item(space, iid).status != "dismissed", "a usage limit dead-lettered a repair"
-    rel = [e for e in _events(space, a, "item.release")]
-    assert rel and all((e.payload or {}).get("kind") == "usage_limit" for e in rel), \
-        [e.payload for e in rel]
-    assert autofix.breaker(root, "box-x", "f1")["usage_pause"], "delegate() would keep filing repairs"
-    claim_backoff.clear("miles")
 
 
 # ── 3. a host-state failure goes to the owner, once ───────────────────────────
@@ -269,7 +210,7 @@ def test_a_host_state_failure_is_escalated_once_and_never_delegated(unit, monkey
         os.utime(log, (time.time() + n * 3600, time.time() + n * 3600))
         jv._dispatch_alert("telegram", "box-x", [failure], job=_job(unit.root, artifact=log))
 
-    assert [k for k, _ in unit.appended] == [], "a host-state fault was handed to an agent"
+    assert _repairs(unit) == [], "a host-state fault was handed to an agent"
     assert len(sent) == 1, f"escalated {len(sent)} times, not once: {sent}"
     assert "owner" in sent[0].lower() or "host" in sent[0].lower(), sent[0]
     assert "behind upstream" in sent[0], "the escalation does not carry the real failure"
@@ -283,27 +224,8 @@ def test_the_repair_body_carries_the_jobs_own_output(unit, tmp_path):
     state, why = _delegate(unit, _job(unit.root, artifact=log),
                            failures=(f"{log}: last line does not match '^OK$'",))
     assert state == "delegated", why
-    body = unit.appended[0][1]["body"]
+    body = _repairs(unit)[0]["body"]
     assert "KeyError: 'lane'" in body, f"the repair item omits the job's own error: {body}"
-
-
-def test_the_repairer_prompt_contains_the_items_error_text(fleet, monkeypatch):  # noqa: F811
-    import ledger_claim
-    root, space, drill = fleet
-    prompts = []
-
-    def capture(title, route, cwd, item_id="", hops=0, actor=""):
-        prompts.append(title)
-        return False, "check failed: nothing done", {}
-    monkeypatch.setattr(ledger_claim, "run_task", capture)
-    drill.delegate(space, by="winston", to="miles", id="autofix-box-x-20261023",
-                   title="Repair box-x: failing on box since 2026-10-01", check="test -f k.txt",
-                   autofix=True, job="box-x", machine="box",
-                   body="box-x.log said:\nKeyError: 'lane' in heartbeat.py line 88")
-    drill.dispatch(space, "miles")
-    assert prompts, "the repair was never dispatched"
-    assert "KeyError: 'lane'" in prompts[0], (
-        f"the repairer was told only the title, not the error: {prompts[0]!r}")
 
 
 # ── 5. every repair outcome is a learning candidate ───────────────────────────
@@ -313,63 +235,29 @@ def _candidates(root: Path) -> list[dict]:
     return (yaml.safe_load(p.read_text()) or []) if p.exists() else []
 
 
-def test_each_repair_outcome_is_recorded_as_a_learning_candidate(fleet, monkeypatch):  # noqa: F811
-    import ledger_claim
-    import claim_backoff
-    root, space, drill = fleet
-
-    def did_it(title, route, cwd, item_id="", hops=0, actor=""):
-        if "box-ok" in item_id:
-            (Path(cwd) / "ok.txt").write_text("ok\n")
-        return True, "fixed the producer", {}
-    monkeypatch.setattr(ledger_claim, "run_task", did_it)
-    drill.delegate(space, by="winston", to="miles", id="autofix-box-ok-20261023",
-                   title="Repair box-ok", check="test -f ok.txt", autofix=True, job="box-ok",
-                   machine="box", fingerprint="fa")
-    drill.delegate(space, by="winston", to="miles", id="autofix-box-no-20261023",
-                   title="Repair box-no", check="test -f never.txt", autofix=True, job="box-no",
-                   machine="box", fingerprint="fb")
-    drill.dispatch(space, "miles")
-
-    monkeypatch.setattr(ledger_claim, "run_task", lambda *a, **k: (False, USAGE_LINE, {}))
-    drill.delegate(space, by="winston", to="miles", id="autofix-box-lim-20261023",
-                   title="Repair box-lim", check="test -f l.txt", autofix=True, job="box-lim",
-                   machine="box", fingerprint="fc")
-    drill.dispatch(space, "miles")
-    claim_backoff.clear("miles")
-
-    got = {c.get("job"): c for c in _candidates(root) if c.get("source") == "autofix"}
-    assert set(got) >= {"box-ok", "box-no", "box-lim"}, f"outcomes not recorded: {list(got)}"
-    assert got["box-ok"]["outcome"] == "fixed"
-    assert got["box-no"]["outcome"] == "failed" and got["box-no"]["failure_class"] == "code_fault"
-    assert got["box-lim"]["outcome"] == "paused" and got["box-lim"]["failure_class"] == "usage_limit"
-    for c in got.values():
-        assert c["status"] == "pending" and c["text"] and c["fingerprint"], c
-
-
-from tests.test_promise_NS_9_waiting_on_owner_is_not_a_failure import fleet, _events  # noqa: E402,F401
-# Delegates as winston and dispatches as miles: a declared roster, not the
-# host's private registry (conftest.install_roster).
-pytestmark = pytest.mark.usefixtures("install_roster")
 
 
 # ── 6. the owner can reset a tripped breaker (owner decision, 2026-10-23) ─────
 
 def test_an_owner_reset_reopens_the_breaker_and_is_recorded(unit):
-    """A breaker otherwise reopens only on a change or a pass. After the owner
-    fixes the host by hand, one reset gives the job a fresh three attempts; the
-    reset is a ledger record, so every host sees it."""
-    from ledger.log import read_events
+    """A breaker otherwise reopens only on a change. After the owner fixes the host by hand, one reset gives the
+    job a fresh three attempts on its open repair; the reset is a line in the log, so every host sees it."""
+    import taskledger
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    for day in ("20261020", "20261021", "20261022"):
-        _failed_repair(unit, f"autofix-box-x-{day}", fp)
+    tid = _failed_repair(unit, fp, 3, state="WAITING")
     assert _delegate(unit, job)[0] == "escalate"
 
     unit.autofix.reset_breaker(unit.root, "box-x", reason="host fixed by hand", actor="winston")
 
-    assert any((e.payload or {}).get("metric") == "job.breaker_reset"
-               and (e.payload or {}).get("job") == "box-x" for e in read_events(unit.space))
-    state, why = _delegate(unit, job)
-    assert state == "delegated", f"the owner reset the breaker but it stayed open: {why}"
+    assert any(e["type"] == "job.breaker_reset" and e["data"]["job"] == "box-x"
+               for e in taskledger.log_entries(unit.space))
+    assert taskledger.state_of(unit.space)[0][tid]["state"] == "NEXT"
     assert unit.autofix.breaker(unit.root, "box-x", fp)["attempts"] == 0
+    state, why = _delegate(unit, job)
+    assert state == "exists" and tid in why, f"the reset task is the repair again: {why}"
+
+
+def test_a_reset_needs_a_reason(unit):
+    with pytest.raises(ValueError):
+        unit.autofix.reset_breaker(unit.root, "box-x", reason=" ", actor="winston")

@@ -3,12 +3,9 @@
 Each test pins one counterexample the model found in the pre-fix code. The
 ledger is folded FROM DISK; nothing trusts the adapter's own return value.
 
-1. `complete` on a repeater task: org-workspace advances SCHEDULED and reopens
-   the task as TODO, but the adapter emitted `item.dismiss` anyway, so a live
-   recurring task was terminally dismissed in the ledger.
-2. `update --state DONE|CANCELLED` on an authored file emitted only
-   `item.update`, so the ledger item stayed live with state DONE (DIP-0009
-   v2.0 ruling 5: DONE and CANCELLED both dismiss; DEFERRED never does).
+(1 and 2, the adapter's mirror of authored-file changes into the old ledger,
+went with the old ledger: in a space on the task ledger an authored file such
+as inbox.org stays text.)
 3. `dedup_tasks.retire_duplicate` on a repeater: the CANCELLED transition
    advanced the date instead, and the still-open task was stamped DEDUPE_OF.
 4. `dedup_tasks`: the documented "lowest id" tie-break was dead code.
@@ -59,12 +56,6 @@ def _run(*args):
     return body
 
 
-def _item(space: Path, tid: str):
-    from ledger.fold import fold
-    from ledger.log import read_events
-    return fold(read_events(space)).items.get(tid)
-
-
 def _add(org: str, heading: str, scheduled: str | None = None) -> str:
     extra = ["--scheduled", scheduled] if scheduled else []
     return _run("add", "--file", org, "--allow-any-file", "--heading", heading, *extra)["id"]
@@ -78,56 +69,6 @@ def _make_repeater(org: str, tid_date: str = "2026-09-21") -> None:
 
 
 # ---------------------------------------------------------------- adapter
-
-@pytest.mark.parametrize("phase", [None, 1])
-def test_complete_on_a_repeater_keeps_the_ledger_item_live(env, phase):
-    space = _space(env, phase)
-    org = str(space / "org" / "inbox.org")
-    tid = _add(org, "Weekly review", scheduled="2026-09-21")
-    _make_repeater(org)
-
-    out = _run("complete", "--file", org, "--id", tid)
-
-    assert out["observed"]["STATE"] == "TODO"          # org reopened the cycle
-    item = _item(space, tid)
-    assert item.status != "dismissed", "a live recurring task was dismissed in the ledger"
-    assert "2026-09-28" in str(item.payload.get("scheduled")), item.payload.get("scheduled")
-
-
-@pytest.mark.parametrize("phase", [None, 1])
-@pytest.mark.parametrize("state,kind", [("DONE", "done"), ("CANCELLED", "dropped")])
-def test_update_to_done_or_cancelled_dismisses(env, phase, state, kind):
-    space = _space(env, phase)
-    org = str(space / "org" / "inbox.org")
-    tid = _add(org, f"close me via update {state}")
-
-    _run("update", "--file", org, "--id", tid, "--state", state)
-
-    item = _item(space, tid)
-    assert item.status == "dismissed", f"org says {state}, ledger says {item.status}"
-    assert item.closed_kind == kind
-
-
-def test_update_to_deferred_never_dismisses(env):
-    space = _space(env, 1)
-    org = str(space / "org" / "inbox.org")
-    tid = _add(org, "bench me")
-    _run("update", "--file", org, "--id", tid, "--state", "DEFERRED")
-    item = _item(space, tid)
-    assert item.status != "dismissed"
-    assert item.payload.get("state") == "DEFERRED"
-
-
-def test_update_to_done_on_a_repeater_does_not_dismiss(env):
-    space = _space(env, 1)
-    org = str(space / "org" / "inbox.org")
-    tid = _add(org, "Monthly invoice run", scheduled="2026-09-21")
-    _make_repeater(org)
-    _run("update", "--file", org, "--id", tid, "--state", "DONE")
-    item = _item(space, tid)
-    assert item.status != "dismissed"
-    assert "2026-09-28" in str(item.payload.get("scheduled"))
-
 
 def test_complete_without_an_id_emits_no_event(env):
     space = _space(env, 1)

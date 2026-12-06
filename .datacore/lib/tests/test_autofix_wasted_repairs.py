@@ -31,53 +31,25 @@ for p in (LIB, LIB / "jobs", LIB / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from test_autofix_repair_breaker import _delegate, _failed_repair, _job, unit  # noqa: E402,F401
-
-OBSERVED_TIMEOUT = ("hermes: executor 'hermes' timed out after 600s: Command "
-                    "'[python3]'")
-
-
-def test_a_timed_out_agent_run_counts_as_an_attempt():
-    import ledger_claim
-    assert not ledger_claim._infrastructure_failure(OBSERVED_TIMEOUT), (
-        "a 10-minute agent run spends real money; it must count towards the three-attempt limit")
-
-
-@pytest.mark.parametrize("detail", [
-    "hermes: binary not found",
-    "hermes: unknown executor",
-])
-def test_a_run_that_never_reached_a_model_still_does_not_count(detail):
-    """Control: a host that could not run anything must not dismiss good work."""
-    import ledger_claim
-    assert ledger_claim._infrastructure_failure(detail)
-
+from test_autofix_repair_breaker import _delegate, _failed_repair, _job, _repairs, unit  # noqa: E402,F401
 
 def test_no_second_repair_is_filed_while_one_for_the_job_is_still_open(unit):  # noqa: F811
-    from ledger.log import EventLog
     job = _job(unit.root)
     fp = unit.autofix.fingerprint(job, unit.root)
-    EventLog(unit.space, "winston").append("item.create", {
-        "id": "autofix-box-x-20261101", "title": "Repair box-x", "assignee": "winston",
-        "autofix": True, "job": "box-x", "machine": "box", "contract_sha": "abc",
-        "fingerprint": fp})
+    tid = _failed_repair(unit, fp, 0)
 
     state, why = _delegate(unit, job)
 
-    assert unit.appended == [], f"a repair stacked on one still waiting to run: {why}"
     assert state == "exists", (state, why)
-    assert "autofix-box-x-20261101" in why, why
+    assert tid in why, why
+    assert len(_repairs(unit)) == 1, f"a repair stacked on one still waiting to run: {why}"
 
 
 def test_an_open_repair_from_before_a_code_change_does_not_block_a_new_one(unit):  # noqa: F811
     """Control: changed code is a new question, and may get its own repair."""
-    from ledger.log import EventLog
     job = _job(unit.root)
     old = unit.autofix.fingerprint(job, unit.root)
-    EventLog(unit.space, "winston").append("item.create", {
-        "id": "autofix-box-x-20261101", "title": "Repair box-x", "assignee": "winston",
-        "autofix": True, "job": "box-x", "machine": "box", "contract_sha": "abc",
-        "fingerprint": old})
+    _failed_repair(unit, old, 0)
     unit.producer.write_text("#!/bin/sh\necho v2\n")
 
     state, why = _delegate(unit, job)

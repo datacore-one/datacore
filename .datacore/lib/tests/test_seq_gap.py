@@ -1,5 +1,8 @@
-"""seq-gap: an event younger than the publish interval is pending, not a gap."""
-import importlib.util, json, pathlib, subprocess, time
+"""seq-gap: a ledger line younger than the publish interval is pending, not a gap.
+
+The files are the task ledger's (DIP-0034): `<space>/ledger/<writer>.jsonl`, each
+line numbered `n` and stamped `at`."""
+import datetime, importlib.util, json, pathlib, subprocess, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("sg", ROOT / ".datacore" / "lib" / "detectors" / "seq_gap.py")
@@ -10,18 +13,19 @@ def _git(cwd, *a):
     return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
 
 
-def _event(seq, age_min, now_ms):
-    return json.dumps({"seq": seq, "hlc": f"{int(now_ms - age_min * 60000)}.0000.mac", "type": "t"})
+def _event(n, age_min, now_ms):
+    at = datetime.datetime.fromtimestamp((now_ms - age_min * 60000) / 1000, datetime.timezone.utc)
+    return json.dumps({"n": n, "at": at.isoformat(), "writer": "mac@host", "type": "set"})
 
 
 def _space(tmp_path, now_ms):
     origin = tmp_path / "origin.git"; _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     space = tmp_path / "1-space"; _git(tmp_path, "clone", "-q", str(origin), str(space))
     _git(space, "config", "user.email", "t@t"); _git(space, "config", "user.name", "t")
-    ev = space / ".datacore" / "events"; ev.mkdir(parents=True)
-    (ev / "mac.jsonl").write_text(_event(1, 600, now_ms) + "\n")
+    ev = space / "ledger"; ev.mkdir(parents=True)
+    (ev / "mac@host.jsonl").write_text(_event(1, 600, now_ms) + "\n")
     _git(space, "add", "-A"); _git(space, "commit", "-q", "-m", "base"); _git(space, "push", "-q", "-u", "origin", "main")
-    return space, ev / "mac.jsonl"
+    return space, ev / "mac@host.jsonl"
 
 
 def test_a_fresh_unpublished_event_is_pending_not_a_gap(tmp_path):

@@ -161,37 +161,6 @@ def test_env_actor_still_wins_everywhere(monkeypatch):
     assert actor_identity.this_actor(strict=True) == "declared-writer"
 
 
-def test_adapter_resolves_strictly_before_a_phase1_write(tmp_path, undeclared, monkeypatch):
-    """Before Q2 the adapter resolved to the hostname and reached sync_generated,
-    failing only at append; now it refuses before planning any event."""
-    import org_workspace_adapter as adapter
-    import ledger.projection_state as ps
-    space = tmp_path / "9-x"
-    (space / "org").mkdir(parents=True)
-    (space / ".datacore" / "events").mkdir(parents=True)
-    (space / ".datacore" / "ledger-phase").write_text("1\n")
-    target = space / "org" / "next_actions.org"
-    target.write_text("")
-    import org_space
-    monkeypatch.setattr(org_space, "ledger_space_for_file", lambda *_: space)
-    monkeypatch.setattr(ps, "sync_generated", lambda *a, **kw: pytest.fail("planned before resolving"))
-    with pytest.raises(actor_identity.UndeclaredActor):
-        adapter._ledger_emit(target, "item.update", {"id": "x"})
-
-
-def test_adapter_phase0_mirror_stays_optional(tmp_path, undeclared, monkeypatch):
-    import org_workspace_adapter as adapter
-    space = tmp_path / "9-x"
-    (space / "org").mkdir(parents=True)
-    (space / ".datacore" / "events").mkdir(parents=True)
-    target = space / "org" / "inbox.org"
-    target.write_text("")
-    import org_space
-    monkeypatch.setattr(org_space, "ledger_space_for_file", lambda *_: space)
-    assert adapter._ledger_emit(target, "item.create", {"id": "x"}) is None
-    assert not any((space / ".datacore" / "events").iterdir())
-
-
 # ------------------------------------------------------------------ Q3 ---
 
 def _typed_space(tmp_path, protocol):

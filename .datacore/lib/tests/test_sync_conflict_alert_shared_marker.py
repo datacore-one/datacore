@@ -35,7 +35,7 @@ def test_fleet_sync_alerts_first_then_cos_sync_stays_quiet(fleet, monkeypatch, c
 
     assert git_fleet_sync.main() == 1                       # the fleet sync alerts
     (item,) = _conflict_items(w["b"])
-    assert (markers / item.id).exists()
+    assert (markers / item["id"]).exists()
 
     line, alerts = _cos_run(w)
 
@@ -53,10 +53,10 @@ def test_cos_sync_alerts_first_then_fleet_sync_meeting_it_again_does_not_fail(
     line, alerts = _cos_run(w)
     assert alerts == 1, line
     (item,) = _conflict_items(w["b"])
-    assert (markers / item.id).exists()
+    assert (markers / item["id"]).exists()
 
     # The fleet sync met the same conflict in its own checkout (fresh there).
-    monkeypatch.setattr(lt, "split_waiting", lambda repo, fresh=(): ([("note.md", item.id)], []))
+    monkeypatch.setattr(lt, "split_waiting", lambda repo, fresh=(): ([("note.md", item["id"])], []))
     monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(w["root"]), "--execute", "--pull"])
     code = git_fleet_sync.main()
     out = capsys.readouterr().out

@@ -24,9 +24,9 @@ def validate_org_write_path(raw) -> Path:
 
 
 def ledger_space_for_file(raw) -> Path | None:
-    """Return the nearest Org space with a ledger, or refuse the source.
+    """Return the nearest Org space that runs on the task ledger, or refuse the source.
 
-    An arbitrary ancestor's events directory is not authority for this file.
+    An arbitrary ancestor's ledger is not authority for this file.
     Whole-installation path aliases are allowed; a file or Org-directory
     symlink crossing the lexical space boundary is not.
     """
@@ -45,7 +45,7 @@ def ledger_space_for_file(raw) -> Path | None:
             if org != space / 'org' or not real.is_relative_to(org):
                 return None
             import taskledger
-            return space if (space / '.datacore/events').is_dir() or taskledger.switched(space) else None
+            return space if taskledger.switched(space) else None
     except (OSError, ValueError, RuntimeError):
         return None
     return None

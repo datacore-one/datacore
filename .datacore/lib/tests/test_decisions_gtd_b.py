@@ -198,51 +198,65 @@ def test_triage_skips_deferred_and_uses_the_open_copy(tmp_path):
     assert lines.index("   fresh context") > lines.index("  :ID: t")
 
 
-# --- G9 / G10: ledger dismissals ----------------------------------------------
+# --- G9 / G10: what the task ledger holds for a dropped id --------------------
+#
+# In a space on the task ledger an authored file (inbox.org) is text: a repair tool
+# that drops a copy's :ID: writes nothing to the ledger and says what the ledger holds,
+# so a person closes a duplicate task with the task tools.
 
 @pytest.fixture
 def ledger_space(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATACORE_ACTOR", "test")
-    from ledger.log import EventLog
+    import taskledger
     space = tmp_path / "0-testspace"
     (space / "org").mkdir(parents=True)
-    log = EventLog(space, "test")
+    (space / ".datacore").mkdir()
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    led = taskledger.Ledger(space, "test@host")
     for nid in ("id-1", "id-2"):
-        log.append("item.create", {"id": nid, "title": "x", "state": "TODO"})
+        led.append("create", nid, {"title": "x", "state": "TODO"})
     return space
 
 
-def _item(space, nid):
-    from ledger.fold import fold
-    from ledger.log import read_events
-    return fold(read_events(space)).items.get(nid)
-
-
-def _dismissals(space):
-    from ledger.log import read_events
-    return [e for e in read_events(space) if e.type == "item.dismiss"]
+def _ledger_lines(space):
+    import taskledger
+    return taskledger.load(space)[0]
 
 
 DUP = ("* TODO x\n:PROPERTIES:\n:ID: id-1\n:END:\n"
        "* TODO x\n:PROPERTIES:\n:ID: id-2\n:END:\n")
 
 
-def test_dedup_apply_dismisses_the_dropped_id_as_housekeeping(ledger_space):
+def test_dedup_apply_leaves_the_ledger_and_names_the_open_task(ledger_space, capsys):
     f = ledger_space / "org" / "inbox.org"
     f.write_text(DUP)
+    before = _ledger_lines(ledger_space)
     org_dedup_within_file.dedup(f, apply=True)
     assert "id-2" not in f.read_text()
-    item = _item(ledger_space, "id-2")
-    assert item.status == "dismissed" and item.closed_kind == "housekeeping"
-    assert "id-1" in (item.closed_reason or "")
-    assert _item(ledger_space, "id-1").status != "dismissed"
+    assert _ledger_lines(ledger_space) == before
+    out = capsys.readouterr().out
+    assert "ledger id-2: NOT dismissed" in out and "id-1" in out and "task tools" in out
 
 
 def test_dedup_dry_run_touches_no_ledger(ledger_space):
     f = ledger_space / "org" / "inbox.org"
     f.write_text(DUP)
+    before = _ledger_lines(ledger_space)
     org_dedup_within_file.dedup(f, apply=False)
-    assert f.read_text() == DUP and not _dismissals(ledger_space)
+    assert f.read_text() == DUP and _ledger_lines(ledger_space) == before
+
+
+def test_the_status_of_a_dropped_id(ledger_space, tmp_path):
+    import taskledger
+    f = ledger_space / "org" / "inbox.org"
+    f.write_text(DUP)
+    status = org_dedup_within_file.ledger_dismiss_housekeeping
+    assert status(f, "id-unknown", "id-1", "t") == "not in the ledger"
+    taskledger.Ledger(ledger_space, "test@host").set("id-2", state="CANCELLED")
+    assert status(f, "id-2", "id-1", "t") == "already closed in the ledger"
+    plain = tmp_path / "1-plain" / "org"
+    plain.mkdir(parents=True)
+    (plain / "inbox.org").write_text(DUP)
+    assert status(plain / "inbox.org", "id-2", "id-1", "t") == "no ledger in this space"
 
 
 def test_dedup_without_a_ledger_emits_nothing(tmp_path):
@@ -259,28 +273,21 @@ CONFLICT = ("* TODO x\n:PROPERTIES:\n" + "<" * 7 + " HEAD\n:ID: id-1\n" + "=" * 
             "" + ">" * 7 + " upstream\n:END:\n")
 
 
-def test_resolve_dismisses_the_discarded_created_id(ledger_space):
+def test_resolve_keeps_the_ledger_as_it_is(ledger_space):
     f = ledger_space / "org" / "inbox.org"
     f.write_text(CONFLICT)
+    before = _ledger_lines(ledger_space)
     ok, _ = org_resolve_id_conflicts.resolve(f, apply=True, keep="other")
     assert ok and ":ID: id-2" in f.read_text() and "id-1" not in f.read_text()
-    item = _item(ledger_space, "id-1")
-    assert item.status == "dismissed" and item.closed_kind == "housekeeping"
-    assert "id-2" in (item.closed_reason or "")
-
-
-def test_resolve_does_not_dismiss_an_id_the_ledger_never_created(ledger_space):
-    f = ledger_space / "org" / "inbox.org"
-    f.write_text(CONFLICT.replace("id-1", "id-unknown"))
-    ok, _ = org_resolve_id_conflicts.resolve(f, apply=True, keep="other")
-    assert ok and not _dismissals(ledger_space)
+    assert _ledger_lines(ledger_space) == before
 
 
 def test_resolve_check_mode_touches_no_ledger(ledger_space):
     f = ledger_space / "org" / "inbox.org"
     f.write_text(CONFLICT)
+    before = _ledger_lines(ledger_space)
     org_resolve_id_conflicts.resolve(f, apply=False, keep="other")
-    assert not _dismissals(ledger_space)
+    assert _ledger_lines(ledger_space) == before
 
 
 # --- G12: org_union_merge creates the missing heading -------------------------

@@ -4,8 +4,8 @@
 Loads a job manifest (`jobs.manifest.load_manifest`), filters to the jobs
 declared for one `--machine`, and runs every artifact's contract check
 (`jobs.checks.run_check`) for each of those jobs. Per job, the verdict
-(ok/failures) is recorded as a `metric.attest` ledger event (unless
-`--no-emit`), failures are reported on stderr, and exactly one alert is
+(ok/failures) is recorded as a `metric.attest` entry in the space's
+task-ledger log (`taskledger.Log`, unless `--no-emit`), failures are reported on stderr, and exactly one alert is
 dispatched per failing job.
 
 Alert routing: each job's own manifest-declared `on_fail` (`log` or
@@ -44,20 +44,20 @@ against, in place of `config_plane.CANONICAL_PATH`. Reading it here is
 fine -- the "never reads `os.environ`" rule binds `config_plane`'s pure
 functions, not this CLI layer.
 
-Stdout/stderr discipline (matches ledger_cli.py): stdout carries only the
+Stdout/stderr discipline: stdout carries only the
 final `OK <n> jobs <m> artifacts` summary; every diagnostic (per-job
 failure blocks, alert notes, clean error messages) goes to stderr.
 Expected failures (a bad manifest, an unreadable manifest file) are caught
 and reported as a clean message with exit code 1 -- never a traceback.
 
-DATACORE_ROOT resolution mirrors `ledger/keys.py`: `$DATACORE_ROOT` env var,
-else `~/Data`. It sets the default `--manifest` path
-(`<DATACORE_ROOT>/.datacore/lib/jobs/manifest.yaml`), the default `--space`
-(events are written to `<space>/.datacore/events/`), and the location of
-the Telegram alert helper (`.datacore/modules/chief-of-staff/server/lib/winston_send.py`).
+DATACORE_ROOT resolution: `$DATACORE_ROOT` env var, else `~/Data`. It sets
+the default `--manifest` path (`<DATACORE_ROOT>/.datacore/lib/jobs/manifest.yaml`),
+the default `--space` (verdicts are written to `<space>/log/<writer>/`, only in a
+space on the task ledger), and the location of the Telegram alert helper
+(`.datacore/modules/chief-of-staff/server/lib/winston_send.py`).
 
-Actor resolution for emitted events (matches ledger_cli.py): `$DATACORE_ACTOR`,
-else `socket.gethostname()`.
+The log's writer is this host's declared actor at this machine
+(`taskledger.writer_here`).
 
 Per-job isolation: an unexpected exception while checking one job's
 artifacts is captured as a failure for that job rather than propagating --
@@ -80,7 +80,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config_plane import ConfigError, doctor  # noqa: E402
 from jobs.checks import check_repo_sync, run_check  # noqa: E402
 from jobs.manifest import Job, ManifestError, load_manifest  # noqa: E402
-from ledger.log import EventLog, StaleLogError  # noqa: E402
 
 DATACORE_ROOT = Path(os.environ.get("DATACORE_ROOT", Path.home() / "Data"))
 WINSTON_SEND = (
@@ -94,26 +93,22 @@ _ledger_stopped: list[str] = []
 
 
 def _attest(log, job_name: str, ok: bool, failures: list):
-    """Record one verdict in the ledger; returns the log to keep using, or None.
+    """Record one verdict in the task ledger's log; returns the log to keep using, or None.
 
-    A stopped event log (StaleLogError; only the owner repairs it) stops the
-    APPENDS, as the ledger demands, and nothing else: the checks go on. On the
-    chief of staff's machine every hourly run died here on its first job from
-    2026-11-07 to 2026-11-21, so no job was checked for two weeks.
+    A log that cannot be written stops the WRITES and nothing else: the checks go on. On the
+    chief of staff's machine every hourly run once died here on its first job (2026-11-07 to
+    2026-11-21), so no job was checked for two weeks.
     """
     if log is None:
         return None
     try:
-        log.append("metric.attest",
-                   {"metric": "job.verify", "job": job_name, "ok": ok, "failures": failures})
+        log.write("metric.attest", {"metric": "job.verify", "job": job_name, "ok": ok, "failures": failures})
         return log
-    except StaleLogError as exc:
+    except OSError as exc:
         _ledger_stopped.append(str(exc))
-        print("job.verify: verdicts are NOT being recorded in the ledger, and nothing more is "
-              f"appended this run: {str(exc).splitlines()[0]}\n"
-              "  Every job is still checked below. Only the owner repairs a stopped log: "
-              ".datacore/docs/recovery.md#stale-log-stalelogerror-the-log-was-rewound",
-              file=sys.stderr)
+        print("job.verify: verdicts are NOT being recorded in the task ledger's log, and nothing more is "
+              f"written this run: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}\n"
+              "  Every job is still checked below.", file=sys.stderr)
         return None
 
 
@@ -477,46 +472,27 @@ def _file_task(job, rec: dict, failures: list[str]) -> str | None:
 
 
 def _close_through_ledger(task_id: str) -> bool | None:
-    """Dismiss the task in the ledger of a phase-1 space. None = no ledger here.
+    """Close the task in the task ledger of the task file's space. None = no task ledger here.
 
-    THROUGH THE LEDGER, never the generated file (owner decision 2026-10-01).
-    `adapter complete` on 2-datacore's generated next_actions.org at 05:07
-    moved the file AND the projection base to DONE; at 05:07:51 the inbox
-    job's guard restored its 05:00 snapshot of the file, and from 06:00 every
-    hourly import refused the TODO it now showed ("edit to a terminal item")
-    until a hand repair at 17:30. A dismissal leaves the file and its base as
-    they are, so a revert of the file is no edit at all, and the projector
-    renders the task DONE on its next cycle.
+    THROUGH THE LEDGER, never the printed file (owner decision 2026-10-01): the
+    list is a print, and a text edit to it is refused or printed over.
     """
     try:
         from org_space import ledger_space_for_file
         from ledger_project_org import phase
         space = ledger_space_for_file(TASK_FILE)
-        if space is not None and phase(space) == 2:  # switched: close it through the task ledger's door
-            import taskledger
-            t = taskledger.state_of(space)[0].get(task_id)
-            if t is None:
-                return _adapter_complete(str(Path(TASK_FILE).with_name("inbox.org")), task_id)
-            if t["state"] not in ("DONE", "CANCELLED"):
-                taskledger.Ledger(space, taskledger.writer_here()).set(task_id, state="DONE")
-            # The ledger ignores DONE on work this writer did itself (review S9): report what is really there.
-            return taskledger.state_of(space)[0][task_id]["state"] in ("DONE", "CANCELLED")
-        if space is None or phase(space) != 1:
+        if space is None or phase(space) != 2:
             return None
-        from ledger.fold import fold
-        from ledger.log import read_events
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        item = authoritative_state(space).items.get(task_id)
-        if item is None:
-            # Still a capture the import has not admitted: it sits in the
-            # inbox, an authored file, where the adapter may close it.
+        import taskledger
+        t = taskledger.state_of(space)[0].get(task_id)
+        if t is None:
+            # Still a capture not filed into the ledger: it sits in the inbox,
+            # an authored file, where the adapter may close it.
             return _adapter_complete(str(Path(TASK_FILE).with_name("inbox.org")), task_id)
-        if item.status == "dismissed":
-            return True
-        EventLog(space, _default_actor()).append("item.dismiss", {
-            "id": task_id, "kind": "done",
-            "reason": "job_verify: the job passed verification (the task's DONE_WHEN)"})
-        return True
+        if t["state"] not in ("DONE", "CANCELLED"):
+            taskledger.Ledger(space, taskledger.writer_here()).set(task_id, state="DONE")
+        # The ledger ignores DONE on work this writer did itself (review S9): report what is really there.
+        return taskledger.state_of(space)[0][task_id]["state"] in ("DONE", "CANCELLED")
     except Exception as exc:  # noqa: BLE001 -- bookkeeping must not stop verification
         print(f"task {task_id} not closed through the ledger: {type(exc).__name__}: {exc}",
               file=sys.stderr)
@@ -893,19 +869,20 @@ def _run_doctor(machine: str, manifest_path: Path) -> None:
 
 def _attest_space() -> Path:
     """First space checkout that converges: the system space where present, else any
-    `[0-9]*-*` repository with an event log under the root, then under ~/Data
+    `[0-9]*-*` repository on the task ledger under the root, then under ~/Data
     (hermes keeps a 5-plur clone at ~/Data/2-plur). Spaces live under ~/Data
     only; a ~/spaces clone is never selected (see ledger_attest._roots)."""
+    import taskledger
     home = Path.home()
     roots = [DATACORE_ROOT, home / "Data"]
     system = space_for("system", DATACORE_ROOT)
     for r in roots if system else []:
         c = r / system
-        if (c / ".datacore" / "events").is_dir() and (c / ".git").exists():
+        if taskledger.switched(c) and (c / ".git").exists():
             return c
     for r in roots:
         for c in sorted(r.glob("[0-9]*-*")):
-            if (c / ".datacore" / "events").is_dir() and (c / ".git").exists():
+            if taskledger.switched(c) and (c / ".git").exists():
                 return c
     return DATACORE_ROOT
 
@@ -961,7 +938,9 @@ def main(argv: list[str] | None = None) -> None:
         print("OK 0 jobs 0 artifacts")
         return
 
-    log = None if args.no_emit else EventLog(space, _default_actor())
+    import taskledger
+    log = None if args.no_emit or not taskledger.switched(space) else taskledger.Log(
+        space, taskledger.writer_here(_default_actor()))
 
     total_artifacts = 0
     any_failed = False
@@ -1018,7 +997,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     if _ledger_stopped:
         print(f"checked {len(machine_jobs)} jobs, none failed, but the verdicts were not recorded "
-              "(stopped event log, see above)", file=sys.stderr)
+              "(the task ledger's log could not be written, see above)", file=sys.stderr)
         sys.exit(1)
 
     print(f"OK {len(machine_jobs)} jobs {total_artifacts} artifacts")

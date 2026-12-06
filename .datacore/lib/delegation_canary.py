@@ -8,8 +8,8 @@ about, which is that real work finishes.
 
 One item, end to end, on a schedule:
 
-    create -> publish -> claim (by ANOTHER principal) -> execute -> verify
-    -> complete
+    create (an assigned task in the task ledger) -> publish -> claim (by the
+    assignee's runner, taskrun) -> execute -> verify -> REVIEW
 
 and an alert only if it does not reach `completed` inside the budget. Six of
 that day's thirteen defects would have been caught on day one by this alone:
@@ -17,11 +17,8 @@ agents that never committed, a check whose input was gitignored, a structure
 hook refusing the artifact, an agent runtime out of credits, a registry the
 satellite could not resolve, and two hosts silently running stale code.
 
-WHY A SEPARATE FILE FROM `delegation_fleet_exercise.py`. That one is an
-operator's tool -- it seeds a ring by hand and a person reads the result. This
-is a contract: one item, one verdict, a machine-readable artifact, safe to run
-unattended for ever. Sharing the seeding code would drag the exercise's
-multi-host ring into a job that must stay boring.
+It is a contract: one item, one verdict, a machine-readable artifact, safe to
+run unattended for ever.
 
 WHAT IT DELIBERATELY DOES NOT DO. It does not fail when the fleet is merely
 busy or offline: a canary that pages for a closed laptop trains people to
@@ -92,18 +89,15 @@ def _task(target: str, day: str) -> tuple[str, str, str]:
 
 
 def _item(space, iid):
-    """(status in the old ledger's words, owner) of the canary item; a switched space reads the task ledger."""
+    """(status, holder or worker) of the canary task in the space's task ledger; (None, None) when it is not there.
+    The status words are the verdict file's: REVIEW is completed, DONE verified, CANCELLED dismissed."""
     import taskledger
-    if taskledger.switched(space):
-        t = taskledger.state_of(space)[0].get(iid)
-        if t is None:
-            return None, None
-        status = {"REVIEW": "completed", "DONE": "verified", "CANCELLED": "dismissed"}.get(
-            t["state"], "claimed" if t.get("holder") else "created")
-        return status, t.get("holder") or t.get("worker")
-    from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-    item = authoritative_state(space).items.get(iid)
-    return getattr(item, "status", None), getattr(item, "owner", None)
+    t = taskledger.state_of(space)[0].get(iid)
+    if t is None:
+        return None, None
+    status = {"REVIEW": "completed", "DONE": "verified", "CANCELLED": "dismissed"}.get(
+        t["state"], "claimed" if t.get("holder") else "created")
+    return status, t.get("holder") or t.get("worker")
 
 
 def _write(verdict: str, **fields) -> None:
@@ -116,9 +110,8 @@ def _write(verdict: str, **fields) -> None:
 
 def cmd_run(args) -> int:
     from actor_identity import this_actor
-    from ledger.log import EventLog
-    from ledger.policy import guarded_append, PolicyError
     import subprocess
+    import taskledger
 
     space = args.space.resolve()
     actor = this_actor()
@@ -173,20 +166,13 @@ def cmd_run(args) -> int:
             _write("failed", detail=f"could not commit the canary input: {r.stderr.strip()[-160:]}")
             return 1
 
-    try:
-        import taskledger
-        if taskledger.switched(space):  # the task ledger: the canary is an ordinary task for the agent
-            taskledger.Ledger(space, taskledger.writer_here(actor)).append("create", iid, {
-                "title": title, "state": "NEXT", "tags": ["AI"], "assignee": args.assignee, "check": check,
-                "canary": True, "requested_by": actor})
-        else:
-            guarded_append(EventLog(space, actor), "item.create",
-                           {"id": iid, "title": title, "assignee": args.assignee,
-                            "check": check, "canary": True, "requested_by": actor})
-    except PolicyError as exc:
-        # The gate refusing is a real finding, not a transport condition.
-        _write("failed", item=iid, detail=f"the gate refused the canary: {exc}")
+    if not taskledger.switched(space):
+        _write("failed", item=iid, detail=f"{space.name} is not on the task ledger: no runner would pick the canary up")
         return 1
+    # The canary is an ordinary task for the agent: assigning it is the delegation (DIP-0034).
+    taskledger.Ledger(space, taskledger.writer_here(actor)).append("create", iid, {
+        "title": title, "state": "NEXT", "tags": ["AI"], "assignee": args.assignee, "check": check,
+        "canary": True, "requested_by": actor})
 
     _write("dispatched", item=iid, assignee=args.assignee,
            detail=f"awaiting {args.assignee}; verdict on the next --check")
@@ -195,8 +181,6 @@ def cmd_run(args) -> int:
 
 def cmd_check(args) -> int:
     """Did the last canary finish? This is the half a job contract asserts."""
-    from ledger.fold import fold
-    from ledger.log import read_events
 
     try:
         last = json.loads(RESULT.read_text())

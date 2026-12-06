@@ -14,7 +14,7 @@ re-format.
 
 `now` is injected everywhere in these tests (a fixed epoch, `NOW`) so
 nothing here depends on the real wall clock, matching the pattern used by
-`jobs.checks` and `ledger.log` tests.
+`jobs.checks` tests.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from briefing.fact_table import (
     ledger_item_counts,
     write_facts,
 )
-from ledger.log import EventLog, read_events
+import taskledger
 
 # Fixed instant used everywhere `now` is injected -- arbitrary but stable,
 # so `computed_at` strings are reproducible across runs/timezones.
@@ -49,14 +49,11 @@ def _git(args: list[str], cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-def _mk_log(tmp_path: Path, space: Path, actor: str) -> EventLog:
-    return EventLog(
-        space,
-        actor,
-        keys_dir=tmp_path / "keys",
-        registry_path=tmp_path / "registry.yaml",
-        sign=False,
-    )
+def _switched(space: Path) -> Path:
+    """A space on the task ledger (its marker says `taskledger`)."""
+    (space / ".datacore").mkdir(parents=True, exist_ok=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    return space
 
 
 # --- Fact / AdapterCtx shapes -----------------------------------------------
@@ -176,7 +173,7 @@ def test_build_facts_adapter_returning_non_dict_is_isolated_not_a_crash(tmp_path
 
 
 def test_build_facts_default_adapters_on_empty_dir_produce_no_facts(tmp_path):
-    # No git repo, no ledger events dir under tmp_path: both default
+    # No git repo, no task ledger under tmp_path: both default
     # adapters (git_status_counts, ledger_item_counts) return {} honestly,
     # neither raises, so there's no _meta.adapter_errors fact either.
     facts = build_facts(tmp_path, now=NOW)
@@ -237,7 +234,7 @@ def test_git_status_counts_missing_dir_returns_empty(tmp_path):
 # --- ledger_item_counts -------------------------------------------------------
 
 
-def test_ledger_item_counts_missing_events_dir_returns_empty(tmp_path):
+def test_ledger_item_counts_space_not_on_the_task_ledger_returns_empty(tmp_path):
     space = tmp_path / "space"
     space.mkdir()
 
@@ -246,27 +243,32 @@ def test_ledger_item_counts_missing_events_dir_returns_empty(tmp_path):
     assert facts == {}
 
 
-def test_ledger_item_counts_mixed_statuses(tmp_path):
-    space = tmp_path / "space"
-    log = _mk_log(tmp_path, space, "actor1")
+def test_ledger_item_counts_switched_space_without_tasks_counts_zero(tmp_path):
+    space = _switched(tmp_path / "space")
 
-    log.append("item.create", {"id": "t1", "title": "One"})
-    log.append("item.claim", {"id": "t1"})
-    log.append("item.complete", {"id": "t1"})
+    facts = ledger_item_counts(AdapterCtx(root=space, now=NOW))
 
-    log.append("item.create", {"id": "t2", "title": "Two"})
-    log.append("item.claim", {"id": "t2"})
+    assert facts["items.total"].value == "0"
+    assert [k for k in facts if k.startswith("items.by_status.")] == []
 
-    log.append("item.create", {"id": "t3", "title": "Three"})
+
+def test_ledger_item_counts_mixed_states(tmp_path):
+    space = _switched(tmp_path / "space")
+    led = taskledger.Ledger(space, "actor1@host")
+
+    t1 = led.add("One")
+    led.set(t1, state="DONE")
+    t2 = led.add("Two")
+    led.set(t2, state="NEXT")
+    led.add("Three")
 
     facts = ledger_item_counts(AdapterCtx(root=space, now=NOW))
 
     assert facts["items.total"].value == "3"
-    assert facts["items.by_status.completed"].value == "1"
-    assert facts["items.by_status.claimed"].value == "1"
-    assert facts["items.by_status.created"].value == "1"
-    assert "items.by_status.verified" not in facts
-    assert "items.by_status.dismissed" not in facts
+    assert facts["items.by_status.DONE"].value == "1"
+    assert facts["items.by_status.NEXT"].value == "1"
+    assert facts["items.by_status.TODO"].value == "1"
+    assert "items.by_status.CANCELLED" not in facts
     for fact in facts.values():
         assert fact.source == "ledger_item_counts"
         assert fact.computed_at == EXPECTED_ISO
@@ -299,9 +301,8 @@ def test_write_facts_json_round_trip(tmp_path):
 # --- emit_facts -----------------------------------------------------------------
 
 
-def test_emit_facts_writes_one_metric_attest_per_fact_readable_via_read_events(tmp_path, monkeypatch):
-    monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
-    space = tmp_path / "space"
+def test_emit_facts_writes_one_metric_attest_per_fact_to_the_task_ledgers_log(tmp_path):
+    space = _switched(tmp_path / "space")
     facts = {
         "a.count": Fact(id="a.count", value="3", unit="count", source="stub_a", computed_at=EXPECTED_ISO),
         "b.count": Fact(id="b.count", value="5", unit="count", source="stub_b", computed_at=EXPECTED_ISO),
@@ -310,9 +311,10 @@ def test_emit_facts_writes_one_metric_attest_per_fact_readable_via_read_events(t
     emitted = emit_facts(facts, space, "actor1")
 
     assert emitted == 2
-    events = [e for e in read_events(space) if e.type == "metric.attest"]
-    assert len(events) == 2
-    payloads = {e.payload["id"]: e.payload for e in events}
+    entries = [e for e in taskledger.log_entries(space) if e["type"] == "metric.attest"]
+    assert len(entries) == 2
+    assert {e["writer"] for e in entries} == {taskledger.writer_here("actor1")}
+    payloads = {e["data"]["id"]: e["data"] for e in entries}
     assert payloads["a.count"] == {
         "metric": "fact",
         "id": "a.count",
@@ -329,10 +331,20 @@ def test_emit_facts_writes_one_metric_attest_per_fact_readable_via_read_events(t
     }
 
 
-def test_emit_facts_empty_dict_emits_nothing(tmp_path, monkeypatch):
-    monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
-    space = tmp_path / "space"
+def test_emit_facts_empty_dict_emits_nothing(tmp_path):
+    space = _switched(tmp_path / "space")
 
     emitted = emit_facts({}, space, "actor1")
 
     assert emitted == 0
+    assert list(taskledger.log_entries(space)) == []
+
+
+def test_emit_facts_refuses_a_space_not_on_the_task_ledger(tmp_path):
+    space = tmp_path / "space"
+    space.mkdir()
+    fact = Fact(id="a", value="1", unit="count", source="s", computed_at=EXPECTED_ISO)
+
+    with pytest.raises(ValueError):
+        emit_facts({"a": fact}, space, "actor1")
+    assert not (space / "log").exists()

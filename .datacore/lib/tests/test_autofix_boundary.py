@@ -294,13 +294,12 @@ def test_the_delegation_machinery_opts_out_in_the_real_manifest():
 # ── two stages when the repairer is elsewhere ─────────────────────────────────
 
 def _capture_delegation(monkeypatch, tmp_path, job, assignee=None):
-    """Run delegate() against fakes for the ledger, the actor, the repo and the manifest."""
+    """Run delegate() against a real task ledger in a scratch system space and fakes for the actor, the repo and
+    the manifest; return what was filed (the repair task, or {})."""
     import autofix
-    import ledger.policy
     import actor_identity
-    captured = {}
-    monkeypatch.setattr(ledger.policy, "guarded_append", lambda log, kind, payload: captured.update(payload))
-    monkeypatch.setattr(actor_identity, "this_actor", lambda: "winston")
+    import taskledger
+    monkeypatch.setattr(actor_identity, "this_actor", lambda *a, **k: "winston")
     monkeypatch.setattr(autofix, "contract_sha", lambda name, manifest: "abc")
     monkeypatch.setattr(autofix, "repo_for", lambda job, root: "datacore-one/datacore")
     roster = tmp_path / "infrastructure.yaml"
@@ -310,10 +309,13 @@ def _capture_delegation(monkeypatch, tmp_path, job, assignee=None):
                       "  mac: {kind: workstation, ledger_actors: [mac], access: {actor: mac}}\n")
     from jobs import awake
     monkeypatch.setattr(awake, "always_on", lambda m, r=None: m != "mac")
-    (tmp_path / "2-datacore" / ".datacore" / "events").mkdir(parents=True)
+    space = tmp_path / "2-datacore"
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
     state, why = autofix.delegate(job, ["f"], {"first_failed": "2026-09-22"}, root=tmp_path, roster=roster,
                                   assignee=assignee)
-    return state, why, captured
+    filed = [t for t in taskledger.state_of(space)[0].values() if str(t.get("key") or "").startswith("autofix:")]
+    return state, why, (filed[0] if filed else {})
 
 
 def test_a_repairer_on_another_machine_opens_a_pull_request_and_the_owner_merges(tmp_path, monkeypatch):
@@ -323,7 +325,8 @@ def test_a_repairer_on_another_machine_opens_a_pull_request_and_the_owner_merges
     failing machine's own agent repairs it, on that machine."""
     state, why, p = _capture_delegation(monkeypatch, tmp_path, _job("box-x", "box"), assignee="miles")
     assert state == "delegated", why
-    assert "--stage merged" in p["check"] and "--repo datacore-one/datacore" in p["check"] and f"--item {p['id']}" in p["check"]
+    assert "--stage merged" in p["check"] and "--repo datacore-one/datacore" in p["check"]
+    assert "--item autofix-box-x-" in p["check"]
     assert "do not merge" in p["body"] and "merge rights" not in p["body"]
     assert "then" not in p
 
@@ -331,11 +334,11 @@ def test_a_repairer_on_another_machine_opens_a_pull_request_and_the_owner_merges
 def test_a_mac_job_is_the_owners_and_no_agent_is_handed_it(tmp_path, monkeypatch):
     """Board D1, 2026-10-01: the owner's machine gets no automatic repair; the
     failure is a task for the owner (job_verify files it), and nothing is
-    written to the ledger."""
+    written to the task ledger."""
     state, why, p = _capture_delegation(monkeypatch, tmp_path, _job("mac-x", "mac"))
     assert state == "owner", why
     assert "boss" in why and "task" in why
-    assert p == {}, "an item was written for a job on the owner's machine"
+    assert p == {}, "a task was written for a job on the owner's machine"
 
 
 def test_a_nightshift_job_is_still_one_stage(tmp_path, monkeypatch):
@@ -381,11 +384,15 @@ def _one_drop(monkeypatch, closed_ms):
 
 
 def _verify_event(root, job, ok, ms):
-    import json
-    ev = root / "2-datacore" / ".datacore" / "events"; ev.mkdir(parents=True, exist_ok=True)
-    with (ev / "winston.jsonl").open("a") as fh:
-        fh.write(json.dumps({"actor": "winston", "hlc": f"{ms}.0000.winston",
-                             "payload": {"metric": "job.verify", "job": job, "ok": ok, "failures": []}}) + "\n")
+    """One job.verify verdict in the system space's task-ledger log, written at `ms`."""
+    import datetime
+    import taskledger
+    space = root / "2-datacore"
+    (space / ".datacore").mkdir(parents=True, exist_ok=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    at = datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).isoformat()
+    taskledger.Log(space, "winston@box", clock=lambda: at).write(
+        "metric.attest", {"metric": "job.verify", "job": job, "ok": ok, "failures": []})
 
 
 def test_a_dead_letter_whose_job_has_since_passed_is_history(tmp_path, monkeypatch):

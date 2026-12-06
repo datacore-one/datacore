@@ -4,8 +4,9 @@
 Run as a script cadence (`firm-journal-line`, templates/cadences/): the cadence
 runner starts it in the shared space with DATACORE_POLICY_PRINCIPAL set to the
 agent, so no model is asked. The line is built only from the cadence-run end
-events (`metric.attest`, metric `cadence.run`, phase `end`) the agent signed in
-every space's ledger that day, and says plainly when there were none.
+records (`metric.attest`, metric `cadence.run`, phase `end`) the agent's own
+writers wrote in every space's task-ledger log that day, and says plainly when
+there were none.
 
 It is written under one section of `journal/<date>.md` in the space it runs in.
 A rerun replaces that agent's line; nothing else on the page is touched.
@@ -27,24 +28,27 @@ SECTION = "## Agent day lines"
 MAX_NAMED = 3
 
 
-def _day_of(hlc: str) -> str | None:
+def _day_of(at: str) -> str | None:
+    """The UTC date of a log entry's ISO time."""
     try:
-        ms = int(str(hlc).split(".", 1)[0])
+        when = datetime.fromisoformat(str(at))
     except ValueError:
         return None
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).date().isoformat()
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc).date().isoformat()
 
 
 def _ended_runs(root: Path, actor: str, day: str) -> list[dict]:
-    from ledger.log import read_events
+    import taskledger
     runs = []
     for space in sorted(Path(root).glob("[0-9]*-*")):
-        if not (space / ".datacore").is_dir():
+        if not space.is_dir():
             continue
-        for ev in read_events(space):
-            p = ev.payload if isinstance(ev.payload, dict) else {}
-            if (ev.type == "metric.attest" and ev.actor == actor and p.get("metric") == "cadence.run"
-                    and p.get("phase") == "end" and _day_of(ev.hlc) == day):
+        for entry in taskledger.log_entries(space):
+            p = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+            if (entry.get("type") == "metric.attest" and taskledger.actor(entry["writer"]) == actor
+                    and p.get("metric") == "cadence.run" and p.get("phase") == "end" and _day_of(entry.get("at")) == day):
                 runs.append(p)
     return runs
 

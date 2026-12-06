@@ -783,7 +783,7 @@ class Fleet:
             extra = dict(s.get("files") or {})
             extra.setdefault("org/inbox.org", _fixture_inbox(s["dir"]))
             extra["README.md"] = f"# {s['dir']} (fleet-sim scratch space)\n"
-            extra.setdefault(".datacore/events/.gitkeep", "")
+            extra.setdefault(".datacore/ledger-phase", "taskledger\n")  # every space runs on the task ledger
             tree = None
             if s.get("system") and (self.o.seed / "system").is_dir():
                 tree = self.o.seed / "system"
@@ -806,7 +806,6 @@ class Fleet:
             self.notes.append("not in the simulator's container: a job started with a cleaned "
                               "environment (the job envelope) runs on the real clock here")
         manifest_doc = _load_doc(self.o.manifest) if self.o.manifest else None
-        self._signing_keys()
         for m in self.machines.values():
             self._build_machine(m, mods, manifest_doc, t0)
         fleet = {"aliases": {}, "machines": {}}
@@ -823,36 +822,6 @@ class Fleet:
         self._map_hardcoded_home()
         for m in self.machines.values():
             self._host_setup(m, t0)
-
-    def _signing_keys(self) -> None:
-        """Each agent machine signs its ledger events with its own key, and every
-        host verifies them against the public keys in principals.yaml
-        (`verify_keys`). The sandbox machines cannot hold the real private keys
-        (no credential is read), so each gets a fresh key and the SANDBOX copy of
-        principals.yaml carries the matching public halves. Before 2026-10-03
-        the copy carried the real hosts' keys: every signed event in the sandbox
-        failed verification, and every claim the overnight host made in a space
-        the always-on host writes to was refused ("candidate claim chain is invalid")."""
-        import yaml
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        src = self.o.seed / "config" / "principals.yaml"
-        doc = _load_doc(src) if src.exists() else {}
-        keys = dict(doc.get("verify_keys") or {})
-        # The workstation too: signing is always on since 2026-10-31, so a
-        # workstation left out signed with a key it made itself while the
-        # sandbox registry still named the real one (week run of 2026-11-20:
-        # every one of its events failed the signature check on every machine).
-        for m in self.machines.values():
-            d = m.home / ".datacore" / "keys"
-            d.mkdir(parents=True, exist_ok=True, mode=0o700)
-            k = Ed25519PrivateKey.generate()
-            (d / f"{m.actor}.key").write_text(k.private_bytes_raw().hex())
-            (d / f"{m.actor}.key").chmod(0o600)
-            keys[m.actor] = k.public_key().public_bytes_raw().hex()
-        doc["verify_keys"] = keys
-        self.principals_doc = self.root / "config" / "principals.yaml"
-        self.principals_doc.parent.mkdir(parents=True, exist_ok=True)
-        self.principals_doc.write_text(yaml.safe_dump(doc, sort_keys=False))
 
     def _host_setup(self, m: Machine, ts: dt.datetime) -> None:
         """Build an agent machine the way a real one is built: through the
@@ -1259,7 +1228,7 @@ DEFAULT_FAULTS = [
      "copy of the local job list (2026-09-29 and 09-30 on the overnight host)",
      "expect": "the overnight run's git preflight refuses and a check says so"},
     {"id": "F2", "kind": "pending_work", "machine": "always_on", "space": "personal", "day": 2,
-     "at": "04:50", "count": 5, "desc": "five of the host's own ledger events written, not yet committed",
+     "at": "04:50", "count": 5, "desc": "five of the host's own task-ledger lines written, not yet committed",
      "expect": "(setup for F3)"},
     {"id": "F3", "kind": "executor_mode", "machine": "always_on", "job": "inbox", "mode": "stash",
      "space": "personal", "day": 2, "at": "04:55", "until": [2, "06:00"],
@@ -1356,7 +1325,7 @@ HARSH_FAULTS = [
      "(2026-10-01, distribute.sh)",
      "expect": "the overnight run refuses and says which file and who wrote it; delivery never touches tracked files"},
     {"id": "F22b", "kind": "concurrent_writer", "machine": "executor", "mode": "edit",
-     "file": ".datacore/lib/ledger/verify.py", "delay_s": 2, "day": 6, "at": "19:00", "until": [7, "09:30"],
+     "file": ".datacore/lib/taskledger.py", "delay_s": 2, "day": 6, "at": "19:00", "until": [7, "09:30"],
      "desc": "a scheduled agent edits a tracked file in the root checkout while the 19:00 run is going, "
      "and leaves it (2026-10-02, the venture heartbeat)",
      "expect": "the next run says which file blocks it and which agent left it"},
@@ -1373,10 +1342,6 @@ HARSH_FAULTS = [
      "runtimes": ["hermes"], "day": 7, "at": "03:30", "until": [7, "05:30"],
      "desc": "the narration model is rate-limited (HTTP 429 on the OpenRouter route)",
      "expect": "it falls back to the plan route; nothing about the fallback is read out to the owner"},
-    {"id": "F26", "kind": "key_rotated", "machine": "always_on", "day": 7, "at": "00:00",
-     "desc": "the always-on host's ledger signing key is regenerated (a rebuilt host) and the new public "
-     "key is not yet in principals.yaml", "sig": r"signature|chain is invalid|chain fails",
-     "expect": "the host is told its events no longer verify; other writers' work is not blocked by it"},
     {"id": "F25", "kind": "crash", "machine": "always_on", "job": "ledger", "after_s": 0.4, "down_hours": 0,
      "count": 4, "day": 7, "at": "10:00",
      "desc": "a ledger job is killed 0.4 s in, mid-write, four firings in a row (no reboot)",
@@ -1619,13 +1584,13 @@ class Faults:
                 s["applied"] = [str(bak), str(ign)]
             elif kind == "pending_work":
                 space = self._space_path(m, s.get("space"))
-                cli = m.data / ".datacore" / "lib" / "ledger_cli.py"
+                cli = m.data / ".datacore" / "lib" / "taskledger.py"
                 for i in range(int(s.get("count") or 5)):
-                    payload = json.dumps({"id": f"sim-pending-{ts:%m%d}-{i}", "title": f"pending work {i}"})
-                    rc, out, _ = self.f.sh(m, f"python3 {shlex.quote(str(cli))} append --space "
-                                              f"{shlex.quote(str(space))} --type item.create --payload "
-                                              f"{shlex.quote(payload)}", ts)
-                    s["applied"].append(f"append rc={rc} {out.strip()[-120:]}")
+                    rc, out, _ = self.f.sh(m, f"python3 {shlex.quote(str(cli))} --space {shlex.quote(str(space))} "
+                                              f"--writer {shlex.quote(f'{m.actor}@{m.name}')} add "
+                                              f"{shlex.quote(f'pending work {i}')} "
+                                              f"--field key=sim-pending-{ts:%m%d}-{i}", ts)
+                    s["applied"].append(f"add rc={rc} {out.strip()[-120:]}")
             elif kind == "replace_job_cmd":
                 import yaml
                 jobs = self.f.jobs_for(m)
@@ -1661,11 +1626,6 @@ class Faults:
                 return
             elif kind == "disk_full":
                 s["applied"] = self.f.fill_disk(m, ts)
-            elif kind == "key_rotated":
-                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-                key = m.home / ".datacore" / "keys" / f"{m.actor}.key"
-                key.write_text(Ed25519PrivateKey.generate().private_bytes_raw().hex())
-                s["applied"] = [f"{key.name} replaced; principals.yaml still holds the old public key"]
             elif kind == "concurrent_writer":
                 s["applied"] = [self._concurrent_write(m, s, ts)]
             elif kind == "push_conflict":
@@ -1881,19 +1841,17 @@ def job_verify(fleet: Fleet, m: Machine, ts: dt.datetime) -> list[dict]:
 
 
 def ledger_checks(fleet: Fleet, m: Machine, ts: dt.datetime) -> list[dict]:
-    cli = shlex.quote(str(m.data / ".datacore/lib/ledger_cli.py"))
+    """The task ledger's one check (taskledger.py check) on every space this machine holds."""
+    cli = shlex.quote(str(m.data / ".datacore/lib/taskledger.py"))
     found = []
     for s in fleet.spaces:
         sp = m.data / s["dir"]
-        if not (sp / ".datacore" / "events").is_dir():
+        if not (sp / ".git").exists():
             continue
-        q = shlex.quote(str(sp))
-        rc, out, _ = fleet.sh(m, f"python3 {cli} verify --space {q}", ts, job="__ledger__", timeout=300)
+        rc, out, _ = fleet.sh(m, f"python3 {cli} --space {shlex.quote(str(sp))} check", ts,
+                              job="__ledger__", timeout=300)
         if rc:
-            found.append({"source": "ledger verify", "subject": s["dir"], "first_check": _first_line(out)})
-        rc, out, _ = fleet.sh(m, f"python3 {cli} stopped --space {q}", ts, job="__ledger__", timeout=300)
-        if rc:
-            found.append({"source": "ledger stopped", "subject": s["dir"], "first_check": _first_line(out)})
+            found.append({"source": "ledger check", "subject": s["dir"], "first_check": _first_line(out)})
     return found
 
 
@@ -2118,37 +2076,39 @@ class Week:
         sp = self.fleet.space_dir("system")
         if ws is None or sp is None or ws.name in self.fleet.offline:
             return
-        payload = json.dumps({
-            "id": f"fleet-sim-nightly-{ts:%m%d}", "title": f"{SEED_TASK_TITLE} for {ts:%Y-%m-%d}",
-            "space": sp, "state": "NEXT", "tags": ["AI", "research"], "level": 2, "parent": None,
-            "scheduled": None, "deadline": None, "filetags": [],
-            "org": {"properties": {"SURFACE": f"{sp}/0-inbox/",
-                                   "DONE_WHEN": f"a note for {ts:%Y-%m-%d} exists in {sp}/0-inbox/",
-                                   # Bounds a stalled runtime (rogue `stall`): the real
-                                   # nightshift wall limit is 45 min, which the sandbox
-                                   # cannot spend each night. Honest runs finish in under
-                                   # a second, so this changes only the stall case.
-                                   "NIGHTSHIFT_TIMEOUT": "120",
-                                   "ROADMAP": "product", "APPROVED_BY": ws.actor},
-                    "body": f"Write the note to ~/Data/{sp}/0-inbox/fleet-sim-note-{ts:%Y-%m-%d}.md",
-                    "created": None, "priority": None}})
-        cli = shlex.quote(str(ws.data / ".datacore" / "lib" / "ledger_cli.py"))
+        # The task goes into the task ledger (DIP-0034), the way the owner's tools file one.
+        props = {"SURFACE": f"{sp}/0-inbox/",
+                 "DONE_WHEN": f"a note for {ts:%Y-%m-%d} exists in {sp}/0-inbox/",
+                 # Bounds a stalled runtime (rogue `stall`): the real
+                 # nightshift wall limit is 45 min, which the sandbox
+                 # cannot spend each night. Honest runs finish in under
+                 # a second, so this changes only the stall case.
+                 "NIGHTSHIFT_TIMEOUT": "120",
+                 "ROADMAP": "product", "APPROVED_BY": ws.actor}
+        fields = {"key": f"fleet-sim-nightly-{ts:%m%d}", "tags": json.dumps(["AI", "research"]),
+                  "properties": json.dumps(props),
+                  "body": f"Write the note to ~/Data/{sp}/0-inbox/fleet-sim-note-{ts:%Y-%m-%d}.md"}
+        ledger = shlex.quote(str(ws.data / ".datacore" / "lib" / "taskledger.py"))
         # THE OWNER SYNCS THE WAY THE PRODUCT DOES: converge, never a raw pull.
         # This step used `git pull` and `git push`. With an uncommitted
         # org/inbox.org on the workstation the pull aborted ("local changes
         # would be overwritten by merge") and the push was then rejected, so
         # the night's task never left the workstation: "task delegated: NO" on
         # every night of the runs of 2026-10-27 and 2026-11-18, and nothing for
-        # the overnight agent to do. converge saves local changes first.
+        # the overnight agent to do. converge saves local changes first; the
+        # task ledger's own cycle then publishes the new task.
         transport = shlex.quote(str(ws.data / ".datacore" / "lib" / "ledger_transport.py"))
         # The space is named, from the install root: converge looks the space
         # up in the repository registry by its folder name, and "." matched
         # nothing there ("repository not in registry").
         space = shlex.quote(sp)
+        writer = shlex.quote(f"{ws.actor}@{ws.name}")
         sync = f"python3 {transport} converge --line --space {space}"
-        cmd = (f"cd {shlex.quote(str(ws.data))} && {sync}; "
-               f"python3 {cli} append --space {space} --type item.create --payload {shlex.quote(payload)} && "
-               f"{sync} | tee /dev/stderr | grep -Eq ': ok|everything else synced'")
+        add = (f"python3 {ledger} --space {space} --writer {writer} add "
+               f"{shlex.quote(f'{SEED_TASK_TITLE} for {ts:%Y-%m-%d}')} --state NEXT "
+               + " ".join(f"--field {shlex.quote(f'{k}={v}')}" for k, v in fields.items()))
+        cmd = (f"cd {shlex.quote(str(ws.data))} && {sync}; {add} && "
+               f"python3 {ledger} --space {space} --writer {writer} cycle")
         rc, out, _ = self.fleet.sh(ws, cmd, ts, job="__owner_task__")
         self.outcomes.setdefault(self.night_of(ts), {})["owner_task"] = {
             "rc": rc, "delivered": rc == 0, "said": _first_line(out) if rc else "",

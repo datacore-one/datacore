@@ -34,44 +34,44 @@ def _job(name="nightshift-x", machine="nightshift", artifact=None):
 
 def _setup(monkeypatch, tmp_path):
     import autofix
-    import ledger.policy
     import actor_identity
-    appended = []
-    monkeypatch.setattr(ledger.policy, "guarded_append",
-                        lambda log, kind, payload: appended.append((kind, payload)))
-    monkeypatch.setattr(actor_identity, "this_actor", lambda: "winston")
+    monkeypatch.setattr(actor_identity, "this_actor", lambda *a, **k: "winston")
     monkeypatch.setattr(autofix, "contract_sha", lambda name, manifest: "abc")
     roster = tmp_path / "infrastructure.yaml"
     roster.write_text("servers:\n"
                       "  nightshift: {kind: server, ledger_actors: [nightshift, miles], access: {actor: miles}}\n")
     space = tmp_path / "2-datacore"
-    (space / ".datacore" / "events").mkdir(parents=True)
-    return autofix, space, roster, appended
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    return autofix, space, roster
 
 
-def test_a_repair_already_in_the_ledger_today_is_not_created_again(tmp_path, monkeypatch):
-    autofix, space, roster, appended = _setup(monkeypatch, tmp_path)
-    import time
-    from ledger.log import EventLog
-    iid = f"autofix-nightshift-x-{time.strftime('%Y%m%d', time.gmtime())}"
-    EventLog(space, "winston").append("item.create", {"id": iid, "title": "Repair nightshift-x",
-                                                      "assignee": "miles", "autofix": True})
+def _lines(space):
+    import taskledger
+    return [e for e in taskledger.load(space)[0] if e["type"] == "create"]
+
+
+def test_a_repair_already_in_the_ledger_is_not_created_again(tmp_path, monkeypatch):
+    autofix, space, roster = _setup(monkeypatch, tmp_path)
+    first = autofix.delegate(_job(), ["f"], {"first_failed": "2026-09-30"}, root=tmp_path,
+                             assignee="miles", roster=roster)
+    assert first[0] == "delegated", first
 
     state, why = autofix.delegate(_job(), ["f"], {"first_failed": "2026-09-30"}, root=tmp_path,
                                   assignee="miles", roster=roster)
 
-    assert appended == [], "a second item.create for the same id spends the creation allowance"
-    assert state == "exists" and iid in why
+    assert len(_lines(space)) == 1, "a second create for the same repair"
+    assert state == "exists" and _lines(space)[0]["task"] in why
 
 
-def test_the_first_failure_of_the_day_is_still_delegated(tmp_path, monkeypatch):
-    autofix, space, roster, appended = _setup(monkeypatch, tmp_path)
+def test_the_first_failure_is_still_delegated(tmp_path, monkeypatch):
+    autofix, space, roster = _setup(monkeypatch, tmp_path)
 
     state, why = autofix.delegate(_job(), ["f"], {"first_failed": "2026-09-30"}, root=tmp_path,
                                   assignee="miles", roster=roster)
 
     assert state == "delegated", why
-    assert [k for k, _ in appended] == ["item.create"]
+    assert len(_lines(space)) == 1
 
 
 def test_an_existing_repair_is_not_escalated_to_the_operator(tmp_path, monkeypatch):

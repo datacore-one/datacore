@@ -13,12 +13,23 @@ LIB = Path(__file__).resolve().parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-from ledger.log import read_events  # noqa: E402
+import taskledger  # noqa: E402
+
+
+def switched_space(path):
+    """A space on the task ledger: its marker says `taskledger`."""
+    (path / ".datacore").mkdir(parents=True, exist_ok=True)
+    (path / taskledger.MARKER).write_text("taskledger\n")
+    return path
+
+
+def entries(space):
+    return list(taskledger.log_entries(space))
 
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
-    (tmp_path / "1-datafund" / ".datacore" / "events").mkdir(parents=True)
+    switched_space(tmp_path / "1-datafund")
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     monkeypatch.setenv("DATACORE_ACTOR", "data")
     import importlib, ledger_attest
@@ -30,11 +41,23 @@ def test_an_external_action_lands_in_the_ledger(root):
     tmp, mod = root
     h = mod.attest("x.post", ref="123", detail="hello world")
     assert h
-    evs = read_events(tmp / "1-datafund")
+    evs = entries(tmp / "1-datafund")
     assert len(evs) == 1
     e = evs[0]
-    assert e.type == "artifact.attest" and e.actor == "data"
-    assert e.payload["kind"] == "x.post" and e.payload["ref"] == "123"
+    assert e["type"] == "artifact.attest" and taskledger.actor(e["writer"]) == "data" and e["id"] == h
+    assert e["data"]["kind"] == "x.post" and e["data"]["ref"] == "123"
+    assert not (tmp / "1-datafund" / taskledger.DIR).exists(), "an attestation is a record, never a task"
+
+
+def test_a_space_not_on_the_task_ledger_is_not_written(tmp_path, monkeypatch):
+    """Only a space whose marker says `taskledger` is a ledger space now; an old events folder alone is not."""
+    (tmp_path / "1-datafund" / ".datacore" / "events").mkdir(parents=True)
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setenv("DATACORE_ACTOR", "data")
+    import importlib, ledger_attest
+    importlib.reload(ledger_attest)
+    assert ledger_attest.attest("x.post", ref="1") is None
+    assert not (tmp_path / "1-datafund" / "log").exists()
 
 
 def test_it_never_fails_the_caller(root):
@@ -50,8 +73,8 @@ def test_it_never_fails_the_caller(root):
 def test_detail_is_truncated(root):
     tmp, mod = root
     mod.attest("x.post", ref="1", detail="x" * 900)
-    e = read_events(tmp / "1-datafund")[0]
-    assert len(e.payload["detail"]) <= 280
+    e = entries(tmp / "1-datafund")[0]
+    assert len(e["data"]["detail"]) <= 280
 
 
 def test_actor_is_not_guessed_from_hostname(root, monkeypatch):
@@ -61,7 +84,7 @@ def test_actor_is_not_guessed_from_hostname(root, monkeypatch):
     import importlib
     importlib.reload(mod)
     mod.attest("x.post", ref="2")
-    assert read_events(tmp / "1-datafund")[-1].actor == "winston"
+    assert taskledger.actor(entries(tmp / "1-datafund")[-1]["writer"]) == "winston"
 
 
 # --- identity declaration (DIP-0044/0047) ------------------------------------
@@ -80,8 +103,7 @@ def declared(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".datacore").mkdir(parents=True)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
-    space = tmp_path / "spaces" / "5-plur"
-    (space / ".datacore" / "events").mkdir(parents=True)
+    space = switched_space(tmp_path / "spaces" / "5-plur")
 
     def write(text):
         (home / ".datacore" / "identity.env").write_text(text)
@@ -162,7 +184,7 @@ def test_ledger_path_is_appended_not_prepended(declared):
     write, _ = declared
     mod = write("DATACORE_ACTOR=data\n")
     before = list(sys.path)
-    mod._ensure_ledger_importable()
+    mod._ensure_taskledger_importable()
     added = [p for p in sys.path if p not in before]
     for p in added:
         assert sys.path.index(p) > 0
@@ -174,7 +196,7 @@ def test_spaces_live_only_under_data(tmp_path, monkeypatch):
     # must never select one again, even if such a directory reappears.
     home = tmp_path / "home"
     for root in ("Data", "spaces"):
-        (home / root / "5-plur" / ".datacore" / "events").mkdir(parents=True)
+        switched_space(home / root / "5-plur")
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
     monkeypatch.delenv("DATACORE_ROOT", raising=False)
     import importlib, ledger_attest, job_verify
@@ -195,8 +217,7 @@ def test_an_executor_writes_as_its_member_principal(tmp_path, monkeypatch):
     A writer a member principal declares is that member. A stranger is not."""
     import actor_identity, importlib, ledger_attest
     importlib.reload(ledger_attest)
-    sp = tmp_path / "2-space"
-    (sp / ".datacore" / "events").mkdir(parents=True)
+    sp = switched_space(tmp_path / "2-space")
     (sp / ".datacore" / "members.yaml").write_text("members:\n  - miles\n")
     reg = tmp_path / "principals.yaml"
     reg.write_text("principals:\n  miles:\n    kind: agent\n    writes_as: [miles, nightshift]\n")

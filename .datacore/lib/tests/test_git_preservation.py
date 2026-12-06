@@ -748,7 +748,9 @@ def test_relay_preserves_forked_history_without_reset_or_push(repo, monkeypatch,
 
 
 def test_relay_integrity_does_not_ignore_malformed_records(repo):
-    path = repo / '.datacore/events/agent.jsonl'; path.parent.mkdir(parents=True)
+    (repo / '.datacore').mkdir(exist_ok=True)
+    (repo / '.datacore/ledger-phase').write_text('taskledger\n')   # the space runs on the task ledger
+    path = repo / 'ledger/agent@host.jsonl'; path.parent.mkdir(parents=True)
     path.write_text('{malformed}\n')
     assert git_relay.ledger_forks(repo)
 

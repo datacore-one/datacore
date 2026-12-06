@@ -254,24 +254,19 @@ if(app.innerHTML.includes('href="javascript:')||!app.innerHTML.includes('https:/
 
 
 def generated_fixture(tmp_path, monkeypatch):
-    from ledger.log import EventLog, read_events
-    from ledger.fold import fold
-    from ledger.projector import project
-    from ledger.projection_state import STATE, base_document
-    import actor_identity
-    monkeypatch.setattr(actor_identity, 'this_actor', lambda **_: 'writer')
+    """A switched space whose next_actions.org is the task ledger's print, and a board built from it."""
+    import taskledger
+    from ledger_project_org import project_space
+    monkeypatch.setenv('DATACORE_LEDGER_WRITER', 'writer@host')
     space = tmp_path / '9-drill'
     (space / 'org').mkdir(parents=True)
     (space / '.datacore').mkdir()
-    (space / '.datacore/ledger-edit-protocol').write_text('1\n')
-    log = EventLog(space, 'writer')
-    log.append('item.create', {'id': 'one', 'title': 'original title', 'state': 'TODO', 'space': space.name,
-        'level': 1, 'tags': [], 'org': {'body': 'original body', 'properties': {}, 'priority': None}})
-    text = project(fold(read_events(space)), space=space.name).text
-    (space / 'org/next_actions.org').write_text(text)
-    (space / STATE).parent.mkdir(parents=True)
-    (space / STATE).write_text(base_document(text))
-    (space/'.datacore/ledger-phase').write_text('1\n')
+    (space / '.datacore/ledger-phase').write_text('taskledger\n')
+    # Created before the board's day (2026-09-12), as a task under review is.
+    taskledger.Ledger(space, 'writer@host', clock=lambda: '2026-08-01T10:00:00+00:00').append(
+        'create', 'one', {'title': 'original title', 'state': 'TODO', 'body': 'original body'})
+    led = taskledger.Ledger(space, 'writer@host')
+    project_space(space)
     source = space/'org/next_actions.org'
     output = tmp_path/'review.html'
     board.build(build_args(source, output))
@@ -280,84 +275,50 @@ def generated_fixture(tmp_path, monkeypatch):
     choices = {'board':'review', 'build':data['meta']['build'], 'decisions':{rid:{'choice':'someday', 'note':''}}}
     saved = tmp_path/'decisions.json';saved.write_text(json.dumps(choices))
     args = argparse.Namespace(board=str(output), decisions=str(saved), today='2026-09-12', someday_parent=None, dry_run=False, show=25)
-    return space, log, source, output, args
+    return space, led, source, output, args
 
 
-def test_generated_benching_has_wake_date_and_survives_projection(tmp_path, monkeypatch):
-    from ledger.fold import fold
-    from ledger.log import read_events
+def test_generated_benching_has_wake_date_and_survives_printing(tmp_path, monkeypatch):
+    import taskledger
     from ledger_project_org import project_space
     space, _, source, _, args = generated_fixture(tmp_path, monkeypatch)
     board.apply_cmd(args)
-    item = fold(read_events(space)).items['one']
-    assert item.payload['state'] == 'DEFERRED' and item.payload['scheduled']
-    assert item.status != 'dismissed'
+    task = taskledger.state_of(space)[0]['one']
+    assert task['state'] == 'DEFERRED' and task['scheduled']
     assert not source.with_name('someday.org').exists()
-    assert project_space(space).startswith('generated')
+    assert project_space(space).startswith('printed')
     assert 'DEFERRED original title' in source.read_text() and 'original body' in source.read_text()
 
 
 def test_new_ledger_state_cannot_be_changed_by_stale_board(tmp_path, monkeypatch):
-    from ledger.log import read_events
-    space, log, source, output, args = generated_fixture(tmp_path, monkeypatch)
-    log.append('item.update', {'id':'one', 'title':'A different reviewed meaning'})
-    before, events = source.read_bytes(), read_events(space)
+    import taskledger
+    space, led, source, output, args = generated_fixture(tmp_path, monkeypatch)
+    led.set('one', title='A different reviewed meaning')
+    before, lines = source.read_bytes(), taskledger.load(space)[0]
     with pytest.raises(ValueError, match='ledger'): board.apply_cmd(args)
-    assert source.read_bytes() == before and read_events(space) == events
+    assert source.read_bytes() == before and taskledger.load(space)[0] == lines
     assert not output.with_suffix('.applied.json').exists()
 
 
-def test_concurrent_ledger_edit_is_fenced_and_pending_is_not_replayed(tmp_path, monkeypatch):
-    from ledger.log import EventLog, read_events
-    from ledger.fold import fold
-    space, _, source, output, args = generated_fixture(tmp_path, monkeypatch)
-    before = source.read_bytes()
-    original = EventLog.append
-    def race(self, kind, payload):
-        if kind == 'item.update' and '_merge' in payload:
-            original(self, 'item.update', {'id':'one', 'state':'NEXT'})
-        return original(self, kind, payload)
-    monkeypatch.setattr(EventLog, 'append', race)
-    with pytest.raises(ValueError, match='concurrent ledger edit'): board.apply_cmd(args)
-    assert source.read_bytes() == before
-    item = fold(read_events(space)).items['one']
-    assert item.payload['state'] == 'NEXT' and item.edit_conflicts
-    count = len(read_events(space))
-    with pytest.raises(ValueError, match='interrupted'): board.apply_cmd(args)
-    assert len(read_events(space)) == count
-    assert json.loads(output.with_suffix('.applied.json').read_text())['pending']
-
-
 def test_generated_divergence_is_not_reviewable_as_current(tmp_path, monkeypatch):
-    space, log, source, output, args = generated_fixture(tmp_path, monkeypatch)
-    log.append('item.update', {'id':'one', 'title':'Changed remotely'})
+    space, led, source, output, args = generated_fixture(tmp_path, monkeypatch)
+    led.set('one', title='Changed remotely')
     before = output.read_bytes()
     with pytest.raises(ValueError, match='differ'): board.build(build_args(source, output))
     assert output.read_bytes() == before
 
 
 def test_a_current_file_with_a_header_and_old_closed_work_is_reviewable(tmp_path, monkeypatch):
-    """Every real Phase-1 file has both, and the builder refused every one.
-
-    The check compared the file with a bare `project(state)` -- a complete
-    replay, no authored header -- while the projector writes a one-day
-    retention window under the file's own #+ lines. Measured 2026-09-21: False
-    for all four spaces tried, with nothing out of date. The fixture above never
-    caught it because it was written with the same bare call.
-    """
-    import time as _time
-    from ledger_project_org import project_space
-    space, log, source, output, _ = generated_fixture(tmp_path, monkeypatch)
-    # an authored header, as org-mode users keep
-    source.write_text('#+TITLE: Drill\n#+TAGS: deep(d) quick(q)\n' + source.read_text())
-    # work closed well outside the retention day
-    old_ms = int((_time.time() - 5 * 86400) * 1000)
-    log.append('item.create', {'id': 'two', 'title': 'finished last week', 'state': 'TODO',
-                               'space': space.name, 'level': 1, 'tags': [],
-                               'org': {'body': '', 'properties': {}, 'priority': None}})
-    log.append('item.update', {'id': 'two', 'state': 'DONE', 'closed_at': old_ms})
-    assert project_space(space).startswith('generated')
+    """Every real printed list has both, and the builder once refused every one: it compared the file with a
+    bare replay, without the authored header or the one-day retention of closed work."""
+    import datetime as _dt
+    from ledger_project_org import HEADER_COPY, project_space
+    space, led, source, output, _ = generated_fixture(tmp_path, monkeypatch)
+    (space / HEADER_COPY).write_text('#+TITLE: Drill\n#+TAGS: deep(d) quick(q)\n')
+    old = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=5)).isoformat()
+    led.append('create', 'two', {'title': 'finished last week', 'state': 'DONE', 'closed': old})
+    assert project_space(space).startswith('printed')
     text = source.read_text()
-    assert text.startswith('#+TITLE: Drill')
+    assert '#+TITLE: Drill' in text and 'finished last week' not in text
     board.build(build_args(source, output))          # used to raise 'differ'
     assert output.exists()

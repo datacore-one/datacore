@@ -5,7 +5,7 @@ number a briefing shows must trace to a `Fact` built here, not asserted by
 an LLM. `build_facts` runs a list of adapters -- plain functions
 `AdapterCtx -> dict[str, Fact]` -- against one `root` directory and merges
 their outputs into a single fact dict, which `write_facts` persists to
-JSON and `emit_facts` records as ledger events for auditability.
+JSON and `emit_facts` records in the task ledger's log for auditability.
 
 Adapter isolation is the core safety property: one adapter raising must
 never abort the others (`_build_one` catches it and folds the adapter's
@@ -22,12 +22,11 @@ Two built-in adapters are provided and form the default list:
   `root` isn't a git repo at all) is treated as "nothing to report", not
   an error: it returns `{}` and never raises. Absence is honest here --
   a missing git fact is not the same claim as "zero dirty files".
-- `ledger_item_counts` -- folds `root`'s ledger events
-  (`ledger.log.read_events` + `ledger.fold.fold`) into per-status item
-  counts. A missing events directory returns `{}` (never ran ledger here,
-  as opposed to "ran ledger, found zero items"); an existing-but-empty
-  events directory legitimately produces `items.total` = "0" with no
-  per-status facts (every status count is zero).
+- `ledger_item_counts` -- reads `root`'s task ledger (`taskledger.state_of`)
+  into per-state task counts. A space not on the task ledger returns `{}`
+  (no ledger here, as opposed to "read the ledger, found zero tasks"); a
+  switched space with no tasks yet legitimately produces `items.total` = "0"
+  with no per-state facts.
 
 `Fact.value` is ALWAYS `str` -- even for counts (`str(count)`, never the
 raw `int`) -- because the renderer that will consume facts substitutes
@@ -53,8 +52,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from ledger.fold import fold
-from ledger.log import EventLog, read_events
 
 _GIT_TIMEOUT_SECONDS = 10
 
@@ -154,30 +151,28 @@ def git_status_counts(ctx: AdapterCtx) -> dict[str, Fact]:
 
 
 def ledger_item_counts(ctx: AdapterCtx) -> dict[str, Fact]:
-    """Item counts by status, folded from `ctx.root`'s ledger events.
+    """Task counts by state, read from `ctx.root`'s task ledger.
 
-    A missing events directory returns `{}` -- ledger was never consulted,
-    which is a different claim from "consulted it, found zero items". An
-    existing (possibly empty) events directory always yields at least
-    `items.total`; per-status facts (`items.by_status.<status>`) are
-    included only for statuses with a nonzero count.
+    A space not on the task ledger returns `{}` -- the ledger was never
+    consulted, which is a different claim from "consulted it, found zero
+    tasks". A switched space always yields at least `items.total`; per-state
+    facts (`items.by_status.<state>`) are included only for states with a
+    nonzero count.
     """
-    events_dir = ctx.root / ".datacore" / "events"
-    if not events_dir.exists():
+    import taskledger
+    if not taskledger.switched(ctx.root):
         return {}
-
-    from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-    state = authoritative_state(ctx.root)
+    tasks = taskledger.state_of(ctx.root)[0]
     computed_at = _computed_at(ctx.now)
 
     counts: dict[str, int] = {}
-    for item in state.items.values():
-        counts[item.status] = counts.get(item.status, 0) + 1
+    for task in tasks.values():
+        counts[task["state"]] = counts.get(task["state"], 0) + 1
 
     facts = {
         "items.total": Fact(
             id="items.total",
-            value=str(len(state.items)),
+            value=str(len(tasks)),
             unit="count",
             source="ledger_item_counts",
             computed_at=computed_at,
@@ -286,14 +281,17 @@ def write_facts(facts: dict[str, Fact], path: Path) -> None:
 
 
 def emit_facts(facts: dict[str, Fact], space_dir: Path, actor: str) -> int:
-    """Emit one `metric.attest` ledger event per fact, unsigned by default
-    (`EventLog`'s own default: explicit `sign=` wins, else
-    `DATACORE_LEDGER_SIGN=1`, else unsigned). Returns the count emitted.
+    """Write one `metric.attest` entry per fact to the space's task-ledger log
+    (`taskledger.Log`, writer `actor@machine`). Returns the count written.
+    A space not on the task ledger has no log: ValueError, nothing written.
     """
-    log = EventLog(space_dir, actor)
+    import taskledger
+    if not taskledger.switched(space_dir):
+        raise ValueError(f"{space_dir} does not run on the task ledger: there is no log to write facts to")
+    log = taskledger.Log(space_dir, taskledger.writer_here(actor))
     count = 0
     for fact in facts.values():
-        log.append(
+        log.write(
             "metric.attest",
             {
                 "metric": "fact",

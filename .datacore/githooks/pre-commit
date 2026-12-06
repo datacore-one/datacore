@@ -25,7 +25,7 @@ hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 data_root=$(dirname "$(dirname "$hook_dir")")
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-# LED-3: only EventLog-written ledger lines. The gate is taken from this hook's own
+# LED-3: the old event ledger is frozen history; nothing changes it. The gate is taken from this hook's own
 # checkout ($data_root), never from the repo being committed: on an agent's host
 # the hooks are the runner's and the repo (the agent's space, a blog) carries no
 # core scripts. Missing gate or missing python3 refuses the commit, naming what

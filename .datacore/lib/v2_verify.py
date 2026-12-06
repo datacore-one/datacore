@@ -111,77 +111,33 @@ def unlooked(rc: int, out: str) -> str:
 
 
 def spaces() -> list[Path]:
-    return [s.path for s in discover_spaces(ROOT)
-            if (s.path / ".datacore" / "events").is_dir()]
+    """Every space on the task ledger (its marker says `taskledger`)."""
+    import taskledger
+    return [s.path for s in discover_spaces(ROOT) if taskledger.switched(s.path)]
 
 
-# ── DIP-0034: event ledger substrate ────────────────────────────────────────
+# ── DIP-0034: the task ledger ───────────────────────────────────────────────
 def check_ledger(rep: Report, quick: bool) -> None:
+    """The task ledger's one check per space (taskledger.check): each writer's file and its log are whole,
+    chained and numbered without a gap, and nothing in them was changed. The old ledger's verifier, nonce
+    count and fork detector went with it on 6 December 2026; a writer file that shrank or changed against
+    the published copy is reported by the hourly cycle's sync."""
+    import taskledger
     sp = spaces()
     if not sp:
-        rep.add("0034", "hash chains", None, "no space carries an event log")
+        rep.add("0034", "hash chains", None, "no space on the task ledger")
         return
-    # A timeout is "could not tell", never "broken". 2-datacore's 20k events
-    # took 69 s on 2026-09-26 against a 60 s limit, and the check reported a
-    # chain that verified OK as broken -- a false FAIL the morning sweep then
-    # handed to Miles as a repair.
-    bad, slow = [], []
-    for i, s in enumerate(sp, 1):
-        rc, out = run([PY, str(LIB / "ledger_cli.py"), "verify", "--space", str(s)], 600)
-        # Exit 3: verify ran, but this machine cannot judge every event (a
-        # writer whose verify key it lacks) -- could not check, not broken (V5).
-        if unlooked(rc, out) or rc == 3:
-            slow.append(s.name)
-        elif rc != 0:
-            bad.append(s.name)
-        # Leave a progress breadcrumb after each space so that an OOM kill
-        # mid-verification at least records which spaces were checked.
-        if not _STDOUT_IS_TTY:
-            print(f"  DIP-0034 ledger verify: {i}/{len(sp)} ({s.name})", file=sys.stderr, flush=True)
-    ok = len(sp) - len(bad) - len(slow)
+    bad, unread = [], []
+    for s in sp:
+        try:
+            if taskledger.check(s):
+                bad.append(s.name)
+        except (OSError, ValueError):
+            unread.append(s.name)
+    ok = len(sp) - len(bad) - len(unread)
     detail = f"{ok}/{len(sp)} verify" + (f"; broken: {', '.join(bad)}" if bad else "") \
-        + (f"; not checked (timeout/crash/no key here): {', '.join(slow)}" if slow else "")
-    rep.add("0034", "hash chains", False if bad else (None if slow else True), detail)
-
-    # Per-actor nonces: seq must be dense and unique WITHIN each writer's file.
-    # This is the invariant that makes a merge a union — two actors both at
-    # seq 82 is correct and expected, like two Ethereum accounts at nonce 82.
-    import collections
-    dup = gap = 0
-    for f in ROOT.glob("[0-9]*-*/.datacore/events/*.jsonl"):
-        seqs = []
-        for line in f.read_text(errors="replace").splitlines():
-            if line.strip():
-                try:
-                    seqs.append(json.loads(line)["seq"])
-                except Exception:  # noqa: BLE001 - a torn line is not a nonce fault
-                    pass
-        if not seqs:
-            continue
-        dup += sum(1 for _, c in collections.Counter(seqs).items() if c > 1)
-        gap += sum(1 for i in range(max(seqs) + 1) if i not in set(seqs))
-    rep.add("0034", "per-actor nonces", dup == 0 and gap == 0,
-            f"{dup} duplicate, {gap} gapped")
-
-    # FORK CHECK. The nonce check above looks WITHIN one copy; a fork is a
-    # disagreement BETWEEN copies and has neither a gap nor a duplicate on
-    # either side. It broke in production on 2026-08-13 and was found only
-    # because git happened to produce a text conflict.
-    sys.path.insert(0, str(LIB))
-    try:
-        from ledger.fork import detect_all
-        reps = detect_all(ROOT)
-    except Exception as exc:  # noqa: BLE001
-        rep.add("0034", "no forked logs", None, f"detector unavailable: {exc}")
-    else:
-        forked = [r for r in reps if not r.clean]
-        unknown = [r for r in reps if r.reason]
-        checked = sum(r.checked for r in reps)
-        rep.add("0034", "no forked logs",
-                None if (unknown and not forked) else not forked,
-                f"{checked} event(s) agree with origin"
-                + (f"; FORKED: {', '.join(r.space for r in forked)}" if forked else "")
-                + (f"; {len(unknown)} unchecked" if unknown else ""))
+        + (f"; could not read here: {', '.join(unread)}" if unread else "")
+    rep.add("0034", "hash chains", False if bad else (None if unread else True), detail)
 
 
 # ── DIP-0035: job contracts ─────────────────────────────────────────────────
@@ -389,8 +345,8 @@ def check_writer_authorship(rep: Report) -> None:
 
     A per-writer chain is tamper-evident, not authenticated: any account that
     can push can append to any log. The principals registry binds each writer
-    log to the git identities that may commit to it (Miles commits the
-    executor's `nightshift.jsonl`; the owner commits `mac.jsonl`). Non-merge
+    (the actor of `ledger/<actor>@<machine>.jsonl` and `log/<actor>@<machine>/`)
+    to the git identities that may commit to it. Non-merge
     commits only — a merge that carries another writer's lines is a courier,
     not an author — and counted from 2026-09-05, the day this check began
     measuring. Two earlier autosave commits had carried another writer's log
@@ -406,10 +362,14 @@ def check_writer_authorship(rep: Report) -> None:
     if not principals():
         rep.add("0044", "writer logs authored by their principal", None, "principals.yaml absent or empty")
         return
+    import taskledger
     reviewed = _reviewed_commits()
     foreign, unbound, seen = [], set(), 0
-    for f in sorted(ROOT.glob("[0-9]*-*/.datacore/events/*.jsonl")):
-        space, writer = f.parts[-4], f.stem
+    # Each writer's own files: its task-ledger file and its log folder (DIP-0034).
+    owned = [(f, f.parts[-3], taskledger.writer_of(f)) for f in ROOT.glob(f"[0-9]*-*/{taskledger.DIR}/*.jsonl")]
+    owned += [(d, d.parts[-3], d.name) for d in ROOT.glob("[0-9]*-*/log/*") if d.is_dir()]
+    for f, space, writer_file in sorted(owned):
+        writer = taskledger.actor(writer_file)
         allowed = allowed_emails(writer)
         if not allowed:
             unbound.add(writer)
@@ -429,7 +389,7 @@ def check_writer_authorship(rep: Report) -> None:
                 continue  # a reviewed incident stays on the record in authorship-reviewed.yaml
             bad.add(email)
         if bad:
-            foreign.append(f"{space}/{writer} by {', '.join(sorted(bad))[:60]}")
+            foreign.append(f"{space}/{writer_file} by {', '.join(sorted(bad))[:60]}")
     ok = not foreign
     detail = f"{seen} log(s) checked" + (f"; unbound writer(s): {', '.join(sorted(unbound))}" if unbound else "")
     rep.add("0044", "writer logs authored by their principal", ok,

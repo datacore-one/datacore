@@ -255,18 +255,18 @@ def jobs() -> dict:
 
 
 def ledger() -> dict:
-    """The record itself: per space, how many writers and events, and does it verify.
+    """The record itself: per task-ledger space, how many writers and events, and does it verify (taskledger.check).
 
     The six conditions say whether the fleet DID its work; they say nothing about
     the thing the work is kept in. A ledger that stopped accepting events, or a
     space whose chain broke, would leave every condition green.
     """
+    import taskledger
     spaces, total_events, total_writers, failed = [], 0, 0, []
     for space in sorted(ROOT.glob("[0-9]*-*")):
-        events_dir = space / ".datacore" / "events"
-        if not events_dir.is_dir():
+        if not taskledger.switched(space):
             continue
-        logs = sorted(events_dir.glob("*.jsonl"))
+        logs = sorted((space / taskledger.DIR).glob("*.jsonl"))
         count = 0
         for log in logs:
             try:
@@ -274,17 +274,14 @@ def ledger() -> dict:
                     count += sum(1 for _ in handle)
             except OSError:
                 pass
-        try:
-            phase = (space / ".datacore" / "ledger-phase").read_text().strip()
+        try:  # the task ledger's one check: its writer files and the log beside it
+            verified = not taskledger.check(space)
         except OSError:
-            phase = "0"
-        ok, out = _run([sys.executable, str(LIB / "ledger_cli.py"), "verify", "--space", str(space)],
-                       timeout=120)
-        verified = ok and "OK" in out
+            verified = False
         if not verified:
             failed.append(space.name)
         spaces.append({"space": space.name, "writers": len(logs), "events": count,
-                       "phase1": phase == "1", "verified": verified})
+                       "phase1": True, "verified": verified})
         total_events += count
         total_writers += len(logs)
     return {"spaces": spaces, "events": total_events, "writers": total_writers,
