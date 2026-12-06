@@ -380,3 +380,26 @@ def test_a_change_to_a_file_the_sync_does_not_write_does_not_fail_the_run(fleet,
     assert rc == 0, state
     eps = _ids(_read(host / "episodes.yaml"))
     assert eps[-1] == f"EP-{100 + n['i']}", "the writer's episode was overwritten"
+
+
+def test_default_cli_prefers_a_runnable_user_install(tmp_path, monkeypatch):
+    """2026-11-19: /usr/local/bin/plur pointed into another user's 0750 home, so the
+    bare 'plur' fallback raised PermissionError and every run reported in_sync=false."""
+    monkeypatch.delenv("DATACORE_PLUR_CLI", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    cli = tmp_path / ".local" / "bin" / "plur"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o755)
+    assert pss._default_cli() == str(cli)
+
+
+def test_unrunnable_cli_is_a_clear_sync_error(tmp_path):
+    cli = tmp_path / "plur"
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o644)
+    state = {}
+    with pytest.raises(pss.SyncError, match="not executable by this user"):
+        pss._reindex(tmp_path, str(cli), state)
+    assert state["index"] == "failed"
