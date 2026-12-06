@@ -569,6 +569,8 @@ def cycle(repo, online=True, writer=None):
                 "warnings": []}
     stale = [f"the old ledger was written after the switch (a host still on an older core?): {c}"
              for c in old_ledger_writes(repo)]
+    for text in stale:  # in the space's own log, so every host and the health check see it (verification)
+        Log(repo, writer or writer_here()).write("warning", {"text": text})
     why = safe_to_sync(repo, online)
     if why:
         return {"synced": [], "refused": why, "problems": [], "warnings": stale}
@@ -792,8 +794,10 @@ def main(argv=None):
         print(json.dumps(state[args.task] if args.task else state, indent=1, sort_keys=True))
         return 0
     if args.cmd == "cycle":
-        out = cycle(repo)
+        out = cycle(repo, writer=args.writer)
         print(json.dumps(out, indent=1))
+        for w in out.get("warnings") or []:
+            print(f"WARNING: {w}", file=sys.stderr)
         return 1 if out["refused"] or out["problems"] else 0
 
     if args.cmd == "print":

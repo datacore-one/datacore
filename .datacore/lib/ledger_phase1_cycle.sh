@@ -134,6 +134,7 @@ sync_switched() {
   log="$STATE/phase1-converge-$name.log"
   if "$PY" "$LIB/taskledger.py" --space "$d" cycle > "$log" 2>&1; then
     rm -f "$STATE/phase1-converge-$name.failed"
+    grep '^WARNING: ' "$log" | sed "s/^/sync $name: /" || true  # also kept in the space's own log
     return 0
   fi
   echo "sync $name: FAILED (task ledger): $(grep -v '^[[:space:]]*$' "$log" | tail -3 | tr '\n' ' ') (see $log)"

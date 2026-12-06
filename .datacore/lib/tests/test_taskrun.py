@@ -796,3 +796,13 @@ def test_an_agent_edit_that_resends_an_existing_approval_does_not_reapprove(tmp_
     stand = Stand()
     go([tmp_path], stand)
     assert sorted(stand.calls) == [("Re-approved", False), ("Re-stamped", True)]
+
+
+def test_an_agent_cannot_approve_its_own_task_from_another_machine(tmp_path):
+    """Verification after 473d134f: the own-task rule compared writer names, so miles@mac could approve miles@dayshift's."""
+    t = L.Ledger(tmp_path, "miles@dayshift").add("Same agent, two machines", state="NEXT", tags=["AI"],
+                                                 assignee="miles", check="true")
+    L.Ledger(tmp_path, "miles@mac").set(t, approved_by="gregor")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Same agent, two machines", True)]

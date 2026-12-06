@@ -172,7 +172,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-        own = not is_person(who) and e["writer"] == made_by  # an agent's APPROVED_BY on a task it created
+        own = not is_person(who) and made_by is not None and who == L.actor(made_by)  # the same agent, any machine
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token

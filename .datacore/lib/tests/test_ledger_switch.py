@@ -836,6 +836,9 @@ def test_the_cycle_reports_an_older_host_writing_the_old_ledger_after_the_switch
     assert any("old ledger" in w for w in out["warnings"]) and out["problems"] == [], out
     again = L.cycle(space, writer="mac@mac")
     assert again["warnings"] == [] and again["problems"] == [], again
+    # seen by everyone, not only by whichever cycle ran first: one entry in the space's own log (verification)
+    found = [e for e in L.log_entries(space) if e["type"] == "warning"]
+    assert len(found) == 1 and "old ledger" in found[0]["data"]["text"], found
 
 
 def test_github_reconcile_keeps_a_change_printed_while_it_talked_to_github(tmp_path, monkeypatch):
@@ -884,3 +887,27 @@ def test_a_moved_capture_keeps_its_subtasks_and_the_parent_it_is_given(tmp_path)
     subs = sorted(t["title"] for t in s.values() if t.get("parent") == "cap-2")
     assert subs == ["Ask about the date", "Collect the receipts"], subs
     assert "Prepare the filing" not in inbox.read_text()
+
+
+def test_the_health_check_shows_an_old_ledger_warning_for_a_week(tmp_path):
+    """Verification after 473d134f: the S4 warning reached a log overwritten the next hour; the health check reads
+    the space's own log, and the space stays ok (a warning stops nothing)."""
+    import ledger_health as H
+    space = tmp_path / "2-datacore"
+    switch(space)
+    (space / ".datacore" / "config.yaml").write_text("{}\n")
+    L.Ledger(space, "gregor@mac").add("A task", state="NEXT")
+    L.Log(space, "box@box").write("warning", {"text": "the old ledger was written after the switch: abc123"})
+    rows = []
+    r = H.check(tmp_path, per_space=rows)
+    assert r["ok"] is True and rows == [("2-datacore", "ok; 1 warning this week: the old ledger was written after "
+                                                       "the switch: abc123")], rows
+
+
+def test_the_cycle_command_uses_the_writer_it_is_given(tmp_path, monkeypatch):
+    """Verification after 473d134f: `taskledger.py cycle` ignored --writer."""
+    space, origin, g = bare_and_clone(tmp_path)
+    seen = []
+    monkeypatch.setattr(L, "cycle", lambda repo, online=True, writer=None: seen.append(writer) or
+                        {"synced": [], "refused": "", "problems": [], "warnings": []})
+    assert L.main(["--space", str(space), "--writer", "mac@mac", "cycle"]) == 0 and seen == ["mac@mac"]
