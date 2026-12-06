@@ -162,3 +162,26 @@ def test_an_intact_fleet_still_reports_every_principal(fleet):
     jobs = latest_jobs(fleet, time.time())
 
     assert set(jobs) == {"worker", "bystander"}
+
+
+
+def test_a_broken_chain_does_not_veto_the_same_principals_intact_chain(fleet):
+    # Owner decision 2026-11-28 (option a): winston's main log in 2-datacore
+    # carries one record from 2026-11-05 signed with a key that is not his (a
+    # test run wrote into the real log). Voids are retired (DIP-0034) and a
+    # forward correction does not repair a signature, so that chain fails for
+    # ever and winston read "evidence unreadable" although his telemetry chain
+    # verifies. An attestation is still only used if its OWN chain verifies:
+    # the broken chain's attestations are dropped, never trusted.
+    registry = fleet / ".datacore/registry/principals.yaml"
+    registry.write_text(registry.read_text().replace(
+        "writes_as: [worker]", "writes_as: [worker, worker-old]"))
+    space = fleet / "1-work"
+    _attest(space, "worker", "worker-daily")      # intact chain
+    _tamper_attestation(space, "worker-old")      # the same principal's broken chain
+
+    jobs = latest_jobs(fleet, time.time(), principal="worker")
+
+    assert jobs["worker"]["worker-daily"].ok is True
+    assert "tampered" not in jobs["worker"], "a broken chain's attestation is not evidence"
+    assert "worker-old-daily" not in jobs["worker"]

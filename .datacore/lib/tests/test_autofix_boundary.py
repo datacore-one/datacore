@@ -428,3 +428,23 @@ def test_a_machine_no_agent_lives_on_is_refused_before_anything_is_written(tmp_p
                                   roster=_roster(tmp_path))
     assert state == "refused" and "elsewhere" in why and "hosts" in why
     assert not (tmp_path / "2-datacore").exists(), "a refusal must write nothing"
+
+
+def test_a_pull_request_repair_says_to_work_in_its_own_workspace():
+    # 2026-11-28, Miles on dayshift: told to open a pull request and nothing
+    # about where, the repairer branched in the live checkout and left it off
+    # main, and Miles stopped receiving updates. The claim runner now puts the
+    # checkout back; the instruction says the right place up front.
+    import types
+
+    import autofix
+
+    job = types.SimpleNamespace(name="fixture-job", machine="box",
+                                cmd="run-me.sh", schedule="0 * * * *")
+    body = autofix.repair_body(
+        job, ["~/x.log: regex did not match"], {"consecutive": 3},
+        stage="merged", repo="datacore-one/datacore", item_id="autofix-fixture-job-20261129")
+
+    assert "agent_workspace.py\" ensure" in body
+    assert "--task-id autofix-fixture-job-20261129" in body
+    assert "never switch branches in the live checkout" in body

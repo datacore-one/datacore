@@ -246,3 +246,66 @@ def test_a_plan_only_run_checks_nothing(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["ledger_claim.py"])
     ledger_claim.main(["--space", str(space), "--actor", "miles"])
     assert "verified" not in capsys.readouterr().out
+
+
+def _branch(repo):
+    return _git(repo, "symbolic-ref", "--short", "HEAD").strip()
+
+
+def test_an_agent_that_switches_the_live_checkout_is_put_back(tmp_path, capsys, monkeypatch):
+    # 2026-11-28, Miles on dayshift: a repair run checked out its own branch
+    # (`autofix-nightshift-ledger-invariants-20261121`) in the live checkout
+    # and left it there. Off main, every later pull failed and Miles silently
+    # stopped receiving updates. The branch and its commit are the agent's work
+    # and stay; the live checkout goes back to where the run found it.
+    space = _space(tmp_path, [
+        {"id": "a-switches", "title": "task", "check": "true"},
+        {"id": "b-next", "title": "task", "check": "true"},
+    ])
+    seen = []
+
+    def run(title, route, cwd, item_id="", hops=0, actor=""):
+        seen.append((item_id, _branch(cwd)))
+        if item_id == "a-switches":
+            _git(cwd, "checkout", "-q", "-b", "autofix-x")
+            (Path(cwd) / "fix.txt").write_text("fix\n")
+            _git(cwd, "add", "fix.txt")
+            _git(cwd, "commit", "-qm", "fix")
+        return True, "did it", {"executor": "fake", "model": "m", "cost_cents": 0, "duration_s": 0}
+    monkeypatch.setattr(ledger_claim, "run_task", run)
+    argv = sys.argv
+    sys.argv = ["ledger_claim.py", "--space", str(space), "--actor", "miles", "--execute"]
+    try:
+        ledger_claim.main()
+    finally:
+        sys.argv = argv
+    out = capsys.readouterr().out
+
+    assert _branch(space) == "main", out
+    assert seen == [("a-switches", "main"), ("b-next", "main")], out
+    assert "fix" in _git(space, "log", "--format=%s", "autofix-x"), "the agent's branch is kept"
+    assert "autofix-x" in out, "the run says it put the checkout back"
+
+
+def test_a_switched_checkout_with_uncommitted_changes_is_left_and_reported(tmp_path, capsys, monkeypatch):
+    # Someone else's uncommitted change was there before the run; the agent's
+    # branch switch carried it along. Moving the checkout again could lose it.
+    space = _space(tmp_path, [{"id": "a-switches", "title": "task", "check": "true"}])
+    (space / ".gitignore").write_text("changed\n")      # tracked, uncommitted, not the run's
+
+    def run(title, route, cwd, item_id="", hops=0, actor=""):
+        _git(cwd, "checkout", "-q", "-b", "autofix-x")
+        return True, "did it", {"executor": "fake", "model": "m", "cost_cents": 0, "duration_s": 0}
+    monkeypatch.setattr(ledger_claim, "run_task", run)
+    argv = sys.argv
+    sys.argv = ["ledger_claim.py", "--space", str(space), "--actor", "miles", "--execute"]
+    try:
+        rc = ledger_claim.main()
+    finally:
+        sys.argv = argv
+    out = capsys.readouterr().out
+
+    assert _branch(space) == "autofix-x", "uncommitted work is never moved or discarded"
+    assert (space / ".gitignore").read_text() == "changed\n"
+    assert "ATTENTION" in _status_line(out) and "autofix-x" in out, out
+    assert rc == 3
