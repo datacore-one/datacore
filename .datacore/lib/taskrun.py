@@ -1,0 +1,514 @@
+"""The overnight runner over the task ledger (DIP-0011, rewritten 2026-12). Wired to nothing until a space switches.
+
+Tonight's work is one query over each space's task ledger: open tasks assigned to this agent,
+held by nobody, not held for a person, due. Approved open AI tasks that say where the work lands
+and what done means are first assigned to the agent (owner, 17 November: the tag is enough).
+Each task is claimed, its attempt recorded, handed to the executor, checked, and given back:
+REVIEW on success, held for a person when the outcome is unknown. One run record per space.
+
+Approval (owner, 17 November) is read from who wrote what in the ledger: a person created the task
+or assigned it to this agent, or it carries an APPROVED_BY naming a person, at or after the last
+change to the work by anyone not a person. A repeat takes the approval of the occurrence it was
+copied from, as that stood at its close. Without approval the work runs as a plan only. Commits made
+during a task are never pushed: the space is held for a person (marker inside .git, see held_marker)
+and sits out until a person removes it. No space is synced off main or with unpushed work.
+
+    taskrun.py run --writer AGENT@MACHINE --space DIR [--space DIR ...] --executor NAME [--limit N]
+                   [--offline] [--today YYYY-MM-DD] [--people a,b]
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import taskledger as L
+
+OPEN = ("TODO", "NEXT")
+PRIORITY = {"A": 0, "B": 1, "C": 2}
+MAX_FAILURES = 3
+OUTSIDE_MAIN_OK = (L.DIR + "/", "log/")
+# What the work is. A change to any of these by someone who is not a person voids an earlier approval.
+CONTENT = {"title", "body", "check", "properties", "tags", "priority", "scheduled", "deadline", "parent",
+           "repeat", "surface", "done_when", "boundary", "context", "key_files"}
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def tags_of(t):
+    tags = t.get("tags") or []
+    return [x for x in tags.replace(",", ":").split(":") if x] if isinstance(tags, str) else list(tags)
+
+
+def order(t):
+    return (PRIORITY.get(t.get("priority"), len(PRIORITY)), t.get("scheduled") or "9999",
+            t.get("created") or "", t["id"])
+
+
+def free(t, today):
+    """Open, held by nobody, not held for a person, and due."""
+    return (t["state"] in OPEN and t["holder"] is None and not t.get("attempt")
+            and (not t.get("scheduled") or t["scheduled"][:10] <= today))
+
+
+def prop(t, name):
+    return t.get(name.lower()) or (t.get("properties") or {}).get(name.upper())
+
+
+def readable(state, refused):
+    """The tasks whose fields the runner can read; the others are named in `refused`, never fatal."""
+    out = []
+    for t in state.values():
+        try:
+            order(t), tags_of(t), free(t, "9999-12-31"), prop(t, "surface"), str(t.get("title"))
+            out.append(t)
+        except Exception:
+            refused.append(t["id"])
+    return out
+
+
+def query(state, agent, today, refused=None):
+    """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
+    return sorted((t for t in readable(state, [] if refused is None else refused)
+                   if t.get("assignee") == agent and free(t, today)), key=order)
+
+
+def safe(is_person):
+    """A roster that cannot be read counts nobody as a person (plan-only), never ends the run."""
+    def check(actor):
+        try:
+            return bool(actor) and bool(is_person(actor))
+        except Exception:
+            return False
+    return check
+
+
+def names_a_person(value, is_person):
+    """APPROVED_BY counts when it names a person: "gregor (2026-11-16, interactive session)" does, "winston" not."""
+    m = re.match(r"\s*([\w.-]+)", value) if isinstance(value, str) else None
+    return bool(m) and is_person(L.actor(m.group(1)))
+
+
+def create_of(events, task):
+    return next((e for e in events if e["task"] == task and e["type"] == "create"), None)
+
+
+def approved(events, task, is_person, agent=None, runner=None):
+    """See the module docstring; the reasons are in the tests' names (owner 17 November, reviews 6 December).
+    A repeat's chain is walked in a loop, oldest first, each occurrence as it stood when the next was made (F1)."""
+    chain = [task]
+    while True:
+        c = create_of(events, chain[-1])
+        source = (c.get("data") or {}).get("previous") if c else None
+        if not source or source in chain:
+            break
+        chain.append(source)
+    ok = False
+    for i in range(len(chain) - 1, 0, -1):
+        made = create_of(events, chain[i - 1])
+        ok = _approved([x for x in events if L.order(x) < L.order(made)], chain[i], is_person, agent, runner, ok)
+    return _approved(events, task, is_person, agent, runner, ok)
+
+
+def _approved(events, task, is_person, agent, runner, source_ok):
+    """Approved as the work now stands (owner, 17 November): a person created it or assigned it, or it carries
+    an APPROVED_BY naming a person, at or after the last change to what the work is by anyone not a person.
+    A create's author field counts only on a migration's create (independent review, 6 December). A person's
+    assignment counts only when it names this agent; any other writer's change of assignee voids, except the
+    runner taking approved work on itself. A repeat inherits `source_ok`, its source occurrence's approval at its
+    close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
+    approved_at = changed_at = None
+    for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
+        data, who = e.get("data") or {}, L.actor(e["writer"])
+        if e["type"] not in ("create", "set"):
+            continue
+        props = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+        token = data.get("approved_by") or props.get("APPROVED_BY")
+        if e["type"] == "create":
+            changed_at = i
+            if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
+                if source_ok and (e["writer"] == runner or is_person(who)):  # as it stood when it closed (T1)
+                    approved_at = i
+                continue
+            creator = data.get("author") if who == "migration" else who
+            if is_person(L.actor(creator) if isinstance(creator, str) else None):
+                approved_at = i
+        elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
+            changed_at = i
+        if names_a_person(token, is_person) or (e["type"] == "set" and is_person(who)
+                                                 and data.get("assignee") == agent and agent):
+            approved_at = i
+    return approved_at is not None and approved_at >= changed_at
+
+
+def adoptable(state, events, today, is_person):
+    """Open AI tasks nobody is assigned to, with a SURFACE and a DONE_WHEN, approved, naming no runner."""
+    return sorted((t for t in readable(state, [])
+                   if free(t, today) and not t.get("assignee") and not t.get("runner") and "AI" in tags_of(t)
+                   and prop(t, "surface") and prop(t, "done_when") and approved(events, t["id"], is_person)),
+                  key=order)
+
+
+def roster():
+    """Who is a person: the identity roster's principals of kind human. Unknown: nobody (plan-only)."""
+    try:
+        from actor_identity import principal_of
+        return lambda actor: bool(actor) and (principal_of(actor)[1] or {}).get("kind") == "human"
+    except Exception:
+        return lambda actor: False
+
+
+def lock_path(writer):
+    """The same place for a shell run and a scheduled one (the temp folder differs between them)."""
+    return Path.home() / ".cache" / "datacore" / f"taskrun-{writer}.lock"
+
+
+def refusals_path(writer):
+    """A refused run is noted here, not in the spaces' logs, which the running run is writing (third pass T5)."""
+    return lock_path(writer).with_suffix(".refused.log")
+
+
+@contextlib.contextmanager
+def one_run(writer):
+    """One run per writer at a time; a second one is refused, not queued."""
+    path = lock_path(writer)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as h:
+        try:
+            fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise BlockingIOError(f"another run of {writer} is in progress")
+        try:
+            yield
+        finally:
+            fcntl.flock(h, fcntl.LOCK_UN)
+
+
+# --- the main-branch check -------------------------------------------------------
+
+def git(space, *args):
+    """The ledger's git (timeout, no prompts): stdout, or None when it failed or the folder is missing."""
+    if not Path(space).is_dir():
+        return None
+    p = L.git(space, *args, check=False)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def main_ref(space):
+    return "refs/heads/main" if git(space, "rev-parse", "--verify", "-q", "refs/heads/main") else "HEAD"
+
+
+def guard(space):
+    """Where the space's branch, main and HEAD are before a task (None: not a git repository)."""
+    head = git(space, "rev-parse", "HEAD")
+    return head and {"branch": git(space, "rev-parse", "--abbrev-ref", "HEAD"),
+                     "main": git(space, "rev-parse", main_ref(space)), "head": head}
+
+
+def escaped(space, token):
+    """What changed in the space's history since `token`: a branch switch, or any path committed on main or
+    on HEAD. The runner commits nothing during a task, so every commit then is someone else's (re-review N4)."""
+    if not token:
+        return []
+    out = []
+    branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != token["branch"]:
+        out.append(f"switched branch to {branch}")
+    for base, ref in ((token["main"], main_ref(space)), (token["head"], "HEAD")):
+        for p in (git(space, "diff", "--name-only", f"{base}..{ref}") or "").splitlines():
+            if p and p not in out:
+                out.append(p)
+    return out
+
+
+def held_marker(space):
+    """Where a held space is marked: inside .git, so no job ever commits it. A person removes it after looking."""
+    gitdir = git(space, "rev-parse", "--absolute-git-dir")
+    return Path(gitdir) / "taskrun-held" if gitdir else Path(space) / ".datacore" / "taskrun-held"
+
+
+def safe_to_sync(space, online=True):
+    """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and
+    hold nothing unpushed beyond the ledger and the log (re-review N5)."""
+    if not git(space, "rev-parse", "HEAD"):
+        return ""
+    branch = git(space, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        return f"on branch {branch}, not main"
+    if not git(space, "remote", "get-url", "origin"):
+        return ""  # nothing to push to
+    if online:
+        git(space, "fetch", "-q", "origin")
+    if not git(space, "rev-parse", "--verify", "-q", "refs/remotes/origin/main"):
+        return "origin/main is unknown: cannot tell what a push would publish"
+    diff = git(space, "diff", "--name-only", "origin/main...HEAD")
+    if diff is None:  # unknown is not empty: nothing is pushed (verification G1)
+        return "cannot tell what is unpushed: the comparison with origin/main failed"
+    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
+    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
+
+
+def commit_log(space, writer):
+    """The run's own log file goes into the space's history with the ledger (sync commits only the ledger)."""
+    own = f"log/{writer}"
+    if git(space, "rev-parse", "HEAD") and (Path(space) / own).exists():
+        git(space, "add", "--", own)
+        if git(space, "diff", "--cached", "--quiet", "--", own) is None:
+            git(space, "commit", "-q", "-m", f"log: {writer}", "--", own)
+
+
+# --- one task ----------------------------------------------------------------------
+
+def check(space, command, timeout):
+    """The task's own done-check, run in the space: (passed, last line of output)."""
+    try:
+        p = subprocess.run(command, shell=True, cwd=space, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"check timed out after {timeout}s"
+    lines = (p.stdout + p.stderr).strip().splitlines()
+    return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
+
+
+def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today):
+    """Run one task. Returns (what happened, stop the run?)."""
+    tid, led, agent = task["id"], L.Ledger(space, writer), L.actor(writer)
+    out = {"task": tid, "space": str(space), "title": task["title"]}
+    if before_claim:
+        before_claim(space)
+    led.claim(tid)
+    now_ = L.state_of(space)[0][tid]
+    if now_["holder"] != writer:
+        return {**out, "outcome": "taken"}, False
+    if not (now_.get("assignee") == agent and free({**now_, "holder": None}, today)):  # changed since the query
+        led.release(tid)
+        return {**out, "outcome": "taken"}, False
+    plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
+    token = guard(space)
+    led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
+    try:
+        outcome, output = execute({**L.state_of(space)[0][tid], "space": str(space)}, plan_only, timeout)
+    except Exception as err:  # the process died, the executor raised: effects may have happened
+        outcome, output = "unknown", f"{type(err).__name__}: {err}"
+    out["plan_only"] = plan_only
+    out["output"] = str(output)[-2000:]  # the agent's answer, its end kept: that is where it names its files
+    moved = escaped(space, token)
+
+    def hold(why):
+        led.release(tid)  # the attempt stays set: the query skips it until a person clears it
+        return {**out, "outcome": "held", "why": why}
+
+    if moved:
+        return {**hold("commits on main, on HEAD or a branch switch, outside the ledger: " + ", ".join(moved[:5])), "escaped": moved}, False
+    if outcome == "limit":
+        return hold(f"usage limit: {str(output)[:300]}"), True
+    if outcome != "finished":
+        return hold(f"outcome unknown: {str(output)[:300]}"), False
+    if plan_only:
+        led.set(tid, state="WAITING", attempt=None, plan=str(output)[:4000],
+                waiting_for="approval: a person sets APPROVED_BY or assigns it to the agent, then NEXT"
+                            + (" (approving one occurrence of a repeating task approves the ones after it)"
+                               if task.get("series") else ""))
+        led.release(tid)
+        return {**out, "outcome": "plan"}, False
+    passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")  # none: a person confirms
+    if passed:
+        led.set(tid, state="REVIEW", attempt=None)
+        led.release(tid)
+        return {**out, "outcome": "review"}, False
+    failures = int(task.get("failures") or 0) + 1
+    fields = {"attempt": None, "failures": failures}
+    if failures >= MAX_FAILURES:
+        fields.update(state="WAITING", waiting_for=f"a person: the check failed {failures} times ({why})")
+    led.set(tid, **fields)
+    led.release(tid)
+    return {**out, "outcome": "failed", "why": why}, False
+
+
+def release_left_over(space, writer, rec):
+    """Tasks this writer still holds from a run that died: released, and held for a person by their attempt."""
+    led = L.Ledger(space, writer)
+    for t in L.state_of(space)[0].values():
+        if t["holder"] == writer:
+            if not t.get("attempt"):
+                led.set(t["id"], attempt="interrupted")
+            led.release(t["id"])
+            rec["released"].append(t["id"])
+
+
+# --- the run -----------------------------------------------------------------------
+
+def print_view(space, agent, today):
+    """org/nightshift.org: the query's result, printed read-only, replaced in one step."""
+    state = L.state_of(space)[0]
+    text = L.render({t["id"]: t for t in query(state, agent, today)},
+                    header=f"# The overnight queue for {agent}: open AI tasks assigned to it. Not edited by hand.")
+    path = Path(space) / "org" / "nightshift.org"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".nightshift.org.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
+        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True):
+    """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks."""
+    agent = L.actor(writer)
+    spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
+    today = today or now()[:10]
+    sync = sync or (lambda space: not L.sync(space, writer)["problems"])
+    is_person = safe(people or roster())
+    rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
+           "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
+    live, where, dirty = [], {}, set()
+
+    def write_records():
+        rec["plan_only"].sort()
+        rec["finished"] = now()
+        for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
+            here, exists = str(space), space.exists()
+            try:
+                problems, ids = (L.state_of(space)[1], set(L.state_of(space)[0])) if exists else ([], set())
+            except Exception as err:
+                problems, ids = [f"{type(err).__name__}: {err}"], set()
+            L.Log(space, writer).write("run", {
+                **{k: rec[k] for k in ("run", "started", "finished", "stopped")},
+                "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
+                "not_synced": here in rec["not_synced"], "problems": problems,
+                "tasks": [t for t in rec["tasks"] if t.get("space") == here],
+                **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
+                "released": [i for i in rec["released"] if i in ids]})
+
+    try:
+        lock = one_run(writer)
+        lock.__enter__()
+    except BlockingIOError as err:
+        rec["stopped"] = str(err)
+        with refusals_path(writer).open("a") as h:
+            h.write(f"{now()} {rec['run']} {', '.join(map(str, spaces))}: {err}\n")
+        return rec
+    try:
+        try:
+            for space in spaces:
+                why = ("held for a person: " + held_marker(space).read_text().strip()[:200]
+                       if held_marker(space).exists() else safe_to_sync(space, online))
+                try:
+                    ok = not why and sync(space)
+                except Exception as err:  # a space that cannot sync sits out; the others run
+                    ok, why = False, f"sync failed: {type(err).__name__}: {err}"
+                if ok:
+                    live.append(space)
+                else:
+                    rec["sat_out"].append(str(space))
+                    rec["why_sat_out"][str(space)] = why or "sync failed"
+            for space in live:
+                release_left_over(space, writer, rec)
+            for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
+                state, events = L.state_of(space)[0], L.load(space)[0]
+                mine = [t for t in readable(state, []) if t.get("assignee") == agent and t["state"] in OPEN]
+                for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
+                    L.Ledger(space, writer).set(t["id"], assignee=agent)
+                    rec["adopted"].append(t["id"])
+                    where[t["id"]] = str(space)
+            picked = []
+            for space in live:
+                refused = []
+                picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused)]
+                rec["refused"] += refused
+                where.update({tid: str(space) for tid in refused})
+            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
+                if space in dirty:  # held for a person: nothing more runs on whatever the agent left
+                    continue
+                try:
+                    result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
+                                       guard, escaped, before_claim, today)
+                except Exception as err:  # never let one task end the night
+                    result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
+                                    "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
+                if result.get("escaped"):
+                    dirty.add(space)
+                    held_marker(space).parent.mkdir(parents=True, exist_ok=True)
+                    held_marker(space).write_text(f"{now()} {rec['run']} task {task['id']}: {result['why']}\n")
+                rec["tasks"].append(result)
+                where[task["id"]] = str(space)
+                if result.get("outcome") == "plan":
+                    rec["plan_only"].append(task["id"])
+                if stop:
+                    rec["stopped"] = "usage limit"
+                    break
+            for space in live:
+                print_view(space, agent, today)
+        finally:
+            for space in live:
+                why = "held for a person" if space in dirty else safe_to_sync(space, online)
+                if why:
+                    rec["not_synced"].append(str(space))
+                    rec["why_sat_out"].setdefault(str(space), why)
+            write_records()
+        for space in live:
+            if str(space) in rec["not_synced"]:  # never push what a person has not seen
+                continue
+            try:
+                commit_log(space, writer)
+                sync(space)
+            except Exception:
+                pass
+    finally:
+        lock.__exit__(None, None, None)
+    return rec
+
+
+# --- command line --------------------------------------------------------------------
+
+def standin(task, plan_only, timeout):
+    """The executor stand-in, for tests and a dry look."""
+    return "finished", f"stand-in ran {task['title']!r} (plan only: {plan_only})"
+
+
+def claude_code(writer):
+    """The real agent (lib/executors), through taskrun_agent. Its spend goes to the task's space log."""
+    import taskrun_agent
+    from executors import get_executor
+    return taskrun_agent.live(get_executor("claude-code"), str(taskrun_agent.ROOT), None,
+                              spent=lambda s: L.Log(s.pop("space"), writer).write("spend", s))
+
+
+EXECUTORS = {"standin": lambda writer: standin, "claude-code": claude_code}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="taskrun", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--writer", default=os.environ.get("DATACORE_LEDGER_WRITER"), required=False)
+    r.add_argument("--space", action="append", required=True)
+    r.add_argument("--limit", type=int, default=20)
+    r.add_argument("--offline", action="store_true", help="do not sync (tests, a dry look)")
+    r.add_argument("--executor", choices=sorted(EXECUTORS), required=True)
+    r.add_argument("--today")
+    r.add_argument("--people", help="comma-separated actors counted as people (default: the identity roster)")
+    a = ap.parse_args(argv)
+    if not a.writer:
+        print("a writer is required: --writer actor@machine or $DATACORE_LEDGER_WRITER", file=sys.stderr)
+        return 1
+    missing = [s for s in a.space if not Path(s).is_dir()]
+    if missing or a.limit < 1:
+        print(f"refused: {'no such space: ' + ', '.join(missing) if missing else '--limit must be at least 1'}",
+              file=sys.stderr)
+        return 1
+    people = set(a.people.split(",")).__contains__ if a.people else None
+    rec = run(a.space, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
+              sync=(lambda space: True) if a.offline else None, online=not a.offline)
+    print(json.dumps(rec, indent=1))
+    return 2 if (rec["stopped"] or "").startswith("another run") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

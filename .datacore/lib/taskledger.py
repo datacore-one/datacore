@@ -29,6 +29,7 @@ FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"} 
 LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
+RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
 
 
 def sha(line):
@@ -96,6 +97,8 @@ def parse(text, writer, need=LEDGER_FIELDS):
             return events, [f"{writer} line {i}: missing fields"]
         if e["writer"] != writer:
             return events, [f"{writer} line {i}: written by {e['writer']}"]
+        if not isinstance(e.get("data") or {}, dict):
+            return events, [f"{writer} line {i}: data is not a mapping"]
         if e["prev"] != prev:
             return events[:-1], [f"{writer} line {i}: chain broken (line {i - 1} or {i} was changed)"]
         if e["n"] != i:
@@ -311,9 +314,10 @@ class Ledger:
         event = self.append("set", task, fields)
         rule = before and {**before, **fields}.get("repeat")
         if rule and before["state"] not in CLOSING and before.get("scheduled"):
-            keep = {k: v for k, v in before.items() if k not in FIXED | {"state", "title", "scheduled"}}
+            keep = {k: v for k, v in {**before, **fields}.items()  # a run's bookkeeping stays with this occurrence
+                    if k not in FIXED | RUN | {"state", "title", "scheduled"} and v is not None}
             self.add(before["title"], scheduled=next_date(before["scheduled"], rule, self.now()[:10]),
-                     **{**keep, "series": before.get("series") or task})
+                     **{**keep, "series": before.get("series") or task, "previous": task})
         return event
 
     def claim(self, task):
@@ -323,6 +327,8 @@ class Ledger:
         return self.append("release", task, {})
 
     def append(self, kind, task, data, event_id=None):
+        if not isinstance(data, dict):
+            raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         text = self.path.read_text() if self.path.exists() else ""
         if text != complete(text):  # a crash left half a line: drop it
@@ -383,9 +389,17 @@ class Log:
 
 # --- transport: plain git ------------------------------------------------------
 
-def git(repo, *args, check=True):
-    p = subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=repo,
-                       capture_output=True, text=True)
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}  # never wait on a prompt
+
+
+def git(repo, *args, check=True, timeout=120):
+    """Every git call of the ledger and the runner: a timeout, and no password, passphrase or host-key prompt."""
+    cmd = ["git", "-c", "commit.gpgsign=false", *args]
+    try:
+        p = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=timeout,
+                           env={**os.environ, **GIT_ENV})
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
     if check and p.returncode:
         raise RuntimeError(f"git {' '.join(args)}: {p.stderr.strip()}")
     return p
