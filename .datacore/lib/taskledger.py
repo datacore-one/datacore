@@ -14,6 +14,7 @@ every line says who wrote it. A change the rules refuse is still written (files 
 grow), reported on stderr, and the command exits 2.
 """
 import datetime
+import contextlib
 import hashlib
 import json
 import os
@@ -159,6 +160,22 @@ def writer_here(actor=None):
         from actor_identity import this_actor
         actor = this_actor(strict=True)
     return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
+
+
+@contextlib.contextmanager
+def _locked(path):
+    """One writer file is appended by one process at a time on this host (review B1: concurrent appends broke the
+    chain). The lock lives outside the repository, at one place for every process of this user."""
+    import fcntl
+    key = hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:32]
+    lock = Path.home() / ".cache" / "datacore" / "locks" / f"{key}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("w") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(h, fcntl.LOCK_UN)
 
 
 def switched(repo):
@@ -371,20 +388,21 @@ class Ledger:
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        text = self.path.read_text() if self.path.exists() else ""
-        if text != complete(text):  # a crash left half a line: drop it
-            text = complete(text)
-            self.path.write_text(text)
-        rows = text.splitlines()
-        event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
-                 "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
-                 "at": self.now(), "type": kind, "task": task, "data": data}
-        if event["task"] is None:  # a new task is named after its create event
-            event["task"] = task_id(event)
-        with self.path.open("a") as h:
-            h.write(dump(event) + "\n")
-            h.flush()
-            os.fsync(h.fileno())
+        with _locked(self.path):
+            text = self.path.read_text() if self.path.exists() else ""
+            if text != complete(text):  # a crash left half a line: drop it
+                text = complete(text)
+                self.path.write_text(text)
+            rows = text.splitlines()
+            event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
+                     "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
+                     "at": self.now(), "type": kind, "task": task, "data": data}
+            if event["task"] is None:  # a new task is named after its create event
+                event["task"] = task_id(event)
+            with self.path.open("a") as h:
+                h.write(dump(event) + "\n")
+                h.flush()
+                os.fsync(h.fileno())
         return event
 
 
@@ -416,15 +434,18 @@ class Log:
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = path.read_text() if path.exists() else ""
-        if text != complete(text):  # a crash left half a line: drop it
-            path.write_text(complete(text))
-        rows = complete(text).splitlines()
-        entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
-                 "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
-                 "task": task, "ref": ref, "data": data}
-        with path.open("a") as h:
-            h.write(dump(entry) + "\n")
+        with _locked(path):
+            text = path.read_text() if path.exists() else ""
+            if text != complete(text):  # a crash left half a line: drop it
+                path.write_text(complete(text))
+            rows = complete(text).splitlines()
+            entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
+                     "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
+                     "task": task, "ref": ref, "data": data}
+            with path.open("a") as h:
+                h.write(dump(entry) + "\n")
+                h.flush()
+                os.fsync(h.fileno())
         return entry
 
 

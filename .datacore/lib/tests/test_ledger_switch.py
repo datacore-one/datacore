@@ -565,3 +565,31 @@ def test_a_folder_that_is_not_a_git_repository_is_never_synced_and_nothing_is_mo
     r = L.sync(tmp_path, "miles@mac")
     assert r["problems"] and not (tmp_path / "ledger-refused").exists()
     assert "Stays where it is" in (tmp_path / L.DIR / "gregor@mac.jsonl").read_text()
+
+
+# --- found by the phase E review (6 December 2026), each written before its fix ---------------------
+
+def _adds(repo, n, start):
+    import taskledger as T
+    led = T.Ledger(repo, "mac@mac")
+    for i in range(n):
+        led.add(f"task {start + i}", state="NEXT")
+
+
+def _logs(repo, n, start):
+    import taskledger as T
+    log = T.Log(repo, "mac@mac")
+    for i in range(n):
+        log.write("note", {"i": start + i})
+
+
+def test_concurrent_writes_by_one_writer_never_corrupt_its_file(tmp_path):
+    """B1: four processes writing as one writer at once left 0 of 80 tasks readable."""
+    import multiprocessing as mp
+    ctx = mp.get_context("spawn")
+    for target in (_adds, _logs):
+        procs = [ctx.Process(target=target, args=(str(tmp_path), 20, k * 100)) for k in range(4)]
+        [p.start() for p in procs]
+        [p.join() for p in procs]
+    assert len(L.state_of(tmp_path)[0]) == 80 and L.check(tmp_path) == []
+    assert len(list(L.log_entries(tmp_path))) == 80
