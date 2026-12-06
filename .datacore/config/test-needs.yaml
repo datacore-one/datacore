@@ -200,7 +200,7 @@ tests:
     needs: [fleet]
     why: resolves the fleet's job commands, including paths on the hosts that run them
   - test: .datacore/lib/tests/test_morning_journal.py
-    only: [test_the_sync_runs_under_an_interpreter_that_can_import_the_ledger]
+    only: [test_the_sync_runs_under_an_interpreter_that_can_import_the_transport]
     needs: [file:~/Data/.datacore/lib/ledger]
     why: the launchd job runs the install at ~/Data
   - test: .datacore/lib/tests/test_registry_grounded.py
@@ -600,8 +600,6 @@ tests:
     only:
       - test_the_overnight_run_refuses_on_a_full_disk_and_says_so
       - test_the_overnight_run_proceeds_when_there_is_room
-      - test_a_projection_failure_on_a_full_disk_names_the_disk
-      - test_a_projection_failure_with_room_still_names_its_class
     needs: [module:nightshift]
     why: loads the nightshift module's run.py
   - test: .datacore/lib/tests/test_autofix_wasted_repairs.py

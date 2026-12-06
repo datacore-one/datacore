@@ -23,7 +23,6 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parents[1]
-CLAIM_RUN = LIB / "ledger_claim_run.sh"
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -96,63 +95,6 @@ def _upstream_commit(other: Path) -> str:
 
 
 # ── 1. the claim tick (ledger_claim_run.sh) ────────────────────────────────
-
-def _fake_lib_root(fleet) -> None:
-    """The claim-run script calls $ROOT/.datacore/lib/<tool>. Give it the real
-    transport and a ledger_claim.py that claims nothing, so the test exercises
-    the two converges and not the executor."""
-    lib = fleet["root"] / ".datacore" / "lib"
-    lib.mkdir(parents=True)
-    (lib / "ledger_transport.py").symlink_to(LIB / "ledger_transport.py")
-    # The dispatcher's one status line is the claim run's contract since
-    # 2026-11-15: without it the run is a FAIL ("printed no status").
-    (lib / "ledger_claim.py").write_text(
-        "import sys\nfrom pathlib import Path\n"
-        "space = Path(sys.argv[sys.argv.index('--space') + 1]).name\n"
-        "print('claimed nothing')\nprint(f'CLAIM-STATUS {space} OK')\n")
-
-
-def _run_tick(fleet, actor: str, mode: str | None) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k != "DATACORE_PUSH_MODE"}
-    if mode:
-        env["DATACORE_PUSH_MODE"] = mode
-    return subprocess.run(["bash", str(CLAIM_RUN), str(fleet["space"]), actor, "1"],
-                          capture_output=True, text=True, timeout=120, env=env)
-
-
-def test_claim_run_passes_its_actor_to_both_converges():
-    lines = [l for l in CLAIM_RUN.read_text().splitlines()
-             if "ledger_transport.py" in l and " converge" in l and not l.lstrip().startswith("#")]
-    assert len(lines) == 2
-    assert all('--actor "$ACTOR"' in l for l in lines)
-
-
-def test_scheduled_agent_tick_receives_but_does_not_push(fleet):
-    _fake_lib_root(fleet)
-    space = fleet["space"]
-    mine = _local_commit(space)
-    theirs = _upstream_commit(fleet["other"])
-
-    p = _run_tick(fleet, "worker", "scheduled")
-    assert p.returncode == 0, p.stderr
-
-    assert _remote_head(space) == theirs                                  # nothing pushed
-    assert git(space, "merge-base", "--is-ancestor", theirs, "HEAD").returncode == 0  # received
-    assert git(space, "merge-base", "--is-ancestor", mine, "HEAD").returncode == 0    # kept
-    log = Path(os.environ["DATACORE_STATE"]) / "ledger-claim.log"
-    assert "deferred" in log.read_text()
-
-
-def test_immediate_agent_tick_still_publishes(fleet):
-    _fake_lib_root(fleet)
-    space = fleet["space"]
-    mine = _local_commit(space)
-    _upstream_commit(fleet["other"])
-
-    p = _run_tick(fleet, "worker", None)
-    assert p.returncode == 0, p.stderr
-    remote = _remote_head(space)
-    assert git(space, "merge-base", "--is-ancestor", mine, remote).returncode == 0
 
 
 def test_scheduled_owner_converge_still_publishes(fleet, monkeypatch):

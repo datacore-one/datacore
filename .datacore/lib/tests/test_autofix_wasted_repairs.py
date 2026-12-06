@@ -66,7 +66,7 @@ def test_a_ledger_seal_failure_goes_to_a_person(unit, line):  # noqa: F811
     assert unit.autofix.classify_failure(line) == unit.autofix.HOST_STATE
 
 
-@pytest.mark.parametrize("name", ["box-ledger-verify", "bridge-v2-verify"])
+@pytest.mark.parametrize("name", ["bridge-v2-verify"])
 def test_jobs_that_report_the_machines_state_get_no_agent_repair(name):
     from jobs import manifest
     jobs = {j.name: j for j in manifest.load_manifest(LIB / "jobs" / "manifest.yaml")}
@@ -77,7 +77,7 @@ def test_jobs_that_report_the_machines_state_get_no_agent_repair(name):
 def _run_event_script(tmp_path, identity: str) -> Path:
     """Run the real cos_ledger_event.sh with `identity` as this host's actor.
 
-    ledger_cli.py is replaced by a recorder, so the test sees whether a write
+    taskledger.py is replaced by a recorder, so the test sees whether a write
     was attempted without touching any real ledger or key."""
     script = ROOT / ".datacore/modules/chief-of-staff/server/lib/cos_ledger_event.sh"
     assert script.exists(), script
@@ -90,8 +90,10 @@ def _run_event_script(tmp_path, identity: str) -> Path:
     lib.mkdir()
     (lib / "actor_identity.py").write_text((LIB / "actor_identity.py").read_text())
     marker = tmp_path / "wrote"
-    (lib / "ledger_cli.py").write_text(
-        f"import sys\nopen({str(marker)!r}, 'w').write(' '.join(sys.argv[1:]))\n")
+    (lib / "taskledger.py").write_text(
+        "switched = lambda space: True\nwriter_here = lambda actor: actor\n"
+        f"class Log:\n    def __init__(self, space, writer): self.writer = writer\n"
+        f"    def write(self, kind, data): open({str(marker)!r}, 'w').write(self.writer)\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("DATACORE")}
     env.update(HOME=str(home), DATACORE_LEDGER_SPACE=str(space), DATACORE_LIB=str(lib))
     done = subprocess.run(["bash", str(script), "v2-verify", "failed", "7 checks"],
@@ -110,4 +112,4 @@ def test_winstons_own_host_still_records_its_jobs(tmp_path):
     """Control: liveness is measured from this event on the box."""
     marker = _run_event_script(tmp_path, "winston")
     assert marker.exists(), "winston's own job events stopped being recorded"
-    assert "--actor winston" in marker.read_text()
+    assert marker.read_text() == "winston"

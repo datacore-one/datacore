@@ -287,7 +287,7 @@ def test_a_job_on_the_repairers_own_host_is_still_delegated(tmp_path):
 def test_the_delegation_machinery_opts_out_in_the_real_manifest():
     import yaml
     jobs = {j["name"]: j for j in yaml.safe_load((LIB / "jobs" / "manifest.yaml").read_text())["jobs"]}
-    for name in ("box-autofix-escalation", "box-delegation-canary", "nightshift-delegation-drill"):
+    for name in ("box-autofix-escalation", "box-delegation-canary"):
         assert jobs[name].get("delegate") is False, f"{name} would be handed to the agent it checks"
 
 

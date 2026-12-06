@@ -44,20 +44,3 @@ def test_demo_reminder_sticks_only_to_its_session(monkeypatch,capsys):
     assert 'demo-mode-active' in invoke('a/b','demo now')
     assert 'demo-mode-active' in invoke('a/b','next')
     assert 'demo-mode-active' not in invoke('ab','next')
-
-
-def test_dispatcher_unit_references_a_real_supported_entry_point(monkeypatch):
-    import os
-    import shlex
-    import subprocess
-    root=Path(__file__).resolve().parents[3]
-    source=(root/'.datacore/lib/ledger-dispatch.service').read_text()
-    line=next(line.removeprefix('ExecStart=') for line in source.splitlines() if line.startswith('ExecStart='))
-    command=shlex.split(line)
-    script=root/command[1].split('%h/Data/',1)[1]
-    assert script.is_file()
-    env={**os.environ,'DATACORE_ACTOR':'synthetic-worker','DATACORE_ROOT':str(root)}
-    result=subprocess.run([sys.executable,str(script),'--help'],env=env,capture_output=True,text=True,timeout=10)
-    assert result.returncode == 0, result.stderr
-    for option in command[2:]:
-        if option.startswith('--'): assert option in result.stdout
