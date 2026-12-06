@@ -311,36 +311,6 @@ jobs:
         since: arrival
         max_age_hours: 8  # awake hours: joins run at least every 4 waking hours, so two missed joins (as mac-join) -- OPS-1
 
-  # ORDER IS LOAD-BEARING: ingest at :40, drift check at :50.
-  #
-  # The drift check compares org against the ledger's projection. Every task
-  # captured since the last ingest reads as drift, so running the check first
-  # would report a clean system as dirty on any day a task was captured — and
-  # since DIP-0046 F2 gates the Phase 1 flip on 14 CONSECUTIVE clean days, that
-  # ordering does not merely add noise, it makes the gate unreachable. Observed
-  # 2026-08-11: a converge pulled 6 new tasks into 5-plur and projections went
-  # 9/9 -> 8/9 until the sweep ran.
-  #
-  # Both jobs were absent entirely until then. The streak counter only advances
-  # when shadow_check RUNS, so an unscheduled check is a clock that never ticks.
-  - name: box-ledger-ingest
-    machine: box
-    # ledger_ingest_hourly.sh runs every hour (:00) on Winston and calls
-    # ledger_ingest_org.py, which writes its output to ledger-ingest.log.
-    # ledger_daily.sh (35 5 * * *) runs the shadow_check + checkpoint AFTER
-    # the 05:00 ingest — it does NOT write to ledger-ingest.log.
-    # MOVED TO THE ALWAYS-ON BOX 2026-08-12. On the laptop it slept through
-    # its window and missed 9 tasks outright — a sweep that only runs when a
-    # laptop is awake is a sweep that mostly does not run, and the ledger is
-    # the system's record, not the Mac's.
-    schedule: "cron 0 * * * * on the box (hourly)"
-    cmd: "~/Data/.datacore/lib/ledger_ingest_hourly.sh"   # winston
-    on_fail: telegram
-    artifacts:
-      - path: "~/.datacore/state/ledger-ingest.log"
-        check: regex
-        arg: "0 space\\(s\\) failed"
-        max_age_hours: 26
 
   # ── Phase 1 cycle (DIP-0046) ───────────────────────────────────────────
   # THE ONLY UNVERIFIED STEP IN THE LEDGER LOOP UNTIL 2026-09-09. This cycle
@@ -562,30 +532,6 @@ jobs:
         arg: "Committed [0-9]+ file\\(s\\)"
         max_age_hours: 26
 
-      # CATEGORY FIX 2026-09-03: this is a MIGRATION GATE, not a fault.
-      # shadow_check.py's own docstring: "The migration's flip to Phase 1 is
-      # gated on N consecutive days of a clean diff." A gate that reads "not
-      # ready yet" is the expected state for the whole length of a migration —
-      # it had alerted 23 consecutive times, correctly, and none of them was an
-      # incident. Asserting `"all_clean": true` here turned a progress gauge
-      # into a daily alarm, which is how a real alert gets ignored.
-      #
-      # What IS worth verifying is that the gate RAN. Freshness stays; the
-      # all_clean assertion is dropped. Progress belongs in the briefing, where
-      # "7/9 spaces clean, streak 0" reads as a number to move rather than a
-      # failure to triage.
-  - name: box-projection-drift
-    machine: box
-    schedule: "cron 35 5 * * * on the box (runs after the ingest, same script)"
-    cmd: "~/Data/.datacore/lib/ledger_daily.sh"   # winston
-    on_fail: telegram
-    artifacts:
-      # Assert on the JSON, not on "9/9" in the log: a hardcoded space count
-      # turns adding a tenth space into a false alarm, and the fix for a false
-      # alarm is usually to stop believing the alarm.
-      - path: "~/.datacore/state/shadow-status.json"
-        check: no_crash
-        max_age_hours: 26
 
   # The commit gate deliberately never blocks — nightshift runs ~20 tasks with
   # nobody awake, and waiting for an answer turns one unreviewed commit into a
@@ -611,57 +557,6 @@ jobs:
         since: join
         max_age_hours: 8  # awake hours: joins run at least every 4 waking hours, so two missed joins (as mac-join) -- OPS-1
 
-  # Every space's history, not the root's telemetry (OPS-3, 2026-09-26): the
-  # old command verified --space ~/Data, which holds no space events and said
-  # "OK 2 files" every day. ledger_daily.sh (05:35) verifies each space that
-  # has an event log and writes this artifact, last line OK / FAIL / NONE.
-  - name: box-ledger-verify
-    machine: box
-    # Reports the ledger's state (signatures, seals). No agent commit changes
-    # that: 26 failed runs and 0 successes up to 2026-11-03.
-    repair: host
-    schedule: "35 5 * * *"
-    cmd: "~/Data/.datacore/lib/ledger_daily.sh"
-    on_fail: telegram
-    artifacts:
-      - path: "~/.datacore/state/ledger-verify.log"
-        check: regex
-        arg: "^OK "
-        max_age_hours: 26
-      # The seal step (plan 2026-10-31, phase H): every hub space's newest seal
-      # is the sequencer's and recomputes from the events (no age limit here;
-      # box-ledger-seal-age judges age hourly). NONE is never a pass.
-      - path: "~/.datacore/state/ledger-seal.log"
-        check: last_line_regex
-        arg: "^OK \\d+ hub space"
-        max_age_hours: 26
-      # Checkpoint verification result: ledger_checkpoint.py verify writes here (OPS-22).
-      # Its last line counts the spaces that would NOT restore; only 0 is a pass.
-      # (Was regex "ok|FAIL", which a failed verify matched as well.)
-      - path: "~/.datacore/state/checkpoint-verify.log"
-        check: last_line_regex
-        arg: '^checkpoint-verify: \d+ space\(s\), 0 that would NOT restore$'
-        max_age_hours: 26
-
-  # THE HUB KEEPS SEALING (plan 2026-10-31, phase D). The hub (datacored in
-  # Winston's pod) seals every hub space every 15 minutes; until this contract
-  # nothing watched that it kept running. Every hub space's newest seal must be
-  # under one hour old, made by the grantor its ledger-hub.json names (Winston)
-  # and verify over admitted events -- ledger.hub.seal_report, the judgement
-  # `ledger_seal.py status` prints. The last line is OK only when every hub
-  # space passes; NONE (no hub space found) is never a pass. Not delegated:
-  # a stopped hub is restarted or redeployed by the owner (deploys are his).
-  - name: box-ledger-seal-age
-    machine: box
-    schedule: "50 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/ledger-seal-age.log -- python3 ~/Data/.datacore/lib/ledger_seal_age_check.py"
-    on_fail: telegram
-    delegate: false
-    artifacts:
-      - path: "~/.datacore/state/ledger-seal-age.log"
-        check: last_line_regex
-        arg: "^OK \\d+ hub space"
-        max_age_hours: 2
 
   # WINSTON CATCHES DELEGATION GAPS (owner, 2026-11-03). A delegated task whose
   # agent never runs leaves no failure and no record, and nothing read results.
@@ -1587,32 +1482,6 @@ jobs:
         check: regex
         arg: '"status": "complete"'
         max_age_hours: 26
-  - name: box-delegation-round
-    delegate: false
-    machine: box
-    schedule: "0 6 * * 1"
-    cmd: 'python3 ~/Data/.datacore/lib/delegation_fleet_exercise.py start --space ~/Data/"$(python3 ~/Data/.datacore/lib/spaces.py role system)" --day today >> ~/.datacore/state/delegation-round.log 2>&1'
-    on_fail: telegram
-    artifacts:
-      - path: "~/.datacore/state/delegation-round.log"
-        check: regex
-        arg: '^started: '
-        max_age_hours: 170
-  - name: nightshift-ledger-invariants
-    # MOVED OFF THE LAPTOP 2026-09-21. This is a network duty with a clock-based
-    # contract, and the mac is a visitor: it sleeps, changes networks and may be
-    # shut for days, so every deadline it carried turned into an alert about the
-    # lid rather than about the fleet. Verified to run on this host before moving.
-    machine: nightshift
-    schedule: "40 3 * * *"
-    cmd: ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/ledger-invariants.log -- python3 ~/Data/.datacore/lib/ledger_invariants.py
-    exit_ok: [0, 1]
-    on_fail: telegram
-    artifacts:
-      - path: ~/.datacore/state/ledger-invariants.log
-        check: last_line_regex
-        arg: 'ledger-invariants: SOUND'
-        max_age_hours: 26
 
   # THE PROMISE SCOREBOARD, NIGHTLY (owner decision 2026-09-30). Every promise
   # eval, deterministic and production -- never --agents (agent evals cost model
@@ -1770,35 +1639,6 @@ jobs:
         since: arrival
         max_age_hours: 48  # awake hours: an arrival is the first join of a session; two days awake without one is a stalled join -- OPS-1
 
-  # THE ESCALATION PATH FOR DELEGATED REPAIRS, and the reason withholding the
-  # other alerts is safe. job_verify now hands a recurring failure to miles and
-  # says nothing to the operator; if that were the whole change, a repair that
-  # was given up on would disappear. This is what makes it not disappear.
-  - name: box-ledger-claim
-    # Winston's own claim loop (2026-09-22): the second leg of a two-stage
-    # repair. Miles fixes a box job's producer from nightshift and merges; the
-    # follow-up item is addressed to winston, and this loop pulls the box and
-    # runs the job's own verification there. Never delegated: it IS the
-    # machinery.
-    machine: box
-    schedule: "5,20,35,50 * * * *"
-    cmd: ~/Data/.datacore/lib/ledger_claim_run.sh
-    on_fail: telegram
-    delegate: false
-    artifacts:
-      - path: ~/.datacore/state/ledger-claim.log
-        check: no_crash
-        max_age_hours: 2
-      # WHAT THE LOOP DID, not that it ran (audit 2026-11-15). A log that is
-      # recent says nothing: the loop was green while it stopped on a stray
-      # file, refused the same item every tick, and ran in one space of ten.
-      # `^OK ` and nothing looser: FAIL names the space and the reason. A
-      # delegated task failing its own check is not a FAIL -- that is the loop
-      # working, and the delegation watcher tells the owner about the task.
-      - path: ~/.datacore/state/ledger-claim-status.txt
-        check: regex
-        arg: "^OK claim"
-        max_age_hours: 2
 
   - name: box-autofix-escalation
     # Never delegated: this job IS the delegation machinery, and handing its
@@ -1852,22 +1692,6 @@ jobs:
         arg: 'preflight: 0 space\(s\) would sit out, 0 finding\(s\) would refuse the run'
         max_age_hours: 13
 
-  - name: nightshift-drills
-    # The two drills that are pure ledger code in scratch trees -- chaos (15
-    # injected faults) and phase-1 flip-and-reversal. Split from mac-drills on
-    # 2026-09-21: laptop_night_drill models a macOS night and fails 4/8 on Linux,
-    # correctly, so it stays on the machine it is about and these two moved to a
-    # host where a nightly deadline is an honest thing to have.
-    machine: nightshift
-    schedule: "45 2 * * *"
-    cmd: ~/Data/.datacore/lib/audit_trio_run.sh drills
-    exit_ok: [0, 1]
-    on_fail: telegram
-    artifacts:
-      - path: ~/.datacore/state/drills.log
-        check: last_line_regex
-        arg: 'drills: 2/2 held'
-        max_age_hours: 26
 
   - name: mac-suite-audit
     scope: pinned
@@ -1900,33 +1724,6 @@ jobs:
         since: arrival
         max_age_hours: 48  # awake hours: an arrival is the first join of a session; two days awake without one is a stalled join -- OPS-1
 
-  - name: nightshift-delegation-drill
-    # Never delegated: this job IS the delegation machinery, and handing its
-    # own failure to the agent it checks is circular (it happened, 2026-09-22).
-    delegate: false
-    # MOVED OFF THE LAPTOP 2026-09-21. This is a network duty with a clock-based
-    # contract, and the mac is a visitor: it sleeps, changes networks and may be
-    # shut for days, so every deadline it carried turned into an alert about the
-    # lid rather than about the fleet. Verified to run on this host before moving.
-    machine: nightshift
-    schedule: "30 3 * * *"
-    cmd: ~/Data/.datacore/lib/audit_trio_run.sh drill
-    # The drill exits 1 when a control fails, and that IS the signal -- the
-    # artifact check below is what decides pass or fail, so both codes are ok
-    # here for the same reason they are on the two jobs beneath it.
-    exit_ok: [0, 1]
-    on_fail: telegram
-    artifacts:
-      - path: ~/.datacore/state/delegation-drill.log
-        check: last_line_regex
-        # THE COUNT IS PINNED, not \d+. "every control held" is true of a run
-        # that held three controls as much as one that held twenty-seven, so a
-        # regex accepting any number passes a drill whose scenarios silently
-        # stopped being collected -- the same shape as gating on "all tests
-        # pass" while the tests quietly disappear. Changing 27 is a deliberate
-        # edit here, which is the point.
-        arg: 'delegation drill: 27 scenario\(s\), every control held'
-        max_age_hours: 26
 
   - name: mac-config-resolution
     scope: local
@@ -2134,22 +1931,6 @@ jobs:
         since: arrival
         max_age_hours: 48  # awake hours: an arrival is the first join of a session; two days awake without one is a stalled join -- OPS-1
 
-  - name: mac-ledger-publish
-    scope: local
-    why_local: "publishes this machine's own ledger writes"
-    machine: mac
-    # Owner decision 2026-10-02: the mac is a visitor; its duties run when the
-    # owner arrives, never on a clock.
-    trigger: join
-    schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "DATACORE_ROOT=~/Data /opt/homebrew/bin/python3 ~/Data/.datacore/lib/ledger_publish_safe.py >> ~/.datacore/state/ledger-publish.log 2>&1"
-    on_fail: telegram
-    artifacts:
-      - path: "~/.datacore/state/ledger-publish.log"
-        check: last_line_regex
-        arg: 'run complete'
-        since: join
-        max_age_hours: 8  # awake hours: joins run at least every 4 waking hours, so two missed joins (as mac-join) -- OPS-1
 
   - name: mac-job-verify
     scope: local

@@ -16,12 +16,11 @@ IT REFUSES TO GUESS. A duplicate is removed only when its ENTIRE subtree —
 heading, body, properties, logbook, children — is byte-identical to the copy
 being kept, EXCEPT for the per-write identifier lines (:ID:, :DISPATCH_ID:,
 see GENERATED_PROPS). That exception is deliberate and is the whole point on
-the incident below, but it means a dropped copy can carry an :ID: the event
-ledger already knows as a separate item. The report names every dropped id
-that the kept copy does not carry, and under --apply each such id that the
-space's ledger created is dismissed there as `kind=housekeeping`, with a
-reason naming the kept id (decision G9, 2026-09-23; see
-`ledger_dismiss_housekeeping`). Same-heading entries whose bodies differ are reported and left
+the incident below, but it means a dropped copy can carry an :ID: the task
+ledger already knows as a separate task. The report names every dropped id
+that the kept copy does not carry, and under --apply says for each such id
+what the space's task ledger holds (decision G9, 2026-09-23; see
+`ledger_dismiss_housekeeping`); an open ledger task is left for the task tools. Same-heading entries whose bodies differ are reported and left
 alone: one of them may carry notes the other does not, and there is no way to
 tell which from the text. Deleting the wrong one loses work silently, and this
 runs against a capture point the owner treats as sacred.
@@ -131,40 +130,28 @@ def _ids(text: list[str]) -> list[str]:
 
 def ledger_dismiss_housekeeping(path: Path, dropped_id: str, kept_id: str,
                                 tool: str) -> str:
-    """Dismiss `dropped_id` in the ledger of `path`'s space; return a status.
+    """What the task ledger holds for `dropped_id` after a repair tool removed it from an org file in favour of
+    `kept_id` (G9 here, G10 in org_resolve_id_conflicts); return a status. Nothing is written: in a space on the
+    task ledger an org file other than the printed list is text, and a ledger task is closed only through the
+    task tools, by someone who can tell which copy is live. It says:
 
-    Used when a repair tool removes an :ID: from an org file in favour of
-    `kept_id` (G9 here, G10 in org_resolve_id_conflicts). It appends
-    `item.dismiss` with `kind=housekeeping` through the adapter's own emit
-    helper, `org_workspace_adapter._ledger_emit`, so it follows the same Phase
-    0/1 rules as every adapter write. It does nothing, and says why, when:
-
-    * the file is not in a space with a ledger (`.datacore/events`);
-    * the ledger never created the id (a dismiss would be an orphan event);
-    * the item is already dismissed (dismissal is terminal);
-    * the file is a Phase 1 generated projection: there `_ledger_emit`
-      reconciles by diff, and a removed heading is refused as a projection
-      conflict. `dedup` refuses to rewrite such a file for that reason.
+    * "no ledger in this space" when the file is not in a space on the task ledger;
+    * "not in the ledger" when the ledger never had the id;
+    * "already closed in the ledger" when the task is DONE or CANCELLED there;
+    * otherwise "NOT dismissed: ..." with the command to use.
     """
     from org_space import ledger_space_for_file
     space = ledger_space_for_file(path)
     if space is None:
         return "no ledger in this space"
-    from ledger.fold import fold
-    from ledger.log import read_events
-    from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-    item = authoritative_state(space).items.get(dropped_id)
-    if item is None:
+    import taskledger
+    task = taskledger.state_of(space)[0].get(dropped_id)
+    if task is None:
         return "not in the ledger"
-    if item.status == "dismissed":
-        return "already dismissed in the ledger"
-    from org_workspace_adapter import _generated_target, _ledger_emit
-    if _generated_target(path):
-        return "NOT dismissed: generated projection, reconcile in the ledger"
-    actor = _ledger_emit(path, "item.dismiss", {
-        "id": dropped_id, "kind": "housekeeping",
-        "reason": f"duplicate of {kept_id}; id dropped by {tool}"})
-    return f"dismissed (housekeeping) as {actor}" if actor else "NOT dismissed: ledger append failed"
+    if task.get("state") in taskledger.FINAL:
+        return "already closed in the ledger"
+    return (f"NOT dismissed: {dropped_id} is open in the task ledger (duplicate of {kept_id}, id dropped by "
+            f"{tool}); cancel it with the task tools if it is the copy to drop")
 
 
 def _is_generated(path: Path) -> bool:
@@ -241,8 +228,8 @@ def _dedup(path: Path, apply: bool) -> tuple[int, int, int]:
         print(r)
 
     if apply and removed and lost_ids and _is_generated(path):
-        print("    REFUSED: this file is generated from the ledger (Phase 1); "
-              "dismiss the duplicate item in the ledger instead")
+        print("    REFUSED: this file is printed from the task ledger; "
+              "cancel the duplicate task with the task tools instead")
         return 0, 0, skipped
 
     if apply and removed:

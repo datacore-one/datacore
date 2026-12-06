@@ -31,17 +31,31 @@ import sys
 import pytest
 
 from executors import ExecResult, get_executor, registered_executors
-from ledger.log import EventLog, read_events
+from pathlib import Path
+from types import SimpleNamespace
+
+import taskledger
+
+
+def read_events(space):
+    """The space's task-ledger log entries in the shape these tests read: type, actor, payload."""
+    return [SimpleNamespace(type=e["type"], actor=taskledger.actor(e["writer"]), payload=e["data"])
+            for e in taskledger.log_entries(space)]
+
+
+def _switched(space):
+    (Path(space) / ".datacore").mkdir(parents=True, exist_ok=True)
+    (Path(space) / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    return space
 
 REGISTERED_NAMES = sorted(registered_executors())
 
 
 @pytest.fixture
 def hermetic_env(tmp_path, monkeypatch):
-    """Point DATACORE_ROOT at tmp_path, fix the actor, and force ledger
-    signing off regardless of the ambient environment -- mirrors the `_env`
-    helper in tests/test_ledger_cli.py so spend events land in an isolated
-    space and never touch real key material."""
+    """Point DATACORE_ROOT at tmp_path (a space on the task ledger) and fix the
+    actor, so spend entries land in an isolated log."""
+    _switched(tmp_path)
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     monkeypatch.setenv("DATACORE_ACTOR", "test-actor")
     monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
@@ -157,7 +171,6 @@ class TestExecutorConformance:
         assert p["cents"] == 42 and p["ref"] == f"executor:{name}"
         assert p["executor"] == name
         assert spend_events[0].actor == "test-actor"
-        assert spend_events[0].sig  # signed by default (2026-10-31)
 
     def test_error_run_emits_no_spend_event(self, name, hermetic_env, monkeypatch):
         executor = get_executor(name)
@@ -310,7 +323,7 @@ class TestExecutorConformance:
         executor = get_executor(name)
         monkeypatch.setattr(executor, "_invoke", lambda prompt, timeout_s: ("real output", 10))
         monkeypatch.setattr(
-            EventLog, "append", lambda self, type, payload: (_ for _ in ()).throw(OSError("disk full"))
+            taskledger.Log, "write", lambda self, kind, data, **k: (_ for _ in ()).throw(OSError("disk full"))
         )
 
         result = executor.run("hi")
@@ -323,7 +336,7 @@ class TestExecutorConformance:
         executor = get_executor(name)
         monkeypatch.setattr(executor, "_invoke", lambda prompt, timeout_s: ("", 10))
         monkeypatch.setattr(
-            EventLog, "append", lambda self, type, payload: (_ for _ in ()).throw(OSError("disk full"))
+            taskledger.Log, "write", lambda self, kind, data, **k: (_ for _ in ()).throw(OSError("disk full"))
         )
 
         result = executor.run("hi")
@@ -341,9 +354,9 @@ def test_actor_defaults_to_this_hosts_declared_actor(tmp_path, monkeypatch):
     """With DATACORE_ACTOR unset the actor is the host's declaration
     (identity.env or the registry), not its hostname (owner decisions L10, Q2)."""
     import actor_identity
+    _switched(tmp_path)
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     monkeypatch.delenv("DATACORE_ACTOR", raising=False)
-    monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
     monkeypatch.delenv("DATACORE_NO_SPEND", raising=False)
     monkeypatch.setattr(actor_identity, "resolve", lambda *a, **k: ("declared-host", "identity.env"))
 
@@ -359,6 +372,7 @@ def test_actor_defaults_to_this_hosts_declared_actor(tmp_path, monkeypatch):
 
 def test_an_undeclared_host_gets_an_error_never_spend_under_its_hostname(tmp_path, monkeypatch):
     import actor_identity
+    _switched(tmp_path)
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     monkeypatch.delenv("DATACORE_ACTOR", raising=False)
     monkeypatch.delenv("DATACORE_NO_SPEND", raising=False)
@@ -371,6 +385,24 @@ def test_an_undeclared_host_gets_an_error_never_spend_under_its_hostname(tmp_pat
 
     assert result.error, "an undeclared host must surface an error"
     assert read_events(tmp_path) == []
+
+
+def test_a_folder_not_on_the_task_ledger_gets_no_spend_and_no_error(tmp_path, monkeypatch):
+    """The Data root is not a space: there is no log there, so nothing is written and the run is unaffected."""
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setenv("DATACORE_ACTOR", "test-actor")
+    monkeypatch.delenv("DATACORE_NO_SPEND", raising=False)
+    import executors.base as base
+
+    class Fake(base.Executor):
+        name = "fake-root"
+
+        def _invoke(self, prompt, timeout_s):
+            return "ok", 3
+
+    result = Fake().run("hi")
+    assert result.error is None and result.text == "ok"
+    assert not (tmp_path / "log").exists()
 
 
 def test_space_dir_defaults_to_home_data_when_datacore_root_unset(monkeypatch):
@@ -828,7 +860,7 @@ class TestSpendIsAttributable:
     def test_spend_lands_in_the_space_the_caller_named(self, tmp_path, monkeypatch):
         import executors.base as base
 
-        (tmp_path / ".datacore" / "events").mkdir(parents=True)
+        _switched(tmp_path)
         monkeypatch.setenv("DATACORE_ACTOR", "miles")
         monkeypatch.delenv("DATACORE_NO_SPEND", raising=False)
 
@@ -840,7 +872,6 @@ class TestSpendIsAttributable:
 
         Fake().run("hi", space=tmp_path, item="item-abc")
 
-        from ledger.log import read_events
         spend = [e for e in read_events(tmp_path) if e.type == "spend.record"]
         assert len(spend) == 1, "spend must land in the caller's space"
         assert spend[0].actor == "miles", "declared actor, not the hostname"

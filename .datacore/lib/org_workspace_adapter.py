@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tag_utils import sanitize_org_tags  # noqa: E402
-from org_transaction import SafeOrgWorkspace, delete_file, new_org_id, serialized, watch_file, write_org_text
+from org_transaction import SafeOrgWorkspace, new_org_id, serialized
 
 
 def _load_ws(*paths: str, state_config=None):
@@ -166,23 +166,12 @@ def cmd_list(args):
 # ---------------------------------------------------------------------------
 
 
-# ---- v2: the ledger write path (DIP-0046 C4b) ------------------------------
+# ---- the task ledger's write path ---------------------------------------------
 #
-# BOTH the MCP (1.6.0) and the CLI (1.3.1) shell out to this script, and
-# NEITHER knows the ledger exists. So every task an agent created reached the
-# ledger only via the nightly sweep, which imports as `genesis` — 1,816 of
-# 2,034 item.create events say `genesis`, meaning the ledger cannot answer who
-# created 89% of its own items. It also meant a write could sit un-ingested for
-# a day.
-#
-# Putting the emit HERE upgrades both connectors at once, with no npm release
-# and nothing for an agent to update. The alternative — a v2 MCP and a v2 CLI,
-# published, then rolled out to five machines — is the same behaviour behind
-# two release cycles and a fleet upgrade.
-#
-# NEVER fails the caller. A task written to org but not recorded is still a
-# task; turning an observability gap into a write failure is the worse trade,
-# and this runs inside an agent's tool call where an exception is a broken tool.
+# BOTH the MCP and the CLI shell out to this script. In a space that runs on the
+# task ledger (DIP-0034) its next_actions.org is a read-only print: a change to it
+# is applied to a scratch copy of the print and recorded as task-ledger create and
+# set lines (`_via_ledger`, `org_readonly.commit_text`). inbox.org stays text.
 def _assignee_from_tags(file_path, tags):
     """Resolve `:AI:venture:<role>:` to the actor who fills that role, or None.
 
@@ -191,8 +180,8 @@ def _assignee_from_tags(file_path, tags):
     item is claimable by anyone. That is not theoretical: item 929eb69d6b was
     claimed AND completed by both winston and miles, two models, two costs,
     one task, and the answers agreed, which is the hardest kind of duplication
-    to notice. `ledger_claim.py` already declines work addressed to someone
-    else; it just needs to be told who that is.
+    to notice. The runner already declines work addressed to someone else;
+    it just needs to be told who that is.
 
     The map is DATA, not code: each role in the space's `venture.yaml` names
     its own `actor`. A hardcoded role->actor table here would be a second
@@ -221,11 +210,6 @@ def _assignee_from_tags(file_path, tags):
     except Exception:
         return None
     return None
-
-
-# DIP-0009 v2.0 ruling 5: DONE and CANCELLED both dismiss (CANCELLED as
-# `dropped`); DEFERRED is closed-but-wakeable and never dismisses.
-_DISMISS_KIND = {"DONE": "done", "CANCELLED": "dropped"}
 
 
 #: DIP-0009 v2.0 "Valid transitions" table, plus DEFERRED→CANCELLED (owner
@@ -267,24 +251,17 @@ def _transition_warning(node, to_state):
 
 
 def _generated_target(file_path) -> bool:
-    """True when `_ledger_emit` reconciles by diff (`sync_generated`), not by append.
-
-    In a Phase 1 space the generated next_actions.org is a projection, and an
-    update/dismiss to it is published as the three-way diff between file, base
-    and ledger. That diff already derives the right events from what the file
-    now SAYS (a repeater that reopened as TODO yields no dismissal). Every other
-    file is appended to directly, so the caller must choose the events itself.
-    """
+    """True when `file_path` is the printed next_actions.org of a space that runs on the task ledger."""
     from org_space import ledger_space_for_file
     space = ledger_space_for_file(file_path)
     if space is None:
         return False
     from ledger_project_org import phase, ORG
-    return phase(space) in (1, 2) and Path(file_path).resolve() == (space / ORG).resolve()
+    return phase(space) == 2 and Path(file_path).resolve() == (space / ORG).resolve()
 
 
 def _readonly_space(args):
-    """The space whose read-only list `args.file` is (phase F), else None.
+    """The space whose read-only list `args.file` is (a task-ledger print), else None.
 
     In such a space the adapter never writes the list: it applies the change to
     a scratch copy of the ledger's own rendering, records the difference as
@@ -328,20 +305,16 @@ def _via_ledger(command, args, space, observe=()):
     return out
 
 
-def _ledger_emit_close(file_path, node, reason):
-    """Dismiss the ledger item iff the org task ACTUALLY closed.
+def _ledger_emit(file_path, event_type, payload):
+    """Nothing is mirrored: always None. In a space on the task ledger its list changes only through
+    `_via_ledger` and inbox.org stays text, and a space not on it has no ledger. Kept because the nightshift
+    module's `nightshift_parser._persist_task` still calls it; it can go when that caller does."""
+    return None
 
-    `ws.transition(node, "DONE")` on a task with a SCHEDULED repeater does not
-    close it: org-workspace advances the date and reopens it as TODO. Deciding
-    from the requested state instead of the resulting one dismissed live
-    recurring tasks, and dismissal is terminal (DIP-0034). Returns the actor,
-    or None when nothing was appended.
-    """
-    kind = _DISMISS_KIND.get(node.todo or "")
-    if kind is None or not node.id() or _generated_target(file_path):
-        return None
-    return _ledger_emit(file_path, "item.dismiss",
-                        {"id": node.id(), "kind": kind, "reason": reason})
+
+def _ledger_emit_close(file_path, node, reason):
+    """Nothing is mirrored: always None (see `_ledger_emit`). Kept for the same caller."""
+    return None
 
 
 def _actor_is_agent(requested_by=None):
@@ -378,41 +351,6 @@ def _actor_is_agent(requested_by=None):
     except Exception:
         return False
 
-
-def _ledger_emit(file_path, event_type, payload):
-    from org_space import ledger_space_for_file
-    space = ledger_space_for_file(file_path)
-    if space is None:
-        return None
-    import taskledger
-    if taskledger.switched(space):  # its list changes only through the task ledger (_via_ledger); inbox stays text
-        return None
-    from ledger_project_org import phase, ORG
-    # Determine authority before the optional Phase-0 mirror error boundary.
-    # An unreadable/invalid marker cannot downgrade a Phase-1 write to optional.
-    authoritative = phase(space) == 1
-    try:
-        _sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from ledger.log import EventLog
-        from actor_identity import this_actor
-        # STRICT (owner follow-up Q2): an undeclared host raises UndeclaredActor
-        # here, before any event is planned -- in Phase 1 that propagates (the
-        # write is refused and the caller rolls Org back); in Phase 0 the
-        # mirror stays optional, as for any other ledger failure.
-        actor = this_actor(strict=True)
-        if authoritative and Path(file_path).resolve() == (space / ORG).resolve() and event_type in ('item.update', 'item.dismiss'):
-            from ledger.fold import fold
-            from ledger.log import read_events
-            from ledger.projection_state import sync_generated
-            from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-            sync_generated(space, authoritative_state(space), actor)
-        else:
-            EventLog(space, actor).append(event_type, payload)
-        return actor
-    except Exception:      # Phase 0 keeps authored Org as its durable source.
-        if authoritative:
-            raise  # Phase 1 must not acknowledge a failed authoritative write.
-        return None
 
 def _observed(file_path, task_id, keys):
     """Re-read the task FROM DISK and report what is actually there.
@@ -492,12 +430,6 @@ def cmd_add(args):
     # Priority belongs in the heading as [#A], not in PROPERTIES
     heading = f"[#{args.priority}] {args.heading}" if args.priority else args.heading
 
-    # A Phase 1 space's next_actions.org is generated from the ledger. The node
-    # is still built here -- the ledger payload is read from it -- but the file
-    # that remains is the projection, never this adapter's layout (below).
-    generated = _generated_target(file_path)
-    generated_before = watch_file(file_path)["before"] if generated else None
-
     # Find parent node
     parent_node = None
     if getattr(args, 'parent_id', None):
@@ -512,8 +444,8 @@ def cmd_add(args):
                 break
         if parent_node is None:
             return {"error": f"Parent heading not found: {args.parent}"}
-    elif not generated and not getattr(args, "_generated_scratch", False):
-        # Default: first level-1 heading. Not in a generated file: it has no
+    elif not getattr(args, "_generated_scratch", False):
+        # Default: first level-1 heading. Not in a printed list: it has no
         # sections, and its first heading is just some task.
         for n in ws.all_nodes():
             if n.level == 1:
@@ -581,53 +513,21 @@ def cmd_add(args):
         # changes that set_property() left in memory.
         ws.save(file_path)
 
-    from ledger.genesis import task_payload, valid_time
-    created_date, rung = valid_time(node)
-    _create_payload = task_payload(node, file_path.parent.parent.name, created_date, rung)
-    _create_payload.update(
-        requested_by=getattr(args, "requested_by", None) or _os.environ.get("DATACORE_REQUESTED_BY") or None,
-        hops=int(_os.environ.get("DATACORE_HOPS") or 0),
-    )
+    # What the task ledger's create carries beside the heading (org_readonly._TOP_FIELDS).
+    _create_payload = {
+        "requested_by": getattr(args, "requested_by", None) or _os.environ.get("DATACORE_REQUESTED_BY") or None,
+        "hops": int(_os.environ.get("DATACORE_HOPS") or 0),
+    }
     # An explicit `:ASSIGNEE:` names the writer; role tags are the fallback.
-    from ledger.genesis import assignee_of
-    _assignee = (assignee_of(_create_payload["org"].get("properties"))
+    _assignee = (str((node.properties or {}).get("ASSIGNEE") or "").strip().lower()
                  or _assignee_from_tags(file_path, sorted(tags) if tags else None))
     if _assignee:
         _create_payload["assignee"] = _assignee
-    if generated:
-        return _add_to_generated(file_path, generated_before, _create_payload, node_id, args.heading)
     if getattr(args, "_generated_scratch", False):
-        # A read-only list (phase F): the caller records this payload.
+        # A read-only list: the caller records this payload in the task ledger.
         return {"added": True, "id": node_id, "heading": args.heading,
                 "_create_payload": _create_payload}
-    emitted = _ledger_emit(file_path, "item.create", _create_payload)
-    return {"added": True, "id": node_id, "heading": args.heading,
-            "ledger_actor": emitted}
-
-
-def _add_to_generated(file_path, before, payload, node_id, heading):
-    """Create the task in the ledger, then re-render the generated file from it.
-
-    Writing the heading into the projection and appending `item.create` beside
-    it left a file item the projection base had never seen. The first time the
-    ledger's copy moved on (another host's edit) or rendered differently, the
-    three-way merge met base-absent / file-present / ledger-different and
-    refused the whole space -- the system space on the overnight host, 2026-09-23 to 09-27,
-    which stopped every night's task admission. Rendered from the ledger, the
-    file and its base agree with the record by construction.
-    """
-    from org_space import ledger_space_for_file
-    from ledger_project_org import project_space
-    # Undo this adapter's own layout before the ledger hears of the task.
-    delete_file(file_path) if before is None else write_org_text(file_path, before)
-    emitted = _ledger_emit(file_path, "item.create", payload)
-    line = project_space(ledger_space_for_file(file_path))
-    out = {"added": True, "id": node_id, "heading": heading, "ledger_actor": emitted}
-    if line.startswith("REFUSED"):
-        # The task IS recorded; the file already held changes the ledger has not
-        # admitted, and the next ingest-then-project cycle renders it.
-        out["projection"] = "deferred: " + line
-    return out
+    return {"added": True, "id": node_id, "heading": args.heading, "ledger_actor": None}
 
 
 # ---------------------------------------------------------------------------
@@ -671,30 +571,10 @@ def cmd_complete(args):
     # not a closure, so the ledger hears an update, never a dismissal.
     repeated = node.todo != "DONE"
 
-    # THE LEDGER HEARS ABOUT COMPLETIONS TOO. `cmd_add` has emitted
-    # `item.create` since DIP-0046 C4b; complete and update emitted nothing, so
-    # every state change and every property edit an agent made lived only in the
-    # org file. For a Phase 1 space that file is a PROJECTION regenerated hourly
-    # from the ledger, so the edit survives until the next cycle and then
-    # silently reverts. For inbox.org it survives, but the ledger -- the record
-    # every other reader consults -- stays wrong until the nightly sweep.
-    #
-    # A heading without an :ID: has no ledger identity to address; appending
-    # `{"id": null}` only filed an orphan event (ID-less habits, 0-personal).
-    emitted = None
-    if node.id() and _generated_target(file_path):
-        emitted = _ledger_emit(file_path, "item.dismiss", {"id": node.id()})  # diff decides
-    elif node.id() and not repeated:
-        emitted = _ledger_emit_close(file_path, node, "completed via org_workspace_adapter")
-    elif node.id():
-        from ledger.genesis import task_payload, valid_time
-        created_date, rung = valid_time(node)
-        current = task_payload(node, file_path.parent.parent.name, created_date, rung)
-        emitted = _ledger_emit(file_path, "item.update", {
-            "id": node.id(), "state": current["state"], "scheduled": current["scheduled"],
-            "org": {"properties": current["org"]["properties"]}})
+    # In a space on the task ledger the list is changed through `_via_ledger` (above); a completion
+    # in inbox.org stays text.
     out = {"completed": True, "repeated": repeated, "heading": node.heading, "id": node.id(),
-           "ledger_actor": emitted,
+           "ledger_actor": None,
            "observed": _observed(file_path, node.id(), {"STATE"})}
     if warnings:
         out["warnings"] = warnings
@@ -1179,16 +1059,16 @@ def cmd_move(args):
     from_path = Path(args.source).resolve()
     to_path = Path(args.target).resolve()
 
-    # Out of a Phase 1 space's generated file a move is a removal the projection
-    # puts back (a duplicate), so it stays refused. INTO one it is admission:
-    # the task is created in the ledger and the file re-rendered from it (owner,
-    # fleet console 2026-10-30) -- refused, the nightly inbox run could never
-    # file a single next action and left it in the inbox every night.
+    # Out of a printed list a move is a removal the next print puts back (a
+    # duplicate), so it stays refused. INTO one it is admission: the task is
+    # created in the task ledger and the list printed again (owner, fleet console
+    # 2026-10-30) -- refused, the nightly inbox run could never file a single
+    # next action and left it in the inbox every night.
     if _generated_target(to_path) and not _generated_target(from_path):
         return _admit_to_generated(args, from_path, to_path)
     for end in (from_path, to_path):
         if _generated_target(end):
-            return {"error": f"{end} is generated from the ledger (Phase 1, DIP-0046); a move "
+            return {"error": f"{end} is printed from the task ledger (DIP-0034); a move "
                              "cannot reach the ledger. Capture into inbox.org, or change the "
                              "task's state with update (DEFERRED for someday)."}
 
@@ -1252,17 +1132,15 @@ def cmd_move(args):
 
 
 def _admit_to_generated(args, from_path, to_path):
-    """Move a capture into a generated next_actions.org through the ledger.
+    """Move a capture into a printed next_actions.org through the task ledger.
 
     Created in the ledger when it is not there yet (a hand- or mail-written
     capture), kept as it is when it is live (captured through `add`), refused
     when the ledger already closed it. Only after the ledger holds it live does
-    it leave the source file, and the projection is re-rendered from the ledger,
-    as `_add_to_generated` does for a new task.
+    it leave the source file, and the list is printed again from the ledger.
     """
     from org_space import ledger_space_for_file
     from ledger_project_org import project_space
-    from ledger.hub import authoritative_state
     ws = _load_ws(args.source)
     node = ws.find_by_id(args.id) if getattr(args, "id", None) else None
     if node is None and getattr(args, "title", None):
@@ -1276,58 +1154,36 @@ def _admit_to_generated(args, from_path, to_path):
         return {"error": "the task has no :ID:; run ensure-ids on the source first"}
     space = ledger_space_for_file(to_path)
     import taskledger
-    if taskledger.switched(space):  # phase E (review S1): the capture becomes a create in the task ledger
-        known = taskledger.state_of(space)[0].get(tid)
-        if known is not None and known["state"] in taskledger.FINAL:
-            return {"error": f"{tid} is already closed in the ledger ({known['state']}); left in {from_path.name}"}
-        parent = getattr(args, "parent_id", None)
-        if parent and parent not in taskledger.state_of(space)[0]:
-            return {"error": f"Parent ID not found: {parent}"}
-        if known is None:
-            import org_readonly
-            import uuid
-            subtree, todo = [], [node]  # the capture and every subtask under it (verification of S1)
-            while todo:
-                n = todo.pop(0)
-                if not n.id():
-                    ws.set_property(n, "ID", uuid.uuid4().hex)  # the ledger keys every task by its id
-                subtree.append(n)
-                todo = list(n.children) + todo
-            text = "\n".join(str(n._node) for n in subtree)
-            org_readonly._commit_taskledger(space, text if text.startswith("*") else "* " + text,
-                                            org_readonly.writer_here(), False, base="")
-            if tid not in taskledger.state_of(space)[0]:
-                return {"error": f"the ledger did not admit {tid}; left in {from_path.name}"}
-        if parent and taskledger.state_of(space)[0][tid].get("parent") != parent:
-            import org_readonly
-            taskledger.Ledger(space, org_readonly.writer_here()).set(tid, parent=parent)
-        ws.remove_node(node)
-        ws.save(from_path)
-        project_space(space)
-        return {"moved": True, "admitted": True, "id": tid, "heading": node.heading,
-                "from": str(from_path), "to": str(to_path)}
-    item = authoritative_state(space).items.get(tid)
-    if item is not None and item.status in ("dismissed", "archived", "verified"):
-        return {"error": f"{tid} is already closed in the ledger ({item.status}); left in {from_path.name}"}
-    if item is None:
-        from ledger.genesis import task_payload, valid_time
-        created_date, rung = valid_time(node)
-        payload = task_payload(node, from_path.parent.parent.name, created_date, rung)
-        # Its place in the inbox is not its place in the projection: a generated
-        # file has no sections, so the task is top level unless a parent is named.
-        payload.update(parent=getattr(args, "parent_id", None), level=None, outline=[])
-        _ledger_emit(to_path, "item.create", payload)
-        item = authoritative_state(space).items.get(tid)
-        if item is None:
+    # The capture becomes a create in the task ledger (review S1).
+    known = taskledger.state_of(space)[0].get(tid)
+    if known is not None and known["state"] in taskledger.FINAL:
+        return {"error": f"{tid} is already closed in the ledger ({known['state']}); left in {from_path.name}"}
+    parent = getattr(args, "parent_id", None)
+    if parent and parent not in taskledger.state_of(space)[0]:
+        return {"error": f"Parent ID not found: {parent}"}
+    if known is None:
+        import org_readonly
+        import uuid
+        subtree, todo = [], [node]  # the capture and every subtask under it (verification of S1)
+        while todo:
+            n = todo.pop(0)
+            if not n.id():
+                ws.set_property(n, "ID", uuid.uuid4().hex)  # the ledger keys every task by its id
+            subtree.append(n)
+            todo = list(n.children) + todo
+        text = "\n".join(str(n._node) for n in subtree)
+        org_readonly._commit_taskledger(space, text if text.startswith("*") else "* " + text,
+                                        org_readonly.writer_here(), False, base="")
+        if tid not in taskledger.state_of(space)[0]:
             return {"error": f"the ledger did not admit {tid}; left in {from_path.name}"}
+    if parent and taskledger.state_of(space)[0][tid].get("parent") != parent:
+        import org_readonly
+        taskledger.Ledger(space, org_readonly.writer_here()).set(tid, parent=parent)
     ws.remove_node(node)
     ws.save(from_path)
-    line = project_space(space)
-    out = {"moved": True, "admitted": True, "id": tid, "heading": node.heading,
-           "from": str(from_path), "to": str(to_path)}
-    if line.startswith("REFUSED"):
-        out["projection"] = "deferred: " + line
-    return out
+    project_space(space)
+    return {"moved": True, "admitted": True, "id": tid, "heading": node.heading,
+            "from": str(from_path), "to": str(to_path)}
 
 
 # ---------------------------------------------------------------------------
@@ -1448,48 +1304,14 @@ def cmd_update(args):
 
     ws.save(file_path)
 
-    from ledger.genesis import task_payload, valid_time
-    created_date, rung = valid_time(node)
-    current = task_payload(node, file_path.parent.parent.name, created_date, rung)
-    _props = current['org']['properties']
-    _payload = {'id': node.id()}
-    if getattr(args, 'new_heading', None):
-        _payload['title'] = current['title']
-    if args.state:
-        _payload['state'] = current['state']
-        if node.todo != args.state:
-            # A repeater reopened instead of closing: the date and LAST_REPEAT
-            # moved, and the ledger must hear that too.
-            _payload['scheduled'] = current['scheduled']
-            _payload['org'] = {'properties': _props}
-    if args.tags:
-        _payload['tags'] = current['tags']
-        _payload['effective_tags'] = current['effective_tags']
-    if args.scheduled:
-        _payload['scheduled'] = current['scheduled']
-    if getattr(args, 'deadline', None):
-        _payload['deadline'] = current['deadline']
-    if getattr(args, 'property', None):
-        _payload['org'] = {'properties': _props}
-        # Assigning later is how a backlog task becomes a delegation (owner,
-        # 2026-11-15). `ASSIGNEE=` (empty) un-assigns. The ledger decides who
-        # may change an assignee (hub_policy: approver, creator, owner, assignee).
-        if any(str(kv).split('=', 1)[0].strip() == 'ASSIGNEE' for kv in args.property):
-            from ledger.genesis import assignee_of
-            _payload['assignee'] = assignee_of(_props)
-    emitted = _ledger_emit(file_path, "item.update", _payload)
-    if args.state:
-        # DIP-0009 v2.0 ruling 5. An `item.update` carrying state DONE left the
-        # ledger item live forever (the drift the ruling was made to end).
-        emitted = _ledger_emit_close(file_path, node, f"closed as {node.todo} via org_workspace_adapter") or emitted
-
+    _props = {k for k in (node.properties or {}) if k not in ("ID", "CREATED")}
     _keys = set(_props) | {"STATE", "SCHEDULED", "DEADLINE"}
     out = {
         "updated": True,
         "id": node.id(),
         "heading": node.heading,
         "changes": changes,
-        "ledger_actor": emitted,
+        "ledger_actor": None,
         "observed": _observed(file_path, node.id(), _keys),
     }
     if warnings:

@@ -31,15 +31,6 @@ def test_the_old_projection_hands_a_switched_space_to_the_new_printer(tmp_path):
     assert "taskledger" in out
 
 
-def test_the_import_of_hand_edits_never_touches_a_switched_space(tmp_path):
-    import ledger_ingest_org as I
-    switch(tmp_path)
-    (tmp_path / "org").mkdir()
-    (tmp_path / "org" / "next_actions.org").write_text("* TODO A hand edit\n")
-    assert I.sync_state(tmp_path, actor="gregor") == {"dismissed": 0, "updated": 0, "switched": True}
-    assert not (tmp_path / ".datacore" / "events").exists()
-
-
 def test_a_switched_space_has_read_only_lists(tmp_path):
     import org_readonly
     switch(tmp_path)
@@ -102,34 +93,6 @@ def test_the_printed_list_keeps_a_task_closed_today(tmp_path):
 
 
 # --- the fence: in a switched space the old ledger neither takes task writes nor answers state ----
-
-def test_the_old_writer_refuses_task_events_in_a_switched_space(tmp_path, monkeypatch):
-    import pytest
-    from ledger.log import EventLog, LedgerSwitched
-    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
-    switch(tmp_path)
-    log = EventLog(tmp_path, "mac", sign=False)
-    with pytest.raises(LedgerSwitched):
-        log.append("item.create", {"id": "x1", "title": "Should go to the task ledger"})
-    assert not list((tmp_path / ".datacore").glob("events/*.jsonl"))
-
-
-def test_the_old_writers_telemetry_goes_to_the_task_ledgers_log(tmp_path):
-    from ledger.log import EventLog
-    switch(tmp_path)
-    EventLog(tmp_path, "mac", sign=False).append("metric.attest", {"metric": "job.ok", "value": 1})
-    lines = [l for p in (tmp_path / "log").rglob("*.jsonl") for l in p.read_text().splitlines()]
-    assert len(lines) == 1 and json.loads(lines[0])["type"] == "metric.attest"
-    assert not list((tmp_path / ".datacore").glob("events/*.jsonl"))
-
-
-def test_the_old_state_reader_refuses_a_switched_space(tmp_path):
-    import pytest
-    from ledger.hub import authoritative_state
-    from ledger.log import LedgerSwitched
-    switch(tmp_path)
-    with pytest.raises(LedgerSwitched):
-        authoritative_state(tmp_path)
 
 
 # --- repair intake: one door method, "add unless one is open under this key" ------------------
@@ -286,7 +249,7 @@ def test_a_sync_never_deletes_another_writers_uncommitted_file(tmp_path):
     assert (on_disk.exists() and "Not yet committed" in on_disk.read_text()) or any("Not yet committed" in k for k in kept)
 
 
-def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_others_as_they_were(tmp_path):
+def test_the_hourly_script_syncs_and_prints_a_switched_space_and_only_converges_the_others(tmp_path):
     import shutil
     lib = Path(__file__).resolve().parents[1]
     scripts, root, state, trace = tmp_path / "scripts", tmp_path / "data", tmp_path / "state", tmp_path / "trace"
@@ -310,7 +273,7 @@ def test_the_hourly_script_syncs_and_prints_a_switched_space_and_leaves_the_othe
     assert not any(l.startswith("ledger_transport") and "2-datacore" in l for l in lines)
     assert any(l.startswith("ledger_project_org") and "2-datacore" in l for l in lines)
     assert any(l.startswith("ledger_transport") and "9-old" in l for l in lines)
-    assert any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)
+    assert not any(l.startswith("ledger_project_org") and "9-old" in l for l in lines)  # converged, never printed
 
 
 def test_the_decision_board_accepts_a_current_switched_list_and_refuses_a_stale_one(tmp_path):
@@ -326,14 +289,6 @@ def test_the_decision_board_accepts_a_current_switched_list_and_refuses_a_stale_
         B._authority([str(org.resolve())], require_projection=True)
     P.project_space(space)
     assert B._authority([str(org.resolve())], require_projection=True)
-
-
-def test_the_old_claim_loop_leaves_a_switched_space_to_taskrun(tmp_path, capsys):
-    import ledger_claim
-    switch(tmp_path)
-    assert ledger_claim.main(["--space", str(tmp_path), "--actor", "miles"], transport=None) == 0
-    assert "taskrun" in capsys.readouterr().out
-    assert not (tmp_path / ".datacore" / "events").exists()
 
 
 # --- telemetry: job verifications in a switched space come from the task ledger's log ------------
@@ -401,25 +356,6 @@ def test_job_verify_closes_a_passing_jobs_task_in_a_switched_space(tmp_path, mon
     t = L.Ledger(tmp_path, "gregor@mac").add("Make nightly-x pass", state="NEXT")
     assert V._close_through_ledger(t) is True
     assert L.state_of(tmp_path)[0][t]["state"] == "DONE"
-
-
-def test_the_unpublished_queue_reads_a_switched_spaces_own_ledger(tmp_path):
-    import ledger_queue as Q
-    space, origin, g = bare_and_clone(tmp_path)
-    L.Ledger(space, "mac@mac").add("Pushed already", state="NEXT")
-    L.cycle(space, writer="mac@mac")
-    L.Ledger(space, "mac@mac").add("Not pushed yet", state="NEXT")
-    assert [i["title"] for i in Q.unpublished_creates(space)] == ["Not pushed yet"]
-
-
-def test_release_subscribers_never_fail_on_a_switched_space(tmp_path, monkeypatch):
-    """Owner-request release alerts in a switched space come back with the watcher's request reports (follow-up);
-    until then the subscriber reads no frozen old events there."""
-    import ledger.log
-    import ledger_subscribers as S
-    switch(tmp_path)
-    monkeypatch.setattr(ledger.log, "read_task_events", lambda space: ["a frozen old release"])
-    assert list(S._read_task_events(tmp_path)) == []
 
 
 def test_a_sync_conflict_in_a_switched_space_files_one_task_under_its_key(tmp_path, monkeypatch):
@@ -528,35 +464,6 @@ def test_the_watchers_refresh_syncs_a_switched_space_with_the_task_ledger(tmp_pa
 
 
 # --- switching back: every change made while switched reaches the old ledger -----------------------
-
-def test_switching_back_carries_every_change_made_while_switched(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATACORE_ACTOR", "mac")  # the old writer refuses an undeclared host
-    import taskledger_migrate as M
-    import taskledger_switch_back as SB
-    from ledger.fold import fold, org_task_state
-    from ledger.log import EventLog, read_task_events
-    space = tmp_path / "2-sp"
-    keys = {"keys_dir": tmp_path / "keys", "registry_path": tmp_path / "registry.yaml"}
-    old = EventLog(space, "mac", **keys)
-    old.append("item.create", {"id": "a1", "title": "Keep me", "state": "TODO"})
-    old.append("item.create", {"id": "b1", "title": "Close me", "state": "NEXT"})
-    old.append("item.create", {"id": "d1", "title": "Reopen me", "state": "NEXT"})
-    old.append("item.dismiss", {"id": "d1", "kind": "dropped", "reason": "not now"})
-    rows = M.creates(list(fold(read_task_events(space)).items.values()), org_task_state, "migration@mac")
-    (space / L.DIR).mkdir()
-    (space / L.DIR / "migration@mac.jsonl").write_text("".join(L.dump(r) + "\n" for r in rows))
-    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
-    new = L.Ledger(space, "mac@mac")
-    new.set("a1", title="Kept, renamed", scheduled="2026-12-08", properties={"DONE_WHEN": "a check"})
-    new.set("b1", state="DONE")
-    new.set("d1", state="NEXT", reopen=True)
-    c = new.add("Added while switched", state="NEXT", tags=["AI"])
-    assert len(SB.plan(space)) >= 4
-    result = SB.apply(space, "mac", **keys)
-    assert result["differences"] == [] and (space / ".datacore" / "ledger-phase").read_text().strip() == "1"
-    items = fold(read_task_events(space)).items
-    assert items["a1"].title == "Kept, renamed" and org_task_state(items["b1"]) == "DONE"
-    assert org_task_state(items["d1"]) == "NEXT" and c in items
 
 
 def test_a_folder_that_is_not_a_git_repository_is_never_synced_and_nothing_is_moved(tmp_path):
@@ -686,20 +593,6 @@ def test_hermes_cannot_file_an_already_approved_delegation(tmp_path, monkeypatch
     assert not R.approved(L.load(space)[0], t["id"], lambda a: a == "gregor", "miles", "miles@dayshift")
 
 
-def test_the_fence_refuses_every_state_change_and_logs_only_records(tmp_path):
-    """S6: approval.grant and owner.set were logged as success instead of refused."""
-    import pytest
-    from ledger.log import EventLog, LedgerSwitched
-    switch(tmp_path)
-    log = EventLog(tmp_path, "mac", sign=False)
-    for kind, payload in (("approval.grant", {"id": "x"}), ("owner.set", {"owner": "mac"}),
-                          ("policy.set", {}), ("ledger.void", {"target": "x"})):
-        with pytest.raises(LedgerSwitched):
-            log.append(kind, payload)
-    log.append("spend.record", {"cents": 5})
-    assert [e["type"] for e in L.log_entries(tmp_path)] == ["spend.record"]
-
-
 def test_the_cycle_never_sets_aside_a_live_writer_and_holds_the_repository_lock(tmp_path, monkeypatch):
     """S2: a writer appending during the cycle had its lines set aside; three syncers could overlap."""
     import contextlib
@@ -719,37 +612,6 @@ def test_the_cycle_never_sets_aside_a_live_writer_and_holds_the_repository_lock(
     assert held == [str(space)] and not out["refused"]
     assert not (space / "ledger-refused").exists()
     assert "Appended during the cycle" in (space / L.DIR / "miles@dayshift.jsonl").read_text()
-
-
-def test_switching_back_carries_every_field_and_restores_the_marker_on_failure(tmp_path, monkeypatch):
-    """S3: only ten fields came back (check, waiting_for, approved_by, a repair's key lost) with 'zero differences'."""
-    import pytest
-    import taskledger_migrate as M
-    import taskledger_switch_back as SB
-    from ledger.fold import fold, org_task_state
-    from ledger.log import EventLog, read_task_events
-    monkeypatch.setenv("DATACORE_ACTOR", "mac")
-    space = tmp_path / "2-sp"
-    keys = {"keys_dir": tmp_path / "keys", "registry_path": tmp_path / "registry.yaml"}
-    EventLog(space, "mac", **keys).append("item.create", {"id": "a1", "title": "Keep me", "state": "TODO"})
-    rows = M.creates(list(fold(read_task_events(space)).items.values()), org_task_state, "migration@mac")
-    (space / L.DIR).mkdir()
-    (space / L.DIR / "migration@mac.jsonl").write_text("".join(L.dump(r) + "\n" for r in rows))
-    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
-    led = L.Ledger(space, "mac@mac")
-    led.set("a1", state="WAITING", waiting_for="the owner", check="test -s x", approved_by="gregor")
-    rid, _ = led.ensure("Repair: x", key="repair:x", assignee="miles", check="! grep -q x f")
-    real_append = EventLog.append
-    monkeypatch.setattr(EventLog, "append", lambda self, *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    with pytest.raises(OSError):
-        SB.apply(space, "mac", **keys)
-    assert (space / ".datacore" / "ledger-phase").read_text().strip() == "taskledger"
-    monkeypatch.setattr(EventLog, "append", real_append)
-    assert SB.apply(space, "mac", **keys)["differences"] == []
-    items = fold(read_task_events(space)).items
-    a, r = items["a1"].payload, items[rid].payload
-    assert (a.get("waiting_for"), a.get("check"), a.get("approved_by")) == ("the owner", "test -s x", "gregor")
-    assert (r.get("key"), r.get("check"), r.get("assignee")) == ("repair:x", "! grep -q x f", "miles")
 
 
 def test_a_capture_moves_from_the_inbox_into_a_switched_list(tmp_path):

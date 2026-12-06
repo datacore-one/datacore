@@ -284,37 +284,23 @@ def _inputs_current(inputs):
 
 
 def _authority(inputs, *, require_projection=False):
-    """Record each source's persistence model; generated input must be current."""
-    from ledger_project_org import phase, rendered, ORG
-    from ledger.log import read_events
-    from ledger.fold import fold
-    from ledger.projection_state import snapshot
+    """Record each source's persistence model; a printed list must be the task ledger's current print."""
+    import hashlib
+    from ledger_project_org import phase, ORG, list_revision, taskledger_text
     from org_space import ledger_space_for_file
     result = {}
     for name in inputs:
         path = Path(name)
         space = ledger_space_for_file(path)
-        if path.parent.name == 'org' and phase(path.parent.parent) == 1 and space is None:
+        if path.parent.name == 'org' and phase(path.parent.parent) == 2 and space is None:
             raise ValueError('generated source has no available ledger')
         mode = phase(space) if space is not None else 0
         current = {'space': str(space) if space else None, 'phase': mode}
-        if mode in (1, 2) and path == (space / ORG).resolve():
-            from ledger_project_org import list_revision
-            state = None
-            if mode == 1:
-                from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-                state = authoritative_state(space)
-                if require_projection and any(item.edit_conflicts for item in state.items.values()):
-                    raise ValueError('unresolved ledger conflicts must be reconciled before review')
+        if mode == 2 and path == (space / ORG).resolve():
             if require_projection:
-                current['root'] = list_revision(space, state)  # one freshness check (shared with the cos gate)
-            else:
-                if state is not None:
-                    current['root'] = state.state_root()
-                else:  # switched, no freshness asked: the revision of the task ledger's print
-                    import hashlib
-                    from ledger_project_org import taskledger_text
-                    current['root'] = hashlib.sha256(taskledger_text(space).encode()).hexdigest()
+                current['root'] = list_revision(space)  # one freshness check (shared with the cos gate)
+            else:  # no freshness asked: the revision of the task ledger's print
+                current['root'] = hashlib.sha256(taskledger_text(space).encode()).hexdigest()
         result[name] = current
     return result
 
@@ -391,7 +377,7 @@ def build(args):
             from ledger_project_org import phase, ORG
             from org_space import ledger_space_for_file
             space_root = ledger_space_for_file(path)
-            generated = space_root is not None and phase(space_root) in (1, 2) and path == (space_root / ORG).resolve()
+            generated = space_root is not None and phase(space_root) == 2 and path == (space_root / ORG).resolve()
             opts = []
             for k in keys:
                 lab, cons = _option(section, k, nxt, when)
@@ -595,14 +581,14 @@ def _ops(row, choice, note, today, someday_parent):
         return [base + ["--state", "WAITING" if st == "WAITING" else "TODO",
                         "--scheduled", when.isoformat()] + props()]
     if choice == "someday":
-        # Phase 1 spaces (DIP-0046) regenerate next_actions.org from the ledger,
-        # and a move is not a ledger event: a task moved to someday.org comes
-        # back on the next projection (seen 2026-09-11). There, someday is a
-        # state the ledger records — DEFERRED, in place.
+        # A space on the task ledger prints next_actions.org from the ledger, and
+        # a move out of it is refused (it would come back on the next print, seen
+        # 2026-09-11). There, someday is a state the ledger records — DEFERRED,
+        # in place.
         from ledger_project_org import phase, ORG
         from org_space import ledger_space_for_file
         space = ledger_space_for_file(f)
-        if space is not None and phase(space) == 1 and Path(f).resolve() == (space / ORG).resolve():
+        if space is not None and phase(space) == 2 and Path(f).resolve() == (space / ORG).resolve():
             when = _date(note) or _date(a.get('defer'))
             if not when or when <= date.fromisoformat(today):
                 raise ValueError('benching a generated task requires a future wake date')
@@ -666,14 +652,11 @@ def _apply_row(log, receipt, row):
     if _authority(receipt['inputs']) != receipt['authority']:
         raise ValueError('reviewed ledger or persistence model changed; rebuild the board')
     watch_file(log)
-    from ledger.projection_state import reviewed_state
-    roots = {entry['space']: entry['root'] for entry in receipt['authority'].values() if 'root' in entry}
-    with reviewed_state(roots):
-        for op in ops:
-            result = _adapter(op)
-            success_key = 'moved' if op[0] == 'move' else 'updated'
-            if not isinstance(result, dict) or result.get('error') or result.get(success_key) is not True:
-                raise ValueError('adapter did not confirm the requested mutation; reconciliation required')
+    for op in ops:
+        result = _adapter(op)
+        success_key = 'moved' if op[0] == 'move' else 'updated'
+        if not isinstance(result, dict) or result.get('error') or result.get(success_key) is not True:
+            raise ValueError('adapter did not confirm the requested mutation; reconciliation required')
     from org_transaction import changed_files
     inputs = dict(receipt['inputs'])
     for name, sha in changed_files().items():

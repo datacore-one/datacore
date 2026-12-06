@@ -37,6 +37,12 @@ def _ev(seq):
     return json.dumps({"seq": seq, "hlc": f"{1_700_000_000_000 + seq}.0.x"}) + "\n"
 
 
+def _line(n):
+    """A task-ledger line (DIP-0034): numbered `n`, stamped `at`."""
+    at = dt.datetime.fromtimestamp(1_700_000_000 + n, dt.timezone.utc).isoformat()
+    return json.dumps({"n": n, "at": at, "writer": "alice@host", "type": "set"}) + "\n"
+
+
 # ---------------------------------------------------------------- actor_presence
 
 def _ap_root(tmp_path):
@@ -119,9 +125,9 @@ def _sg_space(tmp_path):
     bare = tmp_path / "origin.git"; _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bare))
     sp = tmp_path / "0-a"; _git(tmp_path, "clone", "-q", str(bare), str(sp))
     _git(sp, "config", "user.email", "t@t"); _git(sp, "config", "user.name", "t")
-    (sp / ".datacore/events").mkdir(parents=True)
-    log = sp / ".datacore/events/alice.jsonl"
-    log.write_text("".join(_ev(i) for i in range(5)))
+    (sp / "ledger").mkdir(parents=True)
+    log = sp / "ledger/alice@host.jsonl"
+    log.write_text("".join(_line(i) for i in range(1, 6)))
     _git(sp, "add", "-A"); _git(sp, "commit", "-qm", "x")
     _git(sp, "push", "--no-verify", "-q", "-u", "origin", "main")      # tmp bare repo only
     return sp, log
@@ -137,9 +143,9 @@ def test_sg_unreadable_local_log_is_an_error_not_published(tmp_path):
 
 def test_sg_a_lower_last_line_does_not_hide_unpublished_events(tmp_path):
     sp, log = _sg_space(tmp_path)
-    log.write_text("".join(_ev(i) for i in (0, 1, 2, 3, 4, 5, 6, 3)))   # max 6, remote 4
+    log.write_text("".join(_line(i) for i in (1, 2, 3, 4, 5, 6, 7, 4)))   # max 7, remote 5
     row = SG.scan_space(sp, sleep_log="", now_ms=1e18)[0]
-    assert row["local_seq"] == 6 and row["gap"] == 2, row
+    assert row["local_seq"] == 7 and row["gap"] == 2, row
 
 
 def test_sg_empty_local_log_has_nothing_unpublished(tmp_path):

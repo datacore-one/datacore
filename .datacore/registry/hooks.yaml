@@ -619,14 +619,3 @@ lifecycle:
   used_by: [.datacore/modules/nightshift/lib/run.py]
   kinds: [pre_execution, post_execution, validation, error]
   declared_by: DIP-0016
-
-# Ledger-event subscribers, run by ledger_subscribers.py: at least once, in log
-# order per writer, a cursor per subscriber/space/writer, failures recorded and
-# retried, an undeclared name refused. A subscriber reads; anything it writes
-# goes through EventLog and its guards.
-ledger_events:
-  - name: request-releases
-    types: [item.release]
-    call: delegation_watch:on_release
-    purpose: "Tell the owner once when a doer releases one of their requests unfinished, with the doer's reason"
-    declared_by: DIP-0024

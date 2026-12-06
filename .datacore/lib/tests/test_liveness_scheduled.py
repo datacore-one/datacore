@@ -1,7 +1,7 @@
-"""Liveness judges a principal's own-scheduler cadences from its signed records only (DIP-0050 P2)."""
-import pytest
-import hashlib, importlib.util, json, pathlib, subprocess, sys, time
-from datetime import date
+"""Liveness judges a principal's own-scheduler cadences from its own records only (DIP-0050 P2): its writers'
+entries in the space's task-ledger log."""
+import hashlib, importlib.util, pathlib, subprocess, sys
+from datetime import date, datetime, timedelta, timezone
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("cl_sched", ROOT / ".datacore" / "lib" / "cadence_liveness.py")
 L = importlib.util.module_from_spec(spec); spec.loader.exec_module(L)
@@ -25,22 +25,18 @@ def _commit(sp, rel, text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _events(sp, records, sig="s"):
-    d = sp / ".datacore" / "events"; d.mkdir(parents=True, exist_ok=True)
-    with (d / "tris.jsonl").open("w") as fh:
-        for i, (age_ms, payload) in enumerate(records):
-            fh.write(json.dumps({"seq": i, "hlc": f"{int(time.time()*1000) - age_ms}.0000.tris", "actor": "tris",
-                                 "type": "metric.attest", "payload": payload, "prev": "", "hash": "h", "sig": sig}) + "\n")
+def _events(sp, records, writer="tris@hermes"):
+    """The writer's log in the space holds exactly these (age in ms, payload) metric.attest records."""
+    import shutil
+    import taskledger
+    shutil.rmtree(sp / "log" / writer, ignore_errors=True)
+    now = datetime.now(timezone.utc)
+    for age_ms, payload in records:
+        at = (now - timedelta(milliseconds=age_ms)).isoformat()
+        taskledger.Log(sp, writer, clock=lambda at=at: at).write("metric.attest", payload)
 
 
 REG = {"metric": "cadence.registration", "slugs": {SLUG: "46 5 * * *"}}
-
-
-@pytest.fixture(autouse=True)
-def _placeholder_signatures(monkeypatch, request):
-    """The fixtures sign with the placeholder "s"; real verification is tested below."""
-    if "real_signatures" not in request.keywords:
-        monkeypatch.setattr(L, "_sig_ok", lambda e: e.sig == "s")
 
 
 def _state(sp):
@@ -86,10 +82,12 @@ def test_a_slug_missing_from_the_registration_is_not_registered(tmp_path):
     assert st[0] == "red" and "not-registered" in st[2]
 
 
-def test_unsigned_records_do_not_count(tmp_path):
-    sp = _space(tmp_path)
-    _events(sp, [(3 * DAY, REG)], sig="")
-    assert _state(sp) is None
+def test_another_writers_records_do_not_count(tmp_path):
+    """Only the owner's own writers count: a record in another agent's log naming tris's duty is not tris's."""
+    sp = _space(tmp_path); sha = _commit(sp, "drafts/a.md", "# draft\n")
+    run = {"metric": "cadence.run", "slug": SLUG, "phase": "end", "result": "ok", "artifact": "drafts/a.md", "sha256": sha}
+    _events(sp, [(3 * DAY, REG), (3600_000, run)], writer="winston@box")
+    assert _state(sp) is None, "neither the registration nor the run is tris's"
 
 
 def test_an_artifact_in_another_space_is_verified_there(tmp_path):
@@ -104,13 +102,3 @@ def test_an_artifact_in_another_space_is_verified_there(tmp_path):
     _events(sp, [(3 * DAY, REG), (3600_000, {**end, "artifact_space": "nowhere"})])
     assert _state(sp)[0] == "red", "an unresolvable space verifies nothing"
     assert L.space_named(tmp_path, "personal") == other and L.space_named(tmp_path, "plur") == sp and L.space_named(tmp_path, "firm") is None
-
-
-@pytest.mark.real_signatures
-def test_a_copied_hash_is_not_a_signature(tmp_path):
-    """2026-09-25: an agent wrote sig = the event's own hash. The real verifier refuses it."""
-    sp = _space(tmp_path); sha = _commit(sp, "drafts/a.md", "# draft\n")
-    run = {"metric": "cadence.run", "slug": SLUG, "phase": "end", "result": "ok",
-           "artifact": "drafts/a.md", "sha256": sha}
-    _events(sp, [(3 * DAY, REG), (3600_000, run)], sig="dabfeaef2c304d17b650")
-    assert _state(sp) is None, "neither the registration nor the run is signed, so nothing counts"

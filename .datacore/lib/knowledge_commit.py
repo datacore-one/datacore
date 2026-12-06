@@ -122,11 +122,11 @@ def _refuse_ledger_fork(repo: Path, branch: str, sha: str, refs) -> None:
             break
     if found:
         raise LedgerForkRefused(
-            f"push REFUSED — ledger fork against origin/{branch}: {'; '.join(found)[:240]}. "
+            f"push REFUSED — ledger rewind against origin/{branch}: {'; '.join(found)[:240]}. "
             "The commit stays local and origin is unchanged. Recover: inspect with "
-            "`python3 .datacore/lib/git_relay.py --forks`; restore the log to origin's history "
-            f"with `python3 .datacore/lib/ledger_restore_prefix.py --space {repo.name} "
-            "--actor <writer> --find` (a genuinely divergent chain needs a human)")
+            f"`python3 .datacore/lib/taskledger.py --space {repo.name} check`; a writer's own file "
+            "is rebuilt on its committed copy by its next sync (taskledger.py cycle), anything "
+            "else needs a human")
 
 
 def _run_git(repo: Path, *args: str, env=None, input_bytes=None):

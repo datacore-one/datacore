@@ -1,11 +1,10 @@
-"""One journal line per agent per day, written from the agent's own signed record.
+"""One journal line per agent per day, written from the agent's own record (the space's task-ledger log).
 
 Agents left no line in the shared journal from 2026-09-22 on; their work showed
 only in commits and scoreboards. The line is built from the cadence-run end
-events the agent already signs in each space's ledger, so it costs no model call
+records the agent already writes in each space's log, so it costs no model call
 and states only what the record says.
 """
-import json
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -21,20 +20,16 @@ import firm_journal_line as fjl  # noqa: E402
 DAY = "2026-10-23"
 
 
-def _ms(day: str, hour: int) -> int:
-    return int(datetime.fromisoformat(f"{day}T{hour:02d}:00:00+00:00").timestamp() * 1000)
+def _end(day, hour, slug, result, reason="ok", phase="end"):
+    """(time, cadence-run record) of one run."""
+    return (f"{day}T{hour:02d}:00:00+00:00",
+            {"metric": "cadence.run", "phase": phase, "slug": slug, "result": result, "reason": reason})
 
 
-def _end(actor, day, hour, slug, result, reason="ok", seq=1):
-    return {"seq": seq, "hlc": f"{_ms(day, hour)}.0000.{actor}", "actor": actor, "type": "metric.attest",
-            "payload": {"metric": "cadence.run", "phase": "end", "slug": slug, "result": result, "reason": reason},
-            "prev": "", "hash": f"h{seq}{slug}", "sig": ""}
-
-
-def _write_log(space: Path, actor: str, events):
-    d = space / ".datacore" / "events"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{actor}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+def _write_log(space: Path, writer: str, records):
+    import taskledger
+    for at, data in records:
+        taskledger.Log(space, writer, clock=lambda at=at: at).write("metric.attest", data)
 
 
 @pytest.fixture
@@ -43,14 +38,14 @@ def root(tmp_path):
     firm = r / "8-firm"
     (firm / "journal").mkdir(parents=True)
     ops = r / "6-ops"
-    _write_log(ops, "agent-ops", [
-        _end("agent-ops", DAY, 5, "cadence-ops-a", "ok", seq=1),
-        _end("agent-ops", DAY, 6, "cadence-ops-b", "failed", "no file matching x was written", seq=2),
-        _end("agent-ops", "2026-10-22", 6, "cadence-ops-old", "ok", seq=3),  # another day: not counted
-        {**_end("agent-ops", DAY, 7, "cadence-ops-c", "ok", seq=4),
-         "payload": {"metric": "cadence.run", "phase": "start", "slug": "cadence-ops-c"}},  # a start: not counted
+    _write_log(ops, "agent-ops@box", [
+        _end("2026-10-22", 6, "cadence-ops-old", "ok"),  # another day: not counted
+        _end(DAY, 5, "cadence-ops-a", "ok"),
+        _end(DAY, 7, "cadence-ops-c", "ok", phase="start"),  # a start: not counted
     ])
-    _write_log(firm, "agent-research", [_end("agent-research", DAY, 6, "cadence-firm-x", "ok", seq=1)])  # another agent
+    _write_log(ops, "agent-ops@claw", [  # the same agent on another machine counts
+        _end(DAY, 6, "cadence-ops-b", "failed", "no file matching x was written")])
+    _write_log(firm, "agent-research@box", [_end(DAY, 6, "cadence-firm-x", "ok")])  # another agent
     return r
 
 

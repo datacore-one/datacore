@@ -7,6 +7,9 @@ task on its own, even." So: no copy files, no side branches; both versions stay
 in git history and in the one file (git's `union` resolution, already used
 fleet-wide for journals through .gitattributes), and the task names the space,
 the file and the two commits. It is filed once per conflict, not once per sync.
+
+The space runs on the task ledger (DIP-0034): the task is written to this
+writer's ledger file and the hourly task-ledger cycle publishes it.
 """
 from __future__ import annotations
 
@@ -16,8 +19,9 @@ from pathlib import Path
 import pytest
 
 import ledger_transport as lt
-from ledger.fold import fold
-from ledger.log import read_events
+import taskledger
+
+WRITER = "b@host"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
@@ -31,8 +35,8 @@ def pair(tmp_path, monkeypatch):
     reg.write_text("principals:\n  pa:\n    kind: agent\n    writes_as: [a]\n"
                    "  pb:\n    kind: agent\n    writes_as: [b]\n")
     monkeypatch.setattr(actor_identity, "PRINCIPALS", reg)
-    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
     monkeypatch.setenv("DATACORE_ACTOR", "b")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", WRITER)
     monkeypatch.setattr(lt, "classify",
                         lambda space, root=None: lt.Result(True, "knowledge", {"entry": {"category": "knowledge"}}))
     hooks = tmp_path / "hooks"
@@ -52,6 +56,8 @@ def pair(tmp_path, monkeypatch):
             _git(path, "config", k, v)
         if name == "a":
             (path / ".gitignore").write_text(".datacore/state/*\n")
+            (path / ".datacore").mkdir()
+            (path / taskledger.MARKER).write_text("taskledger\n")
             (path / "note.md").write_text("one\ntwo\nthree\n")
             (path / "pic.bin").write_bytes(b"\x00base\x00")
             _git(path, "add", "-A")
@@ -73,9 +79,8 @@ def _conflict(a: Path, b: Path, rel: str = "note.md", va: bytes = b"one\nA says 
             _git(a, "rev-parse", "HEAD").stdout.strip())
 
 
-def _conflict_items(space: Path) -> list:
-    return [i for i in fold(read_events(space)).items.values()
-            if isinstance((i.payload or {}).get("sync_conflict"), dict)]
+def _conflict_items(space: Path) -> list[dict]:
+    return [t for t in taskledger.state_of(space)[0].values() if isinstance(t.get("sync_conflict"), dict)]
 
 
 def test_a_conflict_is_one_task_naming_space_file_and_both_commits(pair):
@@ -88,13 +93,15 @@ def test_a_conflict_is_one_task_naming_space_file_and_both_commits(pair):
     assert not res.ok and "conflict" in res.reason and "note.md" in res.reason, res
     items = _conflict_items(b)
     assert len(items) == 1, items
-    text = f"{items[0].title}\n{items[0].payload.get('body', '')}"
+    text = f"{items[0]['title']}\n{items[0].get('body', '')}"
     for needed in ("9-fixture", "note.md", ours[:12], theirs[:12]):
         assert needed in text, f"{needed!r} missing from the task: {text!r}"
-    # the task travelled with the rest of the space
-    shown = subprocess.run(["git", "-C", str(origin), "show", "main:.datacore/events/b.jsonl"],
+    # the hourly task-ledger cycle publishes the task with this writer's file
+    out = taskledger.cycle(b, writer=WRITER)
+    assert not out["refused"] and not out["problems"], out
+    shown = subprocess.run(["git", "-C", str(origin), "show", f"main:ledger/{WRITER}.jsonl"],
                            capture_output=True, text=True).stdout
-    assert items[0].id in shown
+    assert items[0]["id"] in shown
     # no copies, no side branches
     assert _git(b, "for-each-ref", "--format=%(refname)", "refs/heads").stdout.split() == ["refs/heads/main"]
     assert not [p for p in b.rglob("*") if p.suffix in (".orig", ".bak", ".rej")]
@@ -110,8 +117,8 @@ def test_the_next_sync_names_it_again_but_files_no_second_task(pair):
 
     assert "note.md" in res.reason, res
     assert len(_conflict_items(b)) == 1
-    creates = [e for e in read_events(b) if e.type == "item.create"
-               and isinstance(e.payload.get("sync_conflict"), dict)]
+    creates = [e for e in taskledger.load(b)[0] if e["type"] == "create"
+               and isinstance((e.get("data") or {}).get("sync_conflict"), dict)]
     assert len(creates) == 1, "the task was re-filed"
 
 

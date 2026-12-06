@@ -11,55 +11,6 @@ import pytest
 LIB = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('fail_stage,expected', [
-    ('receive', ['transport']),
-    ('ingest', ['transport', 'ingest']),
-    ('publish', ['transport', 'ingest', 'transport']),
-    ('project', ['transport', 'ingest', 'transport', 'project']),
-    ('', ['transport', 'ingest', 'transport', 'project']),
-])
-def test_failure_never_reaches_a_dependent_write(tmp_path, fail_stage, expected):
-    scripts = tmp_path / 'scripts'
-    scripts.mkdir()
-    root = tmp_path / 'data'
-    space = root / '9-test space'
-    (space / '.datacore/events').mkdir(parents=True)
-    (space / '.git').mkdir()
-    (space / '.datacore/ledger-phase').write_text('1\n')
-    source = space / 'next_actions.org'
-    source.write_text('new edited content that only ingest can preserve\n')
-    trace = tmp_path / 'trace'
-    state = tmp_path / 'state'
-    shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
-    shutil.copyfile(LIB / 'runtime_shell.sh', scripts / 'runtime_shell.sh')
-    stub = '''import os,sys,json
-from pathlib import Path
-trace=Path(os.environ['AUDIT_TRACE'])
-lines=trace.read_text().splitlines() if trace.exists() else []
-name=Path(sys.argv[0]).stem
-stage='transport' if name=='ledger_transport' else ('ingest' if name=='ledger_ingest_org' else 'project')
-with trace.open('a') as f:f.write(json.dumps([stage,sys.argv[1:]])+'\\n')
-fail=os.environ['AUDIT_FAIL']
-actual='receive' if stage=='transport' and not lines else ('publish' if stage=='transport' else stage)
-if actual==fail:sys.exit(17)
-print('stage succeeded')
-'''
-    for name in ['ledger_transport', 'ledger_ingest_org', 'ledger_project_org']:
-        (scripts / f'{name}.py').write_text(stub)
-    env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
-               DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace), AUDIT_FAIL=fail_stage)
-    proc = subprocess.run(['bash', str(scripts / 'cycle.sh')], env=env,
-                          capture_output=True, text=True, timeout=15)
-    calls = [json.loads(line) for line in trace.read_text().splitlines()]
-    assert [entry[0] for entry in calls] == expected, proc.stdout + proc.stderr
-    assert bool(proc.returncode) == bool(fail_stage)
-    assert (state / 'phase1-cycle-status.txt').read_text().startswith('FAIL' if fail_stage else 'OK')
-    assert source.read_text() == 'new edited content that only ingest can preserve\n'
-    for stage, args in calls:
-        if stage == 'transport':
-            assert args[-1] == str(space), 'paths containing spaces remain one argument'
-
-
 @pytest.mark.parametrize('reason,ok', [
     ('fetch failed (offline?)', True),
     ('auth denied (key rejected — check the key, or a VPN/exit node)', False),
@@ -102,46 +53,6 @@ print('stage succeeded')
         assert 'offline' in proc.stdout, 'an offline cycle still says so out loud'
 
 
-def test_one_space_failing_ingest_does_not_stop_the_others_projecting(tmp_path):
-    """2026-09-18: one duplicate :ID: in 5-plur left nightshift projecting
-    NOTHING, for nine spaces, from 10:25Z until a human repaired it. The sweep
-    already isolates per space and names the one that failed; the cycle threw
-    the healthy spaces' projections away with it."""
-    scripts = tmp_path / 'scripts'
-    scripts.mkdir()
-    root = tmp_path / 'data'
-    for name in ('9-good', '8-bad'):
-        space = root / name
-        (space / '.datacore/events').mkdir(parents=True)
-        (space / '.git').mkdir()
-        (space / '.datacore/ledger-phase').write_text('1\n')
-    state = tmp_path / 'state'
-    shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
-    shutil.copyfile(LIB / 'runtime_shell.sh', scripts / 'runtime_shell.sh')
-    (scripts / 'ledger_transport.py').write_text("print('converged')\n")
-    # The sweep names the space it could not ingest, and exits non-zero.
-    (scripts / 'ledger_ingest_org.py').write_text(
-        "print('8-bad         FAILED: ValueError: duplicate Org IDs across files')\n"
-        "print('9-good        new=0 closed=0 updated=0 known=3')\n"
-        "print('imported 0 task(s) across 2 space(s); 1 space(s) failed')\n"
-        "raise SystemExit(1)\n")
-    (scripts / 'ledger_project_org.py').write_text(
-        "import os, sys\n"
-        "open(os.environ['AUDIT_TRACE'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
-        "print('projected')\n")
-    trace = tmp_path / 'projected'
-    env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
-               DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace))
-    proc = subprocess.run(['bash', str(scripts / 'cycle.sh')], env=env,
-                          capture_output=True, text=True, timeout=60)
-
-    projected = trace.read_text() if trace.exists() else ''
-    assert '9-good' in projected, f'the healthy space must still project: {proc.stdout}{proc.stderr}'
-    assert '8-bad' not in projected, 'a space whose ingest failed must NOT be projected over'
-    assert (state / 'phase1-cycle-status.txt').read_text().startswith('FAIL'), \
-        'the cycle still fails: a space really is stuck and that has to stay visible'
-
-
 def test_an_alias_link_to_a_space_is_not_a_second_space(tmp_path):
     """Tris's root carries `4-firm -> 3-firm`, a link left by a rename. The
     cycle listed it as a space and the projector rightly refused a link
@@ -154,7 +65,7 @@ def test_an_alias_link_to_a_space_is_not_a_second_space(tmp_path):
     space = root / '3-firm'
     (space / '.datacore/events').mkdir(parents=True)
     (space / '.git').mkdir()
-    (space / '.datacore/ledger-phase').write_text('1\n')
+    (space / '.datacore/ledger-phase').write_text('taskledger\n')
     (root / '4-firm').symlink_to('3-firm')
     state = tmp_path / 'state'
     shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
@@ -164,7 +75,7 @@ def test_an_alias_link_to_a_space_is_not_a_second_space(tmp_path):
             "from pathlib import Path\n"
             "open(os.environ['AUDIT_TRACE'], 'a').write(Path(sys.argv[0]).stem + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
             "print('ok')\n")
-    for name in ['ledger_transport', 'ledger_ingest_org', 'ledger_project_org']:
+    for name in ['taskledger', 'ledger_transport', 'ledger_project_org']:
         (scripts / f'{name}.py').write_text(stub)
     env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
                DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace))
@@ -174,33 +85,6 @@ def test_an_alias_link_to_a_space_is_not_a_second_space(tmp_path):
     assert '4-firm' not in calls, calls
     assert 'ledger_project_org --space 3-firm' in calls, calls
     assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def test_an_ingest_that_names_no_space_still_stops_everything(tmp_path):
-    """Failing without naming a space means the sweep itself did not run, so
-    nothing is known to be safe to project."""
-    scripts = tmp_path / 'scripts'
-    scripts.mkdir()
-    root = tmp_path / 'data'
-    space = root / '9-only'
-    (space / '.datacore/events').mkdir(parents=True)
-    (space / '.git').mkdir()
-    (space / '.datacore/ledger-phase').write_text('1\n')
-    state = tmp_path / 'state'
-    shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
-    shutil.copyfile(LIB / 'runtime_shell.sh', scripts / 'runtime_shell.sh')
-    (scripts / 'ledger_transport.py').write_text("print('converged')\n")
-    (scripts / 'ledger_ingest_org.py').write_text("raise SystemExit(2)\n")
-    trace = tmp_path / 'projected'
-    (scripts / 'ledger_project_org.py').write_text(
-        "import os, sys\nopen(os.environ['AUDIT_TRACE'], 'a').write('ran\\n')\n")
-    env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
-               DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace))
-    proc = subprocess.run(['bash', str(scripts / 'cycle.sh')], env=env,
-                          capture_output=True, text=True, timeout=60)
-
-    assert not trace.exists(), 'nothing may be projected when the sweep did not run'
-    assert proc.returncode != 0
 
 
 def _bare_cycle(tmp_path):
@@ -237,3 +121,20 @@ def test_a_lock_left_by_a_killed_cycle_does_not_block_the_next(tmp_path):
     proc = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True, timeout=60)
     assert 'breaking a stale cycle lock' in proc.stdout
     assert not lock.exists(), 'the lock must be released when the cycle ends'
+
+
+def test_one_space_failing_its_sync_does_not_stop_the_others(tmp_path):
+    """The failed space is named and not printed; the others sync and print; the cycle still ends FAIL."""
+    script, state, env = _bare_cycle(tmp_path)
+    for name in ('1-bad', '2-good'):
+        (tmp_path / 'data' / name / '.datacore').mkdir(parents=True)
+        (tmp_path / 'data' / name / '.git').mkdir()
+        (tmp_path / 'data' / name / '.datacore/ledger-phase').write_text('taskledger\n')
+    (script.parent / 'taskledger.py').write_text(
+        "import sys\nbad = any('1-bad' in a for a in sys.argv)\nprint('refused: not on main' if bad else 'ok')\nsys.exit(bad)\n")
+    (script.parent / 'ledger_project_org.py').write_text("import sys\nprint('printed', sys.argv[-1])\n")
+    proc = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True, timeout=60)
+    assert 'printed 2-good' in proc.stdout and 'printed 1-bad' not in proc.stdout, proc.stdout + proc.stderr
+    assert 'sync 1-bad: FAILED (task ledger): refused: not on main' in proc.stdout
+    status = (state / 'phase1-cycle-status.txt').read_text()
+    assert proc.returncode == 1 and status.startswith('FAIL') and '1-bad' in status

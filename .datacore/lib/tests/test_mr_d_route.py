@@ -85,28 +85,3 @@ def test_refused_login_finding_is_delegated_to_owner(tmp_path, monkeypatch):
 
 
 # ── test 3: claim job refuses a dev item whose code_root is outside the space ─
-
-def test_dev_item_with_code_outside_space_is_refused(tmp_path):
-    """_code_outside_space returns a reason when code_root is not inside the space."""
-    from ledger_claim import _code_outside_space
-
-    space = tmp_path / "2-datacore"
-    space.mkdir(parents=True)
-    outside_root = tmp_path / "Data"
-    outside_root.mkdir()
-
-    # code_root outside the space → non-empty refusal reason
-    reason = _code_outside_space({"code_root": str(outside_root)}, space)
-    assert reason, "expected a refusal reason when code_root is outside the space"
-    assert str(outside_root) in reason or "outside" in reason.lower(), reason
-
-    # no code_root set → allowed (empty reason)
-    assert _code_outside_space({}, space) == ""
-
-    # code_root equal to the space → allowed
-    assert _code_outside_space({"code_root": str(space)}, space) == ""
-
-    # code_root inside the space → allowed
-    inside = space / "subdir"
-    inside.mkdir()
-    assert _code_outside_space({"code_root": str(inside)}, space) == ""

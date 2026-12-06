@@ -4,8 +4,16 @@ import threading
 import time
 import pytest
 
+from types import SimpleNamespace
+
+import taskledger
 from executors.base import Executor
-from ledger.log import read_events
+
+
+def read_events(space):
+    """The space's task-ledger log entries as type, actor, payload."""
+    return [SimpleNamespace(type=e['type'], actor=taskledger.actor(e['writer']), payload=e['data'])
+            for e in taskledger.log_entries(space)]
 
 
 @pytest.fixture
@@ -29,8 +37,10 @@ class DelayedExecutor(Executor):
 
 def test_shared_executor_retains_each_runs_scope_and_accounting(tmp_path, monkeypatch):
     monkeypatch.delenv('DATACORE_NO_SPEND', raising=False)
-    monkeypatch.setenv('DATACORE_LEDGER_SIGN', '0')
     monkeypatch.setenv('DATACORE_ACTOR', 'ambient-actor')
+    for name in ('first', 'second'):
+        (tmp_path / name / '.datacore').mkdir(parents=True)
+        (tmp_path / name / '.datacore' / 'ledger-phase').write_text('taskledger\n')
     ex = DelayedExecutor()
     start = threading.Barrier(2)
 
@@ -162,3 +172,38 @@ def test_openclaw_gateway_runs_a_fresh_session_in_the_dispatched_workspace(tmp_p
     monkeypatch.setattr(module, 'run_process', failing)
     bad = module.OpenClawGatewayExecutor().run('x', cwd=tmp_path)
     assert bad.error and 'gateway unavailable' in bad.error
+
+
+def _claimed_space(tmp_path, holder):
+    space = tmp_path / '2-space'
+    (space / '.datacore').mkdir(parents=True)
+    (space / '.datacore' / 'ledger-phase').write_text('taskledger\n')
+    led = taskledger.Ledger(space, 'owner@host')
+    tid = led.add('A task', hops=2)
+    if holder:
+        taskledger.Ledger(space, holder).claim(tid)
+    return space, tid
+
+
+class GuardedExecutor(Executor):
+    name = 'guarded-test'
+
+    def _invoke(self, prompt, timeout_s):
+        return self._execution_env()['DATACORE_HOPS'], 0
+
+
+@pytest.mark.parametrize('holder', [None, 'someone@host'])
+def test_executor_runs_a_task_only_for_the_actor_holding_its_claim(tmp_path, monkeypatch, declared_executor, holder):
+    """The executor's own guard, read from the task ledger: no claim, or another actor's, is refused."""
+    monkeypatch.setenv('DATACORE_NO_SPEND', '1')
+    space, tid = _claimed_space(tmp_path, holder)
+    result = GuardedExecutor().run('x', cwd=tmp_path, space=space, item=tid, actor='worker')
+    assert result.error and 'claim' in result.error
+
+
+def test_the_claim_holder_runs_with_its_delegation_depth(tmp_path, monkeypatch, declared_executor):
+    monkeypatch.setenv('DATACORE_NO_SPEND', '1')
+    space, tid = _claimed_space(tmp_path, 'worker@box')
+    result = GuardedExecutor().run('x', cwd=tmp_path, space=space, item=tid, actor='worker')
+    assert result.error is None
+    assert result.text == '3', 'recorded hops plus one'

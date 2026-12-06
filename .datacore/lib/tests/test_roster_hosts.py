@@ -116,16 +116,6 @@ def test_job_checkers_map_machines_through_the_roster(roster):
     assert grounded._ssh("elsewhere") == "elsewhere"
 
 
-def test_the_sequencer_is_the_rosters(roster):
-    from ledger.seal import sequencer
-    assert sequencer() == "sealer"
-
-
-def test_no_sequencer_without_a_roster(no_roster):
-    from ledger.seal import sequencer
-    assert sequencer() == ""
-
-
 def test_dashboard_owner_and_labels_come_from_the_roster(roster):
     import reliability_dashboard as rd
     rd = importlib.reload(rd)

@@ -101,11 +101,12 @@ def _post_to_relay(ev: dict[str, Any]) -> bool:
 
 
 def _event_identity(event: dict[str, Any]) -> str:
-    """Content address for an agent event, reusing the ledger's canonical form."""
+    """Content address for an agent event: sha256 of its canonical JSON (sorted keys, no extra whitespace,
+    ASCII), the same bytes the old ledger's canonical form produced, so existing identities are unchanged."""
     try:
-        from ledger.events import canonical_bytes
         body = {key: value for key, value in event.items() if key != "id"}
-        return hashlib.sha256(canonical_bytes(body)).hexdigest()
+        canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
     except Exception:  # noqa: BLE001 - identity must never break the caller's work
         return uuid.uuid4().hex
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""The one writer. Publish facts, receive facts, report what is unpublished.
+"""The git transport. Receive what others published, publish what is here.
 
 Sixteen call sites each invented their own commit/push/error handling, which is
 why `git push … || true` looked reasonable in three of them and why the same
 defect had to be fixed four times and in practice was not. This is the single
 place any of that happens.
 
-    append(space, actor, type, payload) -> Result   publish a fact
-    converge(space)                     -> Result   receive others' facts
-    gaps(space)                         -> Result   what exists only here
+    converge(space)                     -> Result   autosave, receive, publish
+    sync_repo / sync_all                            the same, in the operator's words
+
+The task ledger (taskledger.py, DIP-0034) syncs its own files with its own
+hourly cycle; this module syncs everything else in a space and takes the same
+per-repository lock (`_repo_lock`).
 
 THREE PROPERTIES, each traceable to a specific incident.
 
@@ -20,20 +23,14 @@ wrapping every call, which is what made sixteen partial error handlers. Only
 down" from "the repository is corrupt" retries both, and retrying a corrupt
 repository in a loop is worse than stopping.
 
-**Merge, never rebase.** Per-writer logs are disjoint files, so a merge is a
-union and cannot conflict. Rebase buys nothing here and is the operation that
-stranded 610 commits on a parked branch and 645 across 74 run branches.
+**Merge, never rebase.** Rebase is the operation that stranded 610 commits on a
+parked branch and 645 across 74 run branches.
 
 **The lock is not the whole story, and pretending otherwise is the trap.**
 `flock` serialises writers on THIS machine. It cannot serialise two machines
-pushing to one remote — the race the architecture exists to make safe. That one
-is handled by an explicit bounded fetch-merge-retry on non-fast-forward
-rejection. A test using two local processes passes without ever exercising it.
-
-Appending does NOT change `log.py`. Its `EventLog.append()` already takes an
-exclusive lock, truncates a torn tail and appends inside one critical section;
-replacing that with whole-file rewrite-and-rename would cost O(n) per append and
-reintroduce lost updates (DIP-0046 §10).
+pushing to one remote. That one is handled by an explicit bounded
+fetch-merge-retry on non-fast-forward rejection. A test using two local
+processes passes without ever exercising it.
 """
 from __future__ import annotations
 
@@ -49,7 +46,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ledger.log import EventLog  # noqa: E402
 from file_utils import file_lock, private_state_directory  # noqa: E402
 
 PUSH_ATTEMPTS = 3
@@ -124,79 +120,62 @@ def _git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, str, str]:
 
 
 
-_WRITER_LOG = re.compile(r"\.datacore/events/[^/]+\.jsonl")
+#: The old event ledger, frozen since every space switched to the task ledger
+#: (DIP-0034, 2026-12-06). A conflict there is never merged by this module.
+FROZEN_LEDGER = ".datacore/events/"
 
 
-def _merge(space: Path, ref: str, *, keep_both: bool = False) -> tuple[bool, str, list[str], list[dict]]:
-    """Merge `ref`. (ok, detail, writer logs resolved as prefix extensions,
-    content conflicts kept for a person).
+def _unmerged(space: Path) -> list[str]:
+    """Paths git left unmerged."""
+    rc, out, _ = _git(space, "-c", "core.quotepath=off", "diff", "--name-only", "-z", "--diff-filter=U")
+    return [n for n in out.split("\0") if n] if rc == 0 else []
 
-    A per-writer log is append-only, so when both sides appended to it after a
-    common base and one copy is an exact prefix of the other, git reports a
-    conflict where there is a single history: the longer copy holds every event
-    of both. Measured 2026-09-17 on nightshift, 5-plur: ledger/nightshift held
-    nightshift.jsonl at 556 events, main at 561 with the same first 556, and
-    "merge conflict on a ledger ref -- human needed" stopped the overnight run
-    at its first step. A human could only have picked the longer file.
 
-    Only that case is resolved, by resolve_ledger_conflicts (chain-validated,
-    prefix-proven, working copy checked against both stages) -- and only when
-    EVERY conflicted path is a writer log it accepts. Anything else, a fork
-    included, aborts the whole merge exactly as before: nothing half-merged.
+def _merge(space: Path, ref: str, *, keep_both: bool = False) -> tuple[bool, str, list[dict]]:
+    """Merge `ref`. (ok, detail, content conflicts kept for a person).
 
-    `keep_both` (the default branch's merge only, SYN-9): every other conflicted
+    `keep_both` (the default branch's merge only, SYN-9): every conflicted
     file is resolved by `_keep_both` and the merge completes, so one file
-    waiting for a person no longer stops the whole space. A writer log that is
-    not a prefix extension is a fork and still aborts everything.
+    waiting for a person no longer stops the whole space. Anything this does
+    not resolve aborts the whole merge: nothing half-merged.
     """
     rc, mout, err = _git(space, "merge", "--no-edit", ref)
     if rc == 0:
-        return True, "", [], []
+        return True, "", []
     # BOTH streams. git reports conflicts on STDOUT ("CONFLICT (content):
     # Merge conflict in ...") and leaves stderr empty, so capturing only
     # stderr yields a failure with a blank reason — the identical defect
     # that hid a nine-day auth outage behind `claude -p failed: `.
     detail = "\n".join(x for x in (mout.strip(), err.strip()) if x)
-    ok, detail, logs, kept = resolve_in_progress(space, detail, keep_both=keep_both)
+    ok, detail, kept = resolve_in_progress(space, detail, keep_both=keep_both)
     if ok:
-        return True, detail, logs, kept
+        return True, detail, kept
     _git(space, "merge", "--abort")
-    return False, detail, [], []
+    return False, detail, []
 
 
 def resolve_in_progress(space: Path, detail: str = "", *, keep_both: bool = False
-                        ) -> tuple[bool, str, list[str], list[dict]]:
+                        ) -> tuple[bool, str, list[dict]]:
     """Finish a merge git stopped on, if every conflict has a lossless answer.
 
-    (ok, detail, writer logs resolved, conflicts kept for a person). On ok the
-    merge is committed; otherwise the caller runs `git merge --abort`, which
-    undoes anything this wrote, and nothing is half-merged.
-    Shared by converge and the fleet sweep (git_fleet_sync), so both answer a
-    conflict the same way.
+    (ok, detail, conflicts kept for a person). On ok the merge is committed;
+    otherwise the caller runs `git merge --abort`, which undoes anything this
+    wrote, and nothing is half-merged. A conflict in the frozen old ledger is
+    never answered here. Shared by converge and the fleet sweep
+    (git_fleet_sync), so both answer a conflict the same way.
     """
-    from resolve_ledger_conflicts import resolve_file, unmerged
     try:
-        names = unmerged(space)
-        if not names:
-            return False, detail, [], []
-        logs = [n for n in names if _WRITER_LOG.fullmatch(n)]
-        rest = [n for n in names if n not in logs]
-        if rest and (not keep_both or any(n.startswith(".datacore/events/") for n in rest)):
-            return False, detail, [], []
-        stages = _unmerged_stages(space) if rest else {}
-        if rest and any(1 not in s and (2 not in s or 3 not in s) for s in stages.values()):
+        names = _unmerged(space)
+        if not names or not keep_both or any(n.startswith(FROZEN_LEDGER) for n in names):
+            return False, detail, []
+        stages = _unmerged_stages(space)
+        if any(1 not in s and (2 not in s or 3 not in s) for s in stages.values()):
             # Added on one side only yet unmerged: a rename/directory case this
             # does not guess at.
-            return False, detail, [], []
-        for name in logs:
-            resolve_file(space, name)
-        if logs:
-            rc, aout, aerr = _git(space, "add", "--", *logs)
-            if rc != 0:
-                return False, detail + "\n" + (aout + aerr).strip(), [], []
-        done = [_keep_both(space, name, stages[name]) for name in rest]
-        if unmerged(space):
-            return False, detail, [], []
+            return False, detail, []
+        done = [_keep_both(space, name, stages[name]) for name in names]
+        if _unmerged(space):
+            return False, detail, []
         # A .org file merged task by task with nothing left to decide needs no
         # person: it is named in the merge commit, and no task is filed for it.
         kept = [k for k in done if k.get("needs_person", True)]
@@ -216,15 +195,15 @@ def resolve_in_progress(space: Path, detail: str = "", *, keep_both: bool = Fals
         msg = msg or ["--no-edit"]
         rc, cout, cerr = _git(space, "commit", "-q", *msg)
         if rc != 0:
-            return False, detail + "\n" + (cout + cerr).strip(), [], []
+            return False, detail + "\n" + (cout + cerr).strip(), []
         _, merge, _ = _git(space, "rev-parse", "HEAD")
         for k in kept:
             k["merge"] = merge.strip()
             _, blob, _ = _git(space, "rev-parse", f"HEAD:{k['path']}")
             k["blob"] = blob.strip()
-        return True, detail, logs, kept
+        return True, detail, kept
     except (OSError, ValueError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        return False, detail + f"\nnot a prefix extension: {exc}", [], []
+        return False, detail + f"\nnot resolved: {exc}", []
 
 
 # ── a content conflict waits for a person; the rest of the space flows ─────
@@ -328,93 +307,53 @@ def _conflict_item_id(space: Path, k: dict) -> str:
 
 
 def file_conflict_tasks(space: Path, kept: list[dict]) -> list[str]:
-    """One ledger task per kept conflict, filed once, committed (not pushed).
+    """One task-ledger task per kept conflict, filed once under the conflict's own id.
 
-    Deduplicated by an id derived from space, file and both commits, checked
-    against the fold before appending -- the same rule jobs/autofix.py uses, so
-    a repeat never spends the writer's daily creation allowance. Returns what
-    each conflict is known by: the task id, or why no task could be filed (the
-    sync report still names the file either way).
+    The id is derived from space, file and both commits, so a repeat files
+    nothing; the hourly task-ledger cycle commits and publishes the task.
+    Returns what each conflict is known by: the task id, or why no task could
+    be filed (the sync report still names the file either way). A repository
+    that does not run the task ledger (not a space) gets no task: the conflict
+    then stays an alert on every sync (split_waiting), which is how a person
+    still hears of it.
     """
     if not kept:
         return []
     from datetime import datetime, timedelta, timezone
-    from actor_identity import this_actor
-    from ledger.fold import fold
-    from ledger.log import read_events
-    from ledger.policy import guarded_append
     import roster
     import taskledger
-    if taskledger.switched(space):  # phase E: one task per conflict under its key; the hourly cycle commits it
-        out = []
+    if not taskledger.switched(space):
+        return [f"no task filed: {Path(space).name} does not run the task ledger" for _ in kept]
+    out = []
+    try:
         owner = roster.owner()
         led = taskledger.Ledger(space, taskledger.writer_here())
-        due = (datetime.now(timezone.utc) + timedelta(days=CONFLICT_DUE_DAYS)).date().isoformat()
-        for k in kept:
-            iid = _conflict_item_id(space, k)
-            k["task"] = iid
-            where = f"{Path(space).name}/{k['path']}"
-            body = (f"Syncing {Path(space).name} met a content conflict in {k['path']}.\n"
-                    f"- this host's commit: {k['ours']}\n- the other side's commit: {k['theirs']}\n"
-                    f"- merged in: {k.get('merge', '?')} ({k['how']})\n"
-                    f"Both versions are in git history (git show <commit>:{k['path']}). Edit the file into the "
-                    f"version that should stand and commit, or close this task if the merge is right.")
-            try:  # the conflict's own id, as on the old ledger: the alert marker and the waiting check key on it (S5)
-                if iid not in taskledger.state_of(space)[0]:
-                    led.append("create", iid, taskledger.dates({
-                        "title": f"Resolve the sync conflict in {where}", "state": "TODO", "body": body,
-                        "deadline": due, "key": f"conflict:{iid}", **({"assignee": owner} if owner else {}),
-                        CONFLICT_KEY: {kk: k.get(kk) for kk in ("path", "ours", "theirs", "merge", "blob", "how")}}))
-            except Exception as exc:  # noqa: BLE001 -- the report still names the file
-                out.append(f"no task filed: {type(exc).__name__}: {exc}"[:200])
-                continue
-            out.append(iid)
-        return out
-    out, filed = [], []
-    try:
-        actor = this_actor()
-        log = EventLog(space, actor)
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        known = authoritative_state(space).items if (space / ".datacore" / "events").is_dir() else {}
     except Exception as exc:  # noqa: BLE001 -- the report still names the file
         return [f"no task filed: {type(exc).__name__}: {exc}"[:200] for _ in kept]
-    owner = roster.owner()
+    # A deadline hands a conflict nobody settles to the ordinary overdue
+    # machinery (owner, 2026-09-30: alert once, then quiet; no new loop).
+    due = (datetime.now(timezone.utc) + timedelta(days=CONFLICT_DUE_DAYS)).date().isoformat()
     for k in kept:
         iid = _conflict_item_id(space, k)
         k["task"] = iid
-        if iid in known:
-            out.append(iid)
-            continue
         where = f"{Path(space).name}/{k['path']}"
         decided = "".join(f"\n- {_note_line(n)}" for n in (k.get("notes") or [])[:20])
         body = (f"Syncing {Path(space).name} met a content conflict in {k['path']}.\n"
                 f"- this host's commit: {k['ours']}\n- the other side's commit: {k['theirs']}\n"
                 f"- merged in: {k.get('merge', '?')} ({k['how']})\n"
                 + (f"What the merge decided or kept twice:{decided}\n" if decided else "")
-                + f"Both versions are in git history (git show <commit>:{k['path']}). "
-                f"Edit the file into the version that should stand and commit, or close this "
-                f"task if the merge is right; the rest of the space kept syncing, and every "
-                f"sync names the file (without a new alert) until then.")
-        # A deadline hands a conflict nobody settles to the ordinary overdue
-        # machinery (owner, 2026-09-30: alert once, then quiet; no new loop).
-        due = (datetime.now(timezone.utc) + timedelta(days=CONFLICT_DUE_DAYS)).date().isoformat()
-        payload = {"id": iid, "title": f"Resolve the sync conflict in {where}", "body": body,
-                   "state": "TODO", "deadline": due,
-                   CONFLICT_KEY: {kk: k.get(kk) for kk in
-                                  ("path", "ours", "theirs", "merge", "blob", "how")}}
-        if owner:
-            payload["assignee"] = owner
-        try:
-            guarded_append(log, "item.create", payload)
+                + f"Both versions are in git history (git show <commit>:{k['path']}). Edit the file into the "
+                f"version that should stand and commit, or close this task if the merge is right.")
+        try:  # the conflict's own id: the alert marker and the waiting check key on it (S5)
+            if iid not in taskledger.state_of(space)[0]:
+                led.append("create", iid, taskledger.dates({
+                    "title": f"Resolve the sync conflict in {where}", "state": "TODO", "body": body,
+                    "deadline": due, "key": f"conflict:{iid}", **({"assignee": owner} if owner else {}),
+                    CONFLICT_KEY: {kk: k.get(kk) for kk in ("path", "ours", "theirs", "merge", "blob", "how")}}))
         except Exception as exc:  # noqa: BLE001 -- the report still names the file
             out.append(f"no task filed: {type(exc).__name__}: {exc}"[:200])
             continue
-        filed.append(log.path_for("item.create", payload).relative_to(space).as_posix())
         out.append(iid)
-    if filed:
-        rels = sorted(set(filed))
-        _git(space, "add", "--", *rels)
-        _git(space, "commit", "-q", "-m", "ledger: task for a sync conflict", "--only", "--", *rels)
     return out
 
 
@@ -496,20 +435,11 @@ def _waiting(space: Path) -> list[tuple[str, str, bool]]:
     if not candidates:
         return []
     import taskledger
-    if taskledger.switched(space):  # the task ledger: a conflict task is closed when it is DONE or CANCELLED
-        tasks = taskledger.state_of(space)[0]
-        return sorted((p, i, i in tasks) for p, i in candidates
-                      if not (i in tasks and tasks[i]["state"] in taskledger.FINAL))
-    try:
-        from ledger.fold import fold
-        from ledger.log import read_events
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        items = authoritative_state(space).items if (Path(space) / ".datacore" / "events").is_dir() else {}
-    except Exception:  # noqa: BLE001 -- an unreadable ledger cannot close anything
-        items = {}
-    closed = ("completed", "verified", "dismissed")
-    return sorted((p, i, i in items) for p, i in candidates
-                  if not (i in items and items[i].status in closed))
+    # The task ledger: a conflict task is closed when it is DONE or CANCELLED. A repository without
+    # it has no task to close, so every candidate keeps waiting (and stays an alert).
+    tasks = taskledger.state_of(space)[0] if taskledger.switched(space) else {}
+    return sorted((p, i, i in tasks) for p, i in candidates
+                  if not (i in tasks and tasks[i]["state"] in taskledger.FINAL))
 
 
 _REPO_LOCK_TIMEOUT = 120
@@ -746,7 +676,8 @@ def _principal_of(writer: str) -> str | None:
 
 
 def own_writer_log(path: str) -> bool:
-    """Is `path` a per-writer event log that belongs to THIS host's principal?
+    """Is `path` a per-writer log of the old (frozen) event ledger that belongs to
+    THIS host's principal? Kept for the nightshift module's preflight, which asks it.
 
     False whenever it cannot be decided -- no identity, an undeclared writer,
     a path that is not a writer log -- so a caller that treats "not own" as
@@ -757,30 +688,6 @@ def own_writer_log(path: str) -> bool:
         return False
     own, _ = _own_principal()
     return bool(own) and _principal_of(m.group(1)) == own
-
-
-def foreign_writer_logs(space: Path) -> list[tuple[str, str, str]]:
-    """Staged writer logs that belong to a DIFFERENT declared principal than
-    this host's: (path, writer, principal).
-
-    Only a declared-against-declared mismatch counts. A writer nobody has
-    declared (a hostname-derived log from before DIP-0044) is still autosaved
-    as before, and a host whose own principal is unknown refuses nothing:
-    the guard exists for the one case the registry can actually decide."""
-    own, _ = _own_principal()
-    if not own:
-        return []
-    _, staged, _ = _git(space, "diff", "--cached", "--name-only")
-    out = []
-    for line in (staged or "").splitlines():
-        m = _WRITER_LOG.search(line.strip())
-        if not m:
-            continue
-        writer = m.group(1)
-        principal = _principal_of(writer)
-        if principal and principal != own:
-            out.append((line.strip(), writer, principal))
-    return out
 
 
 def _follow_origin_untrack(space: Path, ref: str) -> list[str]:
@@ -964,16 +871,18 @@ def refused_by_hook(repo: Path, paths: list[str]) -> tuple[list[str], str]:
 
 
 def _incoming_rewrites(space: Path, ref: str) -> list[str]:
-    """Would merging `ref` change or remove history this machine already holds?
+    """Would merging `ref` change or remove frozen old-ledger history this machine holds?
 
-    A three-way merge takes the incoming copy of a log WHOLE when this side
-    never touched it since the merge base. So an origin commit that edited
-    event 0 and re-chained the rest (audit A#2), truncated a log or deleted it,
-    arrives as a clean fast-forward and silently replaces the held history
-    (LED-2). Every log `ref` changed since the merge base must extend its
-    base copy byte for byte -- the append-only rule the write gate applies to
-    a push (hooks/ledger_write_gate.check_change), applied here to what we
-    receive. [] means the incoming side only appended.
+    A three-way merge takes the incoming copy of a file WHOLE when this side
+    never touched it since the merge base. So an origin commit that edited,
+    truncated or deleted an old event log arrives as a clean fast-forward and
+    silently replaces the held history (LED-2). Every old-ledger log `ref`
+    changed since the merge base must extend its base copy byte for byte --
+    the rule the write gate applies to a commit or a push
+    (hooks/ledger_write_gate.check_change), applied here to what we receive.
+    An append (an older core still writing there) is not a rewrite: the write
+    gate refuses it on that host, and here it is received. [] means nothing
+    held was rewritten.
     """
     rc, base, _ = _git(space, "merge-base", "HEAD", ref)
     if rc != 0 or not base.strip():
@@ -982,8 +891,8 @@ def _incoming_rewrites(space: Path, ref: str) -> list[str]:
     hooks = str(Path(__file__).resolve().parent / "hooks")
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
-    from ledger_write_gate import PATHSPEC, check_change
-    rc, out, err = _git(space, "diff", "--no-renames", "--name-only", base, ref, "--", PATHSPEC)
+    from ledger_write_gate import PATHSPECS, REWRITE, check_change
+    rc, out, err = _git(space, "diff", "--no-renames", "--name-only", base, ref, "--", *PATHSPECS)
     if rc != 0:
         return [f"incoming ledger changes could not be listed: {err.strip()[:120]}"]
 
@@ -1002,7 +911,7 @@ def _incoming_rewrites(space: Path, ref: str) -> list[str]:
         old = blob(base, rel)
         if not old:
             continue                        # a new log: nothing held to lose
-        bad += [e for e in check_change(rel, old, blob(ref, rel)) if "append-only" in e]
+        bad += [e for e in check_change(rel, old, blob(ref, rel)) if REWRITE in e]
     return bad
 
 
@@ -1021,16 +930,15 @@ def _private_context_staged(space: Path) -> list[str]:
 def _rewrite_refusal(db: str, ref: str, rewrites: list[str], autosaved: bool) -> Result:
     return Result(False,
                   f"refused: {ref} rewrites ledger history this machine holds — "
-                  f"{'; '.join(rewrites)[:240]}. Nothing was merged; history is never "
-                  f"rewritten (a bad record is voided in-ledger). A human must find who "
-                  f"published it",
+                  f"{'; '.join(rewrites)[:240]}. Nothing was merged; frozen history is never "
+                  f"rewritten. A human must find who published it",
                   {"branch": db, "ref": ref, "autosaved": autosaved, "ledger_rewrite": rewrites})
 
 
 def _converge_locked(space: Path, *, publish: bool = True) -> Result:
     """converge() with the repo lock ALREADY HELD.
 
-    The split is not stylistic. `append()` holds the lock and, on a
+    The split is not stylistic. `_push_with_retry` runs under the lock and, on a
     non-fast-forward push, must converge before retrying — calling the public
     `converge()` there re-enters `flock` on a second file descriptor for the
     same file and deadlocks the process against itself. It hung for two minutes
@@ -1181,22 +1089,6 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
         # whose only change is a submodule pointer could never sync again.
         # Observed on nightshift: 2 commits ahead, 7 behind, dirty only in
         # `.datacore/dips`, unable to converge at all.
-        # NEVER AUTOSAVE ANOTHER PRINCIPAL'S WRITER LOG. Per-writer logs are
-        # the ledger's authorship (DIP-0044): `<space>/.datacore/events/tris.jsonl`
-        # is Tris's word and nobody else's. On 2026-09-06 and again on
-        # 2026-09-07 a cadence on hermes appended to `winston.jsonl`, and this
-        # autosave committed the file under Tris's name — an approval-capable
-        # log carrying events its principal never made, signed into main by
-        # a host that is not its principal's. The verifier caught it after the
-        # fact; the transport must not carry it in the first place. Unstage
-        # it and hold it back (SYN-8): the file stays in the working tree,
-        # visible, for whoever owns the process that wrote it; the rest of the
-        # space converges normally so incoming commits are received and other
-        # good edits are published.
-        foreign = foreign_writer_logs(space)
-        for path, _writer, principal in foreign:
-            _git(space, "restore", "--staged", "--", path)
-            held_back[path] = f"foreign writer log: belongs to {principal} (DIP-0044)"
 
         # A WRONG WEEKDAY IS REPAIRED, NOT A REASON TO STOP THE FLEET. The
         # weekday in `[2026-09-23 Tue]` is derived from the date, so a wrong one
@@ -1274,7 +1166,7 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
                       f"{'; '.join(losses[:3])}. Nothing was merged; "
                       f"a human merges if intended (MEM-61)",
                       {"branch": db, "incoming_loss": losses})
-    ok, err, resolved, kept = _merge(space, f"origin/{db}", keep_both=True)
+    ok, err, kept = _merge(space, f"origin/{db}", keep_both=True)
     unfiled: list[str] = []
     if kept:
         # SYN-9: the merge completed around the conflicted file(s); a person
@@ -1291,31 +1183,6 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
         return Result(False, "merge conflict — human needed",
                       {"branch": db, "autosaved": autosaved,
                        "detail": err[:400]})
-    # PER-ACTOR LEDGER REFS. A satellite writer publishes its claims on its
-    # own ref (refs/heads/ledger/<actor>: plur-claw's dispatcher since
-    # 2026-08-10) because only that writer pushes there and a push can never
-    # race. But nothing ever folded those refs back into the default branch:
-    # Data's last claims sat on ledger/data from 2026-08-11 and reached main
-    # only by hand. Every converge now merges each origin/ledger/* ref into the
-    # branch before publishing. Per-writer logs are disjoint files, so this is
-    # a union -- except where one writer's log reaches main by two paths (the
-    # claim path publishes to ledger/<actor> while main carries the same log
-    # further). That is one history, not a disagreement: see `_merge`.
-    rc, refs_out, _ = _git(space, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/ledger/")
-    merged_refs = []
-    for ref in (refs_out.split() if rc == 0 else []):
-        rc, ahead, _ = _git(space, "rev-list", "--count", f"HEAD..{ref}")
-        if rc != 0 or ahead.strip() == "0":
-            continue
-        rewrites = _incoming_rewrites(space, ref)
-        if rewrites:
-            return _rewrite_refusal(db, ref, rewrites, autosaved)
-        ok, err, prefixes, _ = _merge(space, ref)
-        if not ok:
-            return Result(False, "merge conflict on a ledger ref — human needed",
-                          {"branch": db, "ref": ref, "autosaved": autosaved, "detail": err[:400]})
-        merged_refs.append(ref)
-        resolved += prefixes
     # PUBLISH. Converge previously stopped here, which made it a one-way
     # operation: it pulled and never pushed. Every caller means both — `sync`,
     # `./sync pull`, and cos_sync on winston's 15-minute cron all report
@@ -1326,8 +1193,7 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
     # `publish=False` only for _push_with_retry, which calls this to resolve a
     # non-fast-forward and would otherwise recurse into pushing.
     if not publish:
-        return Result(True, "converged", {"branch": db, "autosaved": autosaved, "ledger_refs": merged_refs,
-                                          "ledger_prefixes": resolved})
+        return Result(True, "converged", {"branch": db, "autosaved": autosaved})
     pr = _push_with_retry(space, db)
     if not pr.ok:
         return Result(False, f"converged but not published: {pr.reason}",
@@ -1371,11 +1237,9 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
         # (SYN-6), never a failure or a second alert.
         return Result(True, quiet + "; the rest of the space went through",
                       {"branch": db, "autosaved": autosaved, "conflicts_handled": handled,
-                       "pushed": pr.context.get("attempts", 1), "ledger_refs": merged_refs,
-                       "ledger_prefixes": resolved})
+                       "pushed": pr.context.get("attempts", 1)})
     return Result(True, "converged", {"branch": db, "autosaved": autosaved,
-                                      "pushed": pr.context.get("attempts", 1), "ledger_refs": merged_refs,
-                                      "ledger_prefixes": resolved})
+                                      "pushed": pr.context.get("attempts", 1)})
 
 
 def _publication_forks(space: Path, commit: str, db: str) -> list[str]:
@@ -1386,12 +1250,11 @@ def _publication_forks(space: Path, commit: str, db: str) -> list[str]:
 
 def _fork_refusal(space: Path, db: str, forks: list[str]) -> str:
     """The refusal, naming what is wrong and the way out. Nothing was pushed."""
-    return (f"push REFUSED — ledger fork against origin/{db}: {'; '.join(forks)[:240]}. "
+    return (f"push REFUSED — ledger rewind against origin/{db}: {'; '.join(forks)[:240]}. "
             f"The commit stays local and origin is unchanged. Recover: inspect with "
-            f"`python3 .datacore/lib/git_relay.py --forks`; restore the log to origin's "
-            f"history with `python3 .datacore/lib/ledger_restore_prefix.py --space "
-            f"{Path(space).name} --actor <writer> --find` (a genuinely divergent chain "
-            f"needs a human), then converge again")
+            f"`python3 .datacore/lib/taskledger.py --space {Path(space).name} check`; a writer's own "
+            f"file is rebuilt on its committed copy by its next sync (taskledger.py cycle), "
+            f"anything else needs a human; then converge again")
 
 
 def _push_with_retry(space: Path, db: str) -> Result:
@@ -1410,11 +1273,10 @@ def _push_with_retry(space: Path, db: str) -> Result:
             args = push_arguments(captured.strip(), f'refs/heads/{db}')
         except ValueError:
             return Result(False, 'publication commit/ref is invalid')
-        # NEVER PUSH A FORK (owner decision L9). A CLEAN merge of origin/<db>
-        # or of an origin/ledger/* ref takes one side's log whole when the
-        # other side never touched it, so a host that rewound its log and
-        # re-appended arrives as a valid chain that replaces events origin
-        # already holds (GitFleet.lean `merge_rewrite_is_not_union`). Check
+        # NEVER PUSH A REWIND (owner decision L9). A CLEAN merge of origin/<db>
+        # takes one side's file whole when the other side never touched it, so
+        # a host that rewound a ledger file arrives as a valid copy that drops
+        # lines origin already holds (GitFleet.lean `merge_rewrite_is_not_union`). Check
         # what this push PUBLISHES against what origin holds, with the same
         # gate the relay, the fleet sweep and the rollout use. Re-checked on
         # every attempt: a retry pushes a new merge.
@@ -1456,18 +1318,18 @@ PUSH_MODES = ("immediate", "scheduled")
 
 
 def push_mode() -> str:
-    """This host's push mode: `immediate` (every event pushes, the default) or
-    `scheduled` (agent events wait for the host's slot, see `publish_slot`).
+    """This host's push mode: `immediate` (every publication pushes, the default) or
+    `scheduled` (agent work waits for the host's slot, see `publish_slot`).
 
-    Read like DATACORE_LEDGER_SIGN: the environment first, then the machine's
-    declaration in ~/.datacore/identity.env, because a cron or a unit rarely
+    The environment first, then the machine's declaration in ~/.datacore/identity.env, because a cron or a unit rarely
     exports it. Anything unset or unrecognised is `immediate`: a typo must
     never hold events back on a host that did not mean to opt in.
     """
     value = os.environ.get("DATACORE_PUSH_MODE")
     if value is None:
-        from ledger.log import _identity_file_value
-        value = _identity_file_value("DATACORE_PUSH_MODE")
+        from actor_identity import _parse_env_file
+        identity = os.environ.get("DATACORE_IDENTITY_FILE", str(Path.home() / ".datacore" / "identity.env"))
+        value = _parse_env_file(Path(identity)).get("DATACORE_PUSH_MODE")
     value = (value or "").strip().lower()
     return value if value in PUSH_MODES else "immediate"
 
@@ -1489,91 +1351,6 @@ def push_policy(actor: str, *, urgent: bool = False) -> str:
     except Exception:  # noqa: BLE001 -- a registry problem must not hold events back
         return "now"
     return "deferred" if str(entry.get("kind") or "") == "agent" else "now"
-
-
-def append(space: Path, actor: str, type: str, payload: dict,
-           *, push: bool = True, urgent: bool = False,
-           root: Path | None = None) -> Result:
-    """Publish one fact.
-
-    Order matters and is the point: the event is appended, committed, and only
-    then pushed — and a FAILED PUSH IS REPORTED, never swallowed. The caller
-    learns that the fact exists only on this disk, which is precisely what
-    `git push … || true` hid while printing "synced clean".
-
-    On a host in scheduled mode an agent's event is committed and NOT pushed;
-    the host's slot job publishes it (`push_policy`, `publish_slot`). Pass
-    `urgent=True` for anything the owner is waiting on: it pushes at once.
-    """
-    if push and push_policy(actor, urgent=urgent) == "deferred":
-        push = False
-        deferred_to = "slot"
-    else:
-        deferred_to = "caller"
-    cat = classify(space, root)
-    if not cat:
-        return cat
-    if cat.reason not in ('knowledge', 'agent-personal'):
-        return Result(False, 'repository category does not permit direct fact publication', {})
-    with _repo_lock(space):
-        try:
-            log = EventLog(space, actor)
-            event = log.append(type, payload)
-        except Exception as exc:  # noqa: BLE001 — a bad event type is the caller's bug
-            return Result(False, "append rejected", {"error": exc.__class__.__name__})
-
-        # The file it landed in: a telemetry type goes to the telemetry log (LED-8).
-        rel = log.path_for(type, payload).relative_to(space).as_posix()
-        rc, _, err = _git(space, "add", "--", rel)
-        if rc != 0:
-            return Result(False, "git add failed", {"stderr": err.strip()[:200]})
-        rc, _, err = _git(space, "commit", "-m",
-                          f"ledger: {type} by {actor}",
-                          "--only", "--", rel)
-        if rc != 0 and "nothing to commit" not in (err or "").lower():
-            return Result(False, "commit failed", {"stderr": err.strip()[:200]})
-
-        if not push:
-            if deferred_to == "slot":
-                return Result(True, "appended (push deferred to this host's slot)",
-                              {"event": event.hlc, "pushed": False, "deferred": "slot"})
-            return Result(True, "appended (push deferred)",
-                          {"event": event.hlc, "pushed": False})
-        db = default_branch(space)
-        pushed = _push_with_retry(space, db)
-
-    ctx = {"event": event.hlc, "pushed": pushed.ok}
-    if not pushed:
-        # The fact is real and durable locally; it is simply not published yet.
-        # seq-gap will keep reporting it until it is, which is the safety net.
-        return Result(False, f"appended but NOT published: {pushed.reason}",
-                      {**ctx, **pushed.context})
-    return Result(True, "appended and published", ctx)
-
-
-def gaps(space: Path) -> Result:
-    """What exists here and nowhere else. Delegates to the detector so there is
-    one definition of the question."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent / "detectors"))
-    from seq_gap import scan_space  # noqa: E402
-    rows = scan_space(space)
-    ungapped = [r for r in rows if r.get("gap")]
-    # PENDING IS NOT PUBLISHED. The detector computes both: `gap` is what has
-    # been unpublished long enough to alert on (a 90-minute grace, so the :05
-    # and :10 sweeps do not flap), and `pending` is what is on this disk and
-    # nowhere else RIGHT NOW. This function answered the second question with
-    # the first one's number, so `append()`'s own safety net -- "seq-gap will
-    # keep reporting it until it is [published]" -- said "all published" with
-    # three events sitting locally. Found by a fleet stress test, 2026-09-18.
-    pending = [r for r in rows if r.get("pending") and not r.get("gap")]
-    if ungapped:
-        reason = f"{len(ungapped)} log(s) unpublished"
-    elif pending:
-        reason = (f"{sum(r['pending'] for r in pending)} event(s) not yet published "
-                  f"in {len(pending)} log(s), inside the grace window")
-    else:
-        reason = "all published"
-    return Result(not ungapped and not pending, reason, {"rows": rows})
 
 
 def sync_repo(repo: Path, quiet: bool = False, *, root: Path | None = None) -> str:
@@ -1810,7 +1587,7 @@ def main(argv=None) -> int:
     """
     import argparse
     ap = argparse.ArgumentParser(description="ledger transport")
-    ap.add_argument("op", choices=["converge", "gaps", "classify", "sync", "status",
+    ap.add_argument("op", choices=["converge", "classify", "sync", "status",
                                    "publish-slot", "policy"])
     ap.add_argument("--urgent", action="store_true",
                     help="policy: the owner is waiting on this event")
@@ -1856,11 +1633,9 @@ def main(argv=None) -> int:
         return publish_slot(a.root, a.host, now=now, force=a.force, quiet=a.quiet)
     if a.space is None:
         ap.error(f"--space is required for {a.op}")
-    fn = {"converge": converge, "gaps": gaps, "classify": classify}[a.op]
+    fn = {"converge": converge, "classify": classify}[a.op]
     try:
-        if a.op == 'gaps':
-            res = fn(a.space)
-        elif a.op == 'converge' and a.actor:
+        if a.op == 'converge' and a.actor:
             res = fn(a.space, root=a.root, actor=a.actor)
         else:
             res = fn(a.space, root=a.root)

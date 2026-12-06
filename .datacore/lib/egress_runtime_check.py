@@ -14,8 +14,8 @@ So this imports the module for real and asks the object: do you carry
 WHAT IT DELIBERATELY DOES NOT DO: send anything. Verifying a WhatsApp sender by
 sending a WhatsApp message means publishing to a third party to check the
 bookkeeping, which is a poor trade and not reversible. The send path is proven
-separately by `--functional`, which stubs the transport and asserts an event
-lands in a scratch ledger.
+separately by `--functional`, which stubs the transport and asserts a record
+lands in a scratch space's task-ledger log.
 
 A module that cannot be imported here reports `n-a` with the reason, never `ok`.
 An unimportable module is an unknown, and the whole point of the three-state
@@ -201,8 +201,9 @@ def check(module_names: set[str]) -> list[tuple]:
 
 
 def functional() -> tuple[bool, str]:
-    """Call a decorated function with the transport stubbed and prove an event
-    lands. Uses a scratch space, so nothing touches a real ledger."""
+    """Call a decorated function with the transport stubbed and prove a record
+    lands in the space's task-ledger log. Uses a scratch space, so nothing
+    touches a real one."""
     import os
     import tempfile
 
@@ -210,11 +211,11 @@ def functional() -> tuple[bool, str]:
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        (root / "1-myteam" / ".datacore" / "events").mkdir(parents=True)
+        space = root / "1-myteam"
+        (space / ".datacore").mkdir(parents=True)
+        (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
         os.environ["DATACORE_ROOT"] = str(root)
         os.environ["DATACORE_ACTOR"] = "mac"
-        for m in [k for k in sys.modules if k.startswith("ledger")]:
-            del sys.modules[m]
 
         sent = {}
 
@@ -226,15 +227,14 @@ def functional() -> tuple[bool, str]:
         fake_sender("+000", "probe")
 
         sys.path.insert(0, str(LIB))
-        from ledger.log import read_events
-        events = [e for e in read_events(root / "1-myteam")
-                  if e.type == "artifact.attest"]
+        import taskledger
+        events = [e for e in taskledger.log_entries(space) if e["type"] == "artifact.attest"]
         if not events:
-            return False, "decorator ran but no artifact.attest reached the ledger"
-        p = events[-1].payload
+            return False, "decorator ran but no artifact.attest reached the space's log"
+        p = events[-1]["data"]
         if p.get("ref") != "runtime-probe-1":
-            return False, f"event landed with wrong ref: {p.get('ref')!r}"
-        return True, f"send -> {p['kind']} ref={p['ref']} in {len(events)} event(s)"
+            return False, f"record landed with wrong ref: {p.get('ref')!r}"
+        return True, f"send -> {p['kind']} ref={p['ref']} in {len(events)} record(s)"
 
 
 def main() -> int:

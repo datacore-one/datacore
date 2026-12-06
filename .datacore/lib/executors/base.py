@@ -25,19 +25,18 @@ without touching a network or subprocess.
   was requested at all, so callers can distinguish "didn't ask" from
   "asked and it parsed/didn't".
 - **Spend emission -- shadow accounting, live.** EVERY successful `_invoke`
-  (i.e. every run that didn't raise) emits a `spend.record` ledger event
-  via `ledger.log.EventLog`, unless `DATACORE_NO_SPEND=1`. Actor and space
-  resolution: the explicit `actor` argument, else `$DATACORE_ACTOR`, else
-  `actor_identity.this_actor(strict=True)` -- never the hostname (owner
-  decisions L10, follow-up Q2); an undeclared host gets an error result, not
-  a spend event under a guessed name. `$DATACORE_ROOT` else `~/Data`. Signing is left at
-  `EventLog`'s own default (opt-in via `$DATACORE_LEDGER_SIGN=1`), so a
-  bare run stays unsigned.
-- **Cost floor -- conservation invariant.** `fold()` (see `ledger/fold.py`
-  `_handle_spend`) sums `cost_cents` onto the actor's ledger balance
-  naively -- a negative or unparseable `cost_cents` from a malformed or
-  buggy `_invoke` must never be allowed to silently DECREMENT that
-  balance. `run()` coerces `cost_cents` to `max(0, int(cost_cents))`
+  (i.e. every run that didn't raise) writes a `spend.record` entry to the
+  space's task-ledger log (`taskledger.Log`), unless `DATACORE_NO_SPEND=1`.
+  Actor and space resolution: the explicit `actor` argument, else
+  `$DATACORE_ACTOR`, else `actor_identity.this_actor(strict=True)` -- never
+  the hostname (owner decisions L10, follow-up Q2); an undeclared host gets
+  an error result, not a spend entry under a guessed name. The space is the
+  `space` argument, else `$DATACORE_ROOT` else `~/Data`; a folder that does
+  not run on the task ledger has no log, and nothing is written there.
+- **Cost floor -- conservation invariant.** Spend is summed naively by
+  whoever reads the log -- a negative or unparseable `cost_cents` from a
+  malformed or buggy `_invoke` must never be allowed to silently DECREMENT
+  a total. `run()` coerces `cost_cents` to `max(0, int(cost_cents))`
   before it is used for either the emitted event or the returned
   `ExecResult`; a value that can't be coerced to a non-negative int is
   clamped to `0` and the emitted ref gets a `:clamped` suffix so the
@@ -76,7 +75,6 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from ledger.log import EventLog
 
 # Shadow-accounting estimate rate: used ONLY when an adapter has no real
 # usage/cost figure to parse from its transport. This is a rough ledger
@@ -160,7 +158,7 @@ def _default_actor() -> str:
 
     `$DATACORE_ACTOR`, identity.env, or the registry; an undeclared host raises
     `UndeclaredActor` naming identity.env and the registry. It used to fall
-    back to the hostname and fail only later, at `EventLog.append` (L10)."""
+    back to the hostname and fail only later, at the spend write (L10)."""
     try:
         from actor_identity import this_actor
     except ImportError:
@@ -224,21 +222,14 @@ class Executor:
                    DATACORE_POLICY_SPACE=str(self._space or ""),
                    DATACORE_POLICY_GRANTED="")
         if self._item and self._space:
-            from ledger.fold import fold
-            from ledger.log import read_events
-            from ledger.policy import load_policy, validate_approval, approval_payload_hash, PolicyError
-            from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-            task = authoritative_state(Path(self._space)).items.get(self._item)
-            if task is None or task.status != "claimed" or task.owner != self._actor:
-                raise PolicyError("executor requires this actor's current claim")
-            if task.edit_conflicts:
-                raise PolicyError("unresolved replicated edits prevent execution")
-            if task.claimed_payload_hash != approval_payload_hash(task.payload):
-                raise PolicyError("claimed payload is missing or changed; revalidate before execution")
-            if task.payload.get("approval_ref"):
-                log = EventLog(Path(self._space), self._actor)
-                validate_approval(log, task.payload, load_policy())
-                env["DATACORE_POLICY_GRANTED"] = ",".join(task.payload.get("effects") or [])
+            # The executor's own guard: it runs a task only for the actor that holds the
+            # task's claim in the task ledger (assigning is the approval, DIP-0034).
+            import taskledger
+            space = Path(self._space)
+            task = taskledger.state_of(space)[0].get(self._item) if taskledger.switched(space) else None
+            if task is None or not task.get("holder") or \
+                    taskledger.actor(task["holder"]) != taskledger.actor(str(self._actor)):
+                raise PermissionError("executor requires this actor's current claim")
             # DELEGATION DEPTH CROSSES THE PROCESS BOUNDARY (decision L5,
             # 2026-09-23). An agent that creates items through
             # org_workspace_adapter during this run records
@@ -246,11 +237,11 @@ class Executor:
             # started at depth 0 and max_hops never bound the adapter path.
             # The child's depth is the claimed item's recorded hops (0 when
             # absent or malformed) plus one -- the same rule
-            # ledger_claim.chain_follow_up writes. Set for every executed task,
+            # the claim runner wrote for a follow-up. Set for every executed task,
             # overriding any ambient value. A run with no claimed item keeps
             # whatever it inherited.
-            from claim_gate import recorded_hops
-            env["DATACORE_HOPS"] = str(recorded_hops(task.payload) + 1)
+            hops = (task or {}).get("hops", 0)
+            env["DATACORE_HOPS"] = str((hops if type(hops) is int and hops >= 0 else 0) + 1)
         return env
 
     def _invoke(self, prompt: str, timeout_s: int) -> tuple[str, int]:
@@ -368,9 +359,11 @@ class Executor:
                 #
                 # The caller knows the space and the item. Both are optional so
                 # non-dispatch callers keep working unchanged.
+                import taskledger
                 space_dir = Path(space) if space else _default_space_dir()
                 actor = self._actor
-                log = EventLog(space_dir, actor)
+                log = taskledger.Log(space_dir, taskledger.writer_here(actor)) \
+                    if taskledger.switched(space_dir) else None
                 ref = f"executor:{self.name}"
                 if self._cost_estimated:
                     ref += ":est"
@@ -383,7 +376,8 @@ class Executor:
                     payload["item"] = item
                 if self._model:
                     payload["model"] = self._model
-                log.append("spend.record", payload)
+                if log is not None:
+                    log.write("spend.record", payload)
             except Exception as exc:  # noqa: BLE001 -- accounting hiccups must not break the run
                 if not text:
                     emission_note = f"spend emission failed: {exc}"

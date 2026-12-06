@@ -67,12 +67,12 @@ _SCRIPT = re.compile(r"([A-Za-z0-9_.-]+\.(?:py|sh))\b|-m\s+([A-Za-z_][A-Za-z0-9_
 _TAG = re.compile(r"datacore-job:([A-Za-z0-9_.-]+)")
 #: Processes every machine runs for ITSELF, by design (its own ledger cycle, its own
 #: checker, its own scoreboard, its own sync). Several copies are expected, not overlap.
-PER_MACHINE = {"ledger_phase1_cycle.sh", "ledger_transport.py", "ledger_claim.py", "ledger-claim-pull.sh",
+PER_MACHINE = {"ledger_phase1_cycle.sh", "ledger_transport.py",
                "job_verify.py", "job_verify_notify.sh", "promise_nightly.py", "sync_traces.sh",
                "cross_model_audit.py", "git_fleet_sync.py", "atomic_out.sh", "timer.py", "plur_store_sync.py",
                "cadence_run.py", "cos_alert.sh"}
 #: The same idea for job tags in host crontabs (datacore-job:<name>).
-PER_MACHINE_TAGS = {"phase1-cycle", "runner-refresh", "sync-traces", "job-verify", "ledger-claim", "bot-alive",
+PER_MACHINE_TAGS = {"phase1-cycle", "runner-refresh", "sync-traces", "job-verify", "bot-alive",
                     "gate-check"}
 #: Wrappers that run some other process; the process is their argument, not them.
 _WRAPPERS = {"job_verify.py", "audit_trio_run.sh", "self_update.sh", "run_logged.sh", "lock.sh"}

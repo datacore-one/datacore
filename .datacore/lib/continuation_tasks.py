@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Open continuation tasks, for /continue: the ledger first, then inbox files.
 
-Tasks live in each space's ledger (DIP-0046). org/next_actions.org is only the
-ledger's projection, and on a host whose phase-1 cycle has not run it does not
+Tasks live in each space's task ledger (DIP-0034). org/next_actions.org is only
+the ledger's print, and on a host whose hourly cycle has not run it does not
 exist, so a search of the org files alone reported "no continuation tasks" on
 dayshift while the ledgers held 192 (2026-10-23). The inbox files come second
-because a task saved by /continue --save sits there until the next ingest.
+because a task saved by /continue --save sits there until it is filed.
 
     continuation_tasks.py [search term] [--json] [--root ~/Data]
 """
@@ -17,32 +17,21 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ledger.fold import org_task_state  # noqa: E402
-from ledger.hub import authoritative_state  # noqa: E402
 
 OPEN = {"TODO", "NEXT", "WAITING", "REVIEW"}
 TAG = "continuation"
 
 
 def from_ledger(space: Path) -> list[dict]:
+    """Open continuation tasks in a space's task ledger ([] for a space not on it)."""
     import taskledger
-    if taskledger.switched(space):  # the task ledger (phase E)
-        return sorted(({"source": "ledger", "space": space.name, "id": t["id"], "state": t["state"],
-                        "title": t.get("title"), "scheduled": t.get("scheduled") or "",
-                        "bootstrap": (t.get("properties") or {}).get("BOOTSTRAP", "")}
-                       for t in taskledger.state_of(space)[0].values()
-                       if TAG in (t.get("tags") or []) and t["state"] in OPEN), key=lambda t: t["scheduled"])
-    found = []
-    for item in authoritative_state(space).items.values():
-        p = item.payload or {}
-        state = org_task_state(item)
-        if TAG not in (p.get("tags") or []) or state not in OPEN:
-            continue
-        props = (p.get("org") or {}).get("properties") or {}
-        found.append({"source": "ledger", "space": space.name, "id": item.id, "state": state,
-                      "title": item.title, "scheduled": p.get("scheduled") or "",
-                      "bootstrap": props.get("BOOTSTRAP", "")})
-    return sorted(found, key=lambda t: t["scheduled"])
+    if not taskledger.switched(space):
+        return []
+    return sorted(({"source": "ledger", "space": space.name, "id": t["id"], "state": t["state"],
+                    "title": t.get("title"), "scheduled": t.get("scheduled") or "",
+                    "bootstrap": (t.get("properties") or {}).get("BOOTSTRAP", "")}
+                   for t in taskledger.state_of(space)[0].values()
+                   if TAG in (t.get("tags") or []) and t["state"] in OPEN), key=lambda t: t["scheduled"])
 
 
 def from_inbox(space: Path, known: set[str]) -> list[dict]:
@@ -70,8 +59,7 @@ def main() -> int:
     spaces = sorted(p for p in Path(a.root).glob("[0-9]*-*") if p.is_dir())
     tasks = []
     for space in spaces:
-        if (space / ".datacore" / "events").is_dir():
-            tasks += from_ledger(space)
+        tasks += from_ledger(space)
     known = {t["id"] for t in tasks}
     try:
         for space in spaces:

@@ -10,6 +10,9 @@
     file but count as handled: not a failure, not a new alert, and never a
     success word (SYN-6). The box's cos_sync alerts once per conflict, even when
     another host met it first.
+
+The space runs on the task ledger (DIP-0034): the conflict task lands in this
+writer's ledger file, and the hourly task-ledger cycle publishes it.
 """
 from __future__ import annotations
 
@@ -22,12 +25,12 @@ from pathlib import Path
 import pytest
 
 import ledger_transport as lt
-from ledger.fold import fold
-from ledger.log import read_events
+import taskledger
 
 LIB = Path(__file__).resolve().parents[1]
 COS_SYNC = LIB.parent / "modules" / "chief-of-staff" / "server" / "lib" / "cos_sync.sh"
 SPACE = "9-fixture"
+WRITER = "tester@host"
 SUCCESS = re.compile(r"\bclean\b|synced|PUSHED|converged\b(?! but)")   # SYN-6's words
 
 ORG = """* Projects
@@ -60,7 +63,7 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(actor_identity, "PRINCIPALS", reg / "principals.yaml")
     monkeypatch.setenv("DATACORE_ROOT", str(root))
     monkeypatch.setenv("DATACORE_ACTOR", "tester")
-    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", WRITER)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     (tmp_path / "gitconfig").write_text("[init]\n\tdefaultBranch = main\n")
@@ -78,6 +81,8 @@ def fleet(tmp_path, monkeypatch):
     (b / "org" / "next_actions.org").write_text(ORG)
     (b / "note.md").write_text("one\ntwo\nthree\n")
     (b / ".gitignore").write_text(".datacore/state/*\n")
+    (b / ".datacore").mkdir()
+    (b / taskledger.MARKER).write_text("taskledger\n")
     _git(b, "add", "-A")
     _git(b, "commit", "-qm", "seed")
     assert _git(b, "push", "-q", "-u", "origin", "HEAD:main").returncode == 0
@@ -99,9 +104,8 @@ def _both_edit(w: dict, rel: str, old: str, va: str, vb: str) -> None:
     assert _git(w["a"], "push", "-q", "origin", "main").returncode == 0
 
 
-def _conflict_items(space: Path) -> list:
-    return [i for i in fold(read_events(space)).items.values()
-            if isinstance((i.payload or {}).get("sync_conflict"), dict)]
+def _conflict_items(space: Path) -> list[dict]:
+    return [t for t in taskledger.state_of(space)[0].values() if isinstance(t.get("sync_conflict"), dict)]
 
 
 def _ids(path: Path) -> list[str]:
@@ -144,7 +148,7 @@ def test_org_same_field_changed_differently_is_one_task_and_the_conflict_task_na
     assert "Write the Q3 report" in text and "annual" not in text, text
     assert not res.ok and "org/next_actions.org" in res.reason, res
     (item,) = _conflict_items(w["b"])
-    assert "annual" in item.payload.get("body", ""), item.payload.get("body")
+    assert "annual" in item.get("body", ""), item.get("body")
 
 
 def test_org_different_tasks_added_on_both_sides_are_each_present_once(fleet):
@@ -194,7 +198,7 @@ def test_the_second_sync_names_the_waiting_conflict_but_is_not_a_failure(fleet):
     second = lt.converge(w["b"], root=w["root"])
 
     assert second.ok, second                         # handled: a task is open for it
-    assert "note.md" in second.reason and item.id in second.reason, second
+    assert "note.md" in second.reason and item["id"] in second.reason, second
     assert "waiting for a person" in second.reason
     assert not SUCCESS.search(second.reason), second.reason    # SYN-6: no success words
     assert [p for p, _ in second.context["conflicts_handled"]] == ["note.md"]
@@ -208,6 +212,8 @@ def test_another_host_pulling_the_merged_conflict_counts_it_as_handled(fleet):
     w = fleet
     _note_conflict(w)
     lt.converge(w["b"], root=w["root"])              # this host met it and filed the task
+    out = taskledger.cycle(w["b"], writer=WRITER)    # the hourly cycle publishes the task
+    assert not out["refused"] and not out["problems"], out
     _git(w["a"], "pull", "-q", "--no-rebase", "origin", "main")
 
     res = lt.converge(w["a"], root=w["root"])

@@ -1,21 +1,20 @@
-"""Phase F (tasks and ledger rebuild plan, 2026-10-31): one way in.
+"""One way in: a switched space's task list is a read-only print of the task ledger.
 
-In a space whose `.datacore/config.yaml` sets `ledger: {org_lists: readonly}`:
-  * every org list except inbox.org is a generated, read-only projection
-    (GENERATED header, file mode without write bits);
-  * the adapter writes task changes as ledger events and regenerates the
-    projection; it never edits or derives from the projection's text;
-  * a hand edit to the projection is turned into adapter commands by the
-    editor hook (`org_readonly.py hook`), or refused with the command to use,
-    and a refused edit is saved to a file the message names;
-  * the trial checker compares the projection's tasks with the ledger's and
+In a space whose `.datacore/ledger-phase` says `taskledger`:
+  * next_actions.org is printed by the task ledger; a direct write to it through
+    the org transaction is refused with the adapter command to use;
+  * the adapter applies a change to a scratch copy of the print and records the
+    difference as task-ledger lines, then prints the list again;
+  * a hand edit to the print is turned into adapter commands by the editor hook
+    (`org_readonly.py hook`), or refused with the command to use, and a refused
+    edit is saved to a file the message names;
+  * the trial checker compares the list's tasks with the ledger's print and
     reports lost or doubled tasks on one machine-readable last line.
 
-The setting is OFF by default: a space without it behaves exactly as Phase 1.
+A space not on the task ledger is not read-only.
 """
 import json
 import os
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -27,12 +26,14 @@ ADAPTER = LIB / "org_workspace_adapter.py"
 PROJECT = LIB / "ledger_project_org.py"
 READONLY = LIB / "org_readonly.py"
 SPACE_HOOK = LIB.parent / "hooks" / "space-pre-commit"
+WRITER = "tester@testhost"
 sys.path.insert(0, str(LIB))
 
 
 def _run(*args, cwd=None):
+    env = {**os.environ, "DATACORE_LEDGER_WRITER": WRITER}
     return subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True,
-                          timeout=300, cwd=cwd)
+                          timeout=300, cwd=cwd, env=env)
 
 
 def _adapter(*args):
@@ -40,49 +41,38 @@ def _adapter(*args):
     return r, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else {})
 
 
-def _phase1_space(tmp_path, name="9-trialspace"):
+def _switched_space(tmp_path, name="9-trialspace", readonly_config=False):
+    import taskledger
     space = tmp_path / name
-    (space / ".datacore" / "events").mkdir(parents=True)
+    (space / ".datacore").mkdir(parents=True)
     (space / "org").mkdir()
-    (space / ".datacore" / "ledger-phase").write_text("1\n")
-    (space / ".datacore" / "ledger-edit-protocol").write_text("1\n")
-    (space / ".datacore" / "config.yaml").write_text("space:\n  name: trialspace\n  type: team\n")
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    (space / ".datacore" / "config.yaml").write_text(
+        "space:\n  name: trialspace\n  type: team\n" + ("ledger:\n  org_lists: readonly\n" if readonly_config else ""))
     (space / "org" / "inbox.org").write_text("#+TITLE: Inbox\n")
     subprocess.run(["git", "init", "-q", "."], cwd=space, capture_output=True)
+    led = taskledger.Ledger(space, WRITER)
+    ids = [led.add("First task"), led.add("Second task")]
     r = _run(PROJECT, "--root", tmp_path, "--space", space.name)
-    assert r.returncode == 0 and "generated" in r.stdout, r.stdout + r.stderr
-    ids = []
-    for heading in ("First task", "Second task"):
-        r, out = _adapter("add", "--file", space / "org" / "inbox.org", "--heading", heading)
-        assert r.returncode == 0, r.stdout + r.stderr
-        ids.append(out["id"])
-        r, out = _adapter("move", "--from", space / "org" / "inbox.org",
-                          "--to", space / "org" / "next_actions.org", "--id", ids[-1])
-        assert r.returncode == 0, r.stdout + r.stderr
-    r = _run(PROJECT, "--root", tmp_path, "--space", space.name)
-    assert r.returncode == 0 and "generated" in r.stdout, r.stdout + r.stderr
+    assert r.returncode == 0 and "printed by taskledger" in r.stdout, r.stdout + r.stderr
     return space, ids
 
 
-def _readonly_space(tmp_path, name="9-trialspace"):
-    space, ids = _phase1_space(tmp_path, name)
-    r = _run(READONLY, "on", "--space", space)
-    assert r.returncode == 0, r.stdout + r.stderr
-    return space, ids
+def _task(space, tid):
+    import taskledger
+    return taskledger.state_of(space)[0].get(tid)
 
 
-def _ledger_item(space, tid):
-    from ledger.hub import authoritative_state
-    return authoritative_state(space).items.get(tid)
+def _line_count(space):
+    import taskledger
+    return len(taskledger.load(space)[0])
 
 
-def _event_count(space):
-    from ledger.log import read_events
-    return len(list(read_events(space)))
-
-
-def _writable(path):
-    return bool(path.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+def _hook_env(tmp_path):
+    """The space hook looks for org_readonly.py under $HOME/Data first: point HOME away, so it runs this checkout's."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    return {**os.environ, "HOME": str(home), "DATACORE_LEDGER_WRITER": WRITER}
 
 
 def _hand_edit(path, old, new):
@@ -94,7 +84,7 @@ def _hand_edit(path, old, new):
 
 
 def _split(text):
-    """(preamble, {title: block}) of a projection; blocks end with a newline."""
+    """(preamble, {title: block}) of a print; blocks end with a newline."""
     import re
     parts = re.split(r"(?m)^(?=\* )", text)
     blocks = {}
@@ -106,107 +96,23 @@ def _split(text):
 
 # -- the setting -------------------------------------------------------------
 
-def test_off_by_default_the_projection_stays_phase1(tmp_path):
-    space, _ = _phase1_space(tmp_path)
+def test_a_space_not_on_the_task_ledger_is_not_read_only(tmp_path):
+    space = tmp_path / "1-plain"
+    (space / ".datacore").mkdir(parents=True)
     import org_readonly
     assert org_readonly.enabled(space) is False
-    generated = space / "org" / "next_actions.org"
-    assert _writable(generated)
-    assert "ingested hourly" in generated.read_text()
-
-
-def test_switch_on_makes_the_projection_read_only_and_off_reverses_it(tmp_path):
-    space, _ = _readonly_space(tmp_path)
-    import org_readonly
-    generated = space / "org" / "next_actions.org"
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
     assert org_readonly.enabled(space) is True
-    assert "org_lists: readonly" in (space / ".datacore" / "config.yaml").read_text()
-    assert not _writable(generated), oct(generated.stat().st_mode)
-    head = generated.read_text().splitlines()[:6]
-    assert any("GENERATED" in line and "READ-ONLY" in line for line in head), head
-    assert "ingested hourly" not in generated.read_text()
-
-    r = _run(READONLY, "off", "--space", space)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert org_readonly.enabled(space) is False
-    assert "org_lists" not in (space / ".datacore" / "config.yaml").read_text()
-    assert "name: trialspace" in (space / ".datacore" / "config.yaml").read_text()
-    assert _writable(generated)
-    assert "ingested hourly" in generated.read_text()
 
 
-def test_switch_on_refuses_a_space_with_a_list_the_ledger_cannot_generate(tmp_path):
-    space, _ = _phase1_space(tmp_path)
-    (space / "org" / "someday.org").write_text("* TODO Maybe one day\n")
-    r = _run(READONLY, "on", "--space", space)
-    assert r.returncode != 0
-    assert "someday.org" in r.stdout + r.stderr
-    import org_readonly
-    assert org_readonly.enabled(space) is False
-
-
-# -- the adapter writes events, then regenerates ----------------------------
-
-def test_adapter_update_writes_an_event_and_regenerates_the_read_only_list(tmp_path):
-    space, (first, second) = _readonly_space(tmp_path)
-    generated = space / "org" / "next_actions.org"
-    r, out = _adapter("update", "--file", generated, "--id", first, "--state", "NEXT",
-                      "--scheduled", "2026-11-20")
-    assert r.returncode == 0, r.stdout + r.stderr
-    item = _ledger_item(space, first)
-    assert item.payload["state"] == "NEXT"
-    assert item.payload["scheduled"]
-    text = generated.read_text()
-    assert "* NEXT First task" in text
-    assert "SCHEDULED: <2026-11-20" in text
-    assert not _writable(generated)
-    assert out["observed"]["STATE"] == "NEXT"
-
-
-def test_adapter_never_derives_events_from_the_projection_text(tmp_path):
-    """A pending hand edit on another task must not ride along with an adapter write."""
-    space, (first, second) = _readonly_space(tmp_path)
-    generated = space / "org" / "next_actions.org"
-    _hand_edit(generated, "TODO Second task", "WAITING Second task")
-    r, _ = _adapter("update", "--file", generated, "--id", first, "--state", "NEXT")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert _ledger_item(space, first).payload["state"] == "NEXT"
-    assert _ledger_item(space, second).payload["state"] == "TODO", \
-        "the adapter turned an unrelated hand edit in the projection into an event"
-
-
-def test_adapter_complete_dismisses_in_the_ledger(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
-    generated = space / "org" / "next_actions.org"
-    r, out = _adapter("complete", "--file", generated, "--id", first)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert _ledger_item(space, first).status == "dismissed"
-    assert "* DONE First task" in generated.read_text()
-    assert not _writable(generated)
-
-
-def test_adapter_update_sets_a_deadline(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
-    generated = space / "org" / "next_actions.org"
-    r, _ = _adapter("update", "--file", generated, "--id", first, "--deadline", "2026-12-01")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert _ledger_item(space, first).payload["deadline"]
-    assert "DEADLINE: <2026-12-01" in generated.read_text()
-
-
-def test_adapter_add_into_the_read_only_list_creates_a_top_level_item(tmp_path):
-    space, _ = _readonly_space(tmp_path)
-    generated = space / "org" / "next_actions.org"
-    r, out = _adapter("add", "--file", generated, "--allow-any-file", "--heading", "Third task",
-                      "--state", "NEXT")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert _ledger_item(space, out["id"]) is not None
-    assert "\n* NEXT Third task" in generated.read_text()
-    assert not _writable(generated)
+def test_status_says_on_for_a_switched_space(tmp_path):
+    space, _ = _switched_space(tmp_path)
+    r = _run(READONLY, "status", "--space", space)
+    assert r.returncode == 0 and "read-only lists ON" in r.stdout, r.stdout + r.stderr
 
 
 def test_a_direct_write_to_the_read_only_list_is_refused_with_the_command(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
+    space, _ = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     from org_transaction import serialized, watch_file, write_org_text
 
@@ -221,57 +127,94 @@ def test_a_direct_write_to_the_read_only_list_is_refused_with_the_command(tmp_pa
     assert "First task" in generated.read_text()
 
 
-def test_the_hourly_ingest_does_not_take_a_hand_edit_in_a_read_only_space(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
+# -- the adapter writes the task ledger, then prints -------------------------
+
+def test_adapter_update_writes_the_ledger_and_prints_the_list(tmp_path):
+    space, (first, _) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
-    _hand_edit(generated, "TODO First task", "DONE First task")
-    before = _event_count(space)
-    from ledger_ingest_org import sync_state
-    result = sync_state(space)
-    assert result.get("readonly") is True
-    assert _event_count(space) == before
-    assert _ledger_item(space, first).status != "dismissed"
+    r, out = _adapter("update", "--file", generated, "--id", first, "--state", "NEXT",
+                      "--scheduled", "2026-11-20")
+    assert r.returncode == 0, r.stdout + r.stderr
+    task = _task(space, first)
+    assert task["state"] == "NEXT" and task["scheduled"] == "2026-11-20"
+    text = generated.read_text()
+    assert "* NEXT First task" in text and "SCHEDULED: <2026-11-20" in text
+    assert out["observed"]["STATE"] == "NEXT"
+
+
+def test_an_adapter_write_keeps_a_pending_hand_edit_to_another_task(tmp_path):
+    """The print after the write reads the hand edit back first (6 December 2026); it used to be erased."""
+    space, (first, second) = _switched_space(tmp_path)
+    generated = space / "org" / "next_actions.org"
+    _hand_edit(generated, "TODO Second task", "WAITING Second task")
+    r, _ = _adapter("update", "--file", generated, "--id", first, "--state", "NEXT")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _task(space, first)["state"] == "NEXT"
+    assert _task(space, second)["state"] == "WAITING"
+
+
+def test_adapter_complete_closes_in_the_ledger(tmp_path):
+    space, (first, _) = _switched_space(tmp_path)
+    generated = space / "org" / "next_actions.org"
+    r, _ = _adapter("complete", "--file", generated, "--id", first)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _task(space, first)["state"] == "DONE"
+    assert "* DONE First task" in generated.read_text()
+
+
+def test_adapter_add_into_the_read_only_list_creates_a_top_level_task(tmp_path):
+    space, _ = _switched_space(tmp_path)
+    generated = space / "org" / "next_actions.org"
+    r, out = _adapter("add", "--file", generated, "--allow-any-file", "--heading", "Third task",
+                      "--state", "NEXT")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _task(space, out["id"])["title"] == "Third task"
+    assert "\n* NEXT Third task" in generated.read_text()
 
 
 # -- the editor hook ---------------------------------------------------------
 
+def test_hook_says_nothing_to_do_on_the_ledgers_own_print(tmp_path):
+    space, _ = _switched_space(tmp_path)
+    r = _run(READONLY, "hook", "--space", space)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no hand edit" in r.stdout
+
+
 def test_hook_turns_recognisable_edits_into_adapter_commands(tmp_path):
-    space, (first, second) = _readonly_space(tmp_path)
+    space, (first, second) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     _hand_edit(generated, "TODO First task", "DONE First task")
-    _hand_edit(generated, "TODO Second task", "NEXT Second task\nSCHEDULED: <2026-11-10 Tue> DEADLINE: <2026-11-12 Thu>")
-    text = generated.read_text().rstrip("\n") + "\n\n* TODO A new hand-typed task\n"
-    generated.write_text(text)
-    before = _event_count(space)
+    _hand_edit(generated, "TODO Second task",
+               "NEXT Second task\n  SCHEDULED: <2026-11-10 Tue> DEADLINE: <2026-11-12 Thu>")
+    generated.write_text(generated.read_text().rstrip("\n") + "\n* TODO A new hand-typed task\n")
+    before = _line_count(space)
 
     dry = _run(READONLY, "hook", "--space", space)
-    assert dry.returncode == 2, dry.stdout + dry.stderr   # refusal for new task
-    assert _event_count(space) == before
+    assert dry.returncode == 2, dry.stdout + dry.stderr   # refusal for the new task
+    assert _line_count(space) == before
     for needle in (f"update --file {generated} --id {first} --state DONE",
                    f"--id {second} --state NEXT",
                    "--scheduled 2026-11-10", "--deadline 2026-11-12",
                    "add --file", "A new hand-typed task"):
         assert needle in dry.stdout, (needle, dry.stdout)
-    assert "inbox.org" in dry.stdout, "refusal must suggest adding to the inbox"
+    assert "inbox.org" in dry.stdout, "the refusal must suggest adding to the inbox"
 
     done = _run(READONLY, "hook", "--space", space, "--apply")
-    assert done.returncode == 2, done.stdout + done.stderr  # refusal; state changes still applied
-    assert _ledger_item(space, first).status == "dismissed"
-    item = _ledger_item(space, second)
-    assert item.payload["state"] == "NEXT"
-    assert item.payload["scheduled"]
-    assert item.payload["deadline"]
-    from ledger.hub import authoritative_state
-    titles = [i.payload.get("title") for i in authoritative_state(space).items.values()]
-    assert titles.count("A new hand-typed task") == 0, \
-        "new tasks must not be auto-added to the ledger; they go via the inbox"
-    assert not _writable(generated)
+    assert done.returncode == 2, done.stdout + done.stderr  # the refusal stays; the state changes are applied
+    assert _task(space, first)["state"] == "DONE"
+    second_task = _task(space, second)
+    assert second_task["state"] == "NEXT"
+    assert second_task["scheduled"] == "2026-11-10" and second_task["deadline"] == "2026-11-12"
+    import taskledger
+    titles = [t["title"] for t in taskledger.state_of(space)[0].values()]
+    assert "A new hand-typed task" not in titles, "new tasks go through the inbox, never straight into the ledger"
     clean = _run(READONLY, "hook", "--space", space)
     assert clean.returncode == 0, clean.stdout + clean.stderr
 
 
 def test_hook_refuses_an_unrecognised_edit_saves_it_and_names_the_command(tmp_path):
-    space, (first, second) = _readonly_space(tmp_path)
+    space, (first, second) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     _hand_edit(generated, "TODO First task", "TODO First task, renamed")
     _hand_edit(generated, "TODO Second task", "NEXT Second task")
@@ -286,15 +229,14 @@ def test_hook_refuses_an_unrecognised_edit_saves_it_and_names_the_command(tmp_pa
     assert saved, out
     assert Path(saved[0]).read_text() == edited, "the refused edit was not kept verbatim"
     # The recognisable part went through; the refused part did not reach the ledger.
-    assert _ledger_item(space, second).payload["state"] == "NEXT"
-    assert _ledger_item(space, first).payload["title"] == "First task"
-    # The list is the ledger's again, read-only.
+    assert _task(space, second)["state"] == "NEXT"
+    assert _task(space, first)["title"] == "First task"
+    # The list is the ledger's print again.
     assert "First task, renamed" not in generated.read_text()
-    assert not _writable(generated)
 
 
 def test_hook_refuses_a_deleted_heading(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
+    space, (first, _) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     os.chmod(generated, 0o644)
     pre, blocks = _split(generated.read_text())
@@ -304,22 +246,47 @@ def test_hook_refuses_a_deleted_heading(tmp_path):
     assert f"--id {first} --state CANCELLED" in r.stdout
 
 
+def test_a_ledger_change_after_the_print_is_not_a_hand_edit(tmp_path):
+    """The list is compared with what the ledger printed when the file last changed: a task changed in the ledger
+    after that (by another writer, before the next print) is a stale print, not an edit to undo."""
+    import time
+    import taskledger
+    space, (first, _) = _switched_space(tmp_path)
+    time.sleep(0.05)
+    taskledger.Ledger(space, "other@elsewhere").set(first, state="WAITING")
+    r = _run(READONLY, "hook", "--space", space)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_space_pre_commit_refuses_while_a_read_only_list_has_a_hand_edit(tmp_path):
-    space, (first, _) = _readonly_space(tmp_path)
+    space, _ = _switched_space(tmp_path, readonly_config=True)
     generated = space / "org" / "next_actions.org"
     _hand_edit(generated, "TODO First task", "DONE First task")
     (space / "journal").mkdir()
     (space / "journal" / "note.md").write_text("x\n")
     subprocess.run(["git", "add", "journal/note.md"], cwd=space, check=True)
-    r = subprocess.run(["sh", str(SPACE_HOOK)], cwd=space, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["sh", str(SPACE_HOOK)], cwd=space, capture_output=True, text=True, timeout=300,
+                       env=_hook_env(tmp_path))
     assert r.returncode != 0, r.stdout + r.stderr
     assert "org_readonly.py hook" in r.stdout + r.stderr
 
 
+def test_space_pre_commit_passes_on_the_ledgers_own_print(tmp_path):
+    """9-practice carries `org_lists: readonly` and runs on the task ledger: an unedited print must not stop a
+    commit (before the port, the hook compared the print with the old projection base and refused every commit)."""
+    space, _ = _switched_space(tmp_path, readonly_config=True)
+    (space / "journal").mkdir()
+    (space / "journal" / "note.md").write_text("x\n")
+    subprocess.run(["git", "add", "journal/note.md"], cwd=space, check=True)
+    r = subprocess.run(["sh", str(SPACE_HOOK)], cwd=space, capture_output=True, text=True, timeout=300,
+                       env=_hook_env(tmp_path))
+    assert "READ-ONLY LIST EDITED BY HAND" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
 # -- the trial checker -------------------------------------------------------
 
-def test_trial_check_is_ok_when_the_projection_matches_the_ledger(tmp_path):
-    space, _ = _readonly_space(tmp_path)
+def test_trial_check_is_ok_when_the_list_matches_the_ledger(tmp_path):
+    space, _ = _switched_space(tmp_path)
     r = _run(READONLY, "trial-check", "--space", space)
     assert r.returncode == 0, r.stdout + r.stderr
     last = r.stdout.strip().splitlines()[-1]
@@ -327,7 +294,7 @@ def test_trial_check_is_ok_when_the_projection_matches_the_ledger(tmp_path):
 
 
 def test_trial_check_reports_a_lost_and_a_doubled_task(tmp_path):
-    space, (first, second) = _readonly_space(tmp_path)
+    space, (first, second) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     os.chmod(generated, 0o644)
     pre, blocks = _split(generated.read_text())

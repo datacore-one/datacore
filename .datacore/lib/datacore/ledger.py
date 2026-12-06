@@ -132,7 +132,7 @@ ATTEST_KINDS = EGRESS_KINDS | CREDENTIAL_KINDS | FUND_KINDS | SESSION_KINDS
 
 
 def _core_lib() -> Path | None:
-    """Where the ledger implementation lives on THIS machine.
+    """Where the attest implementation (ledger_attest.py beside taskledger.py) lives on THIS machine.
 
     Kept here so that exactly one piece of code searches for the core. Every
     caller that used to do this had its own idea, and one of them was wrong on
@@ -143,14 +143,14 @@ def _core_lib() -> Path | None:
         "DATACORE_RUNNER", str(Path.home() / ".datacore" / "v2-runner"))
     ) / ".datacore" / "lib"
     for cand in (here, runner):
-        if (cand / "ledger" / "log.py").is_file():
+        if (cand / "ledger_attest.py").is_file() and (cand / "taskledger.py").is_file():
             return cand
     return None
 
 
 def attest(kind: str, *, ref: str = "", detail: str = "",
            space: str | None = None, extra: dict | None = None) -> str | None:
-    """Record an external action. Returns the event hash, or None on failure.
+    """Record an external action in the space's task-ledger log. Returns the entry id, or None on failure.
 
     NEVER RAISES, and never blocks the action it records. An accounting gap is
     strictly better than turning a publishing outage out of a bookkeeping

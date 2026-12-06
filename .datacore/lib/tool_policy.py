@@ -393,7 +393,7 @@ def limits_for(principal: str, policy_path: Path | None = None) -> tuple[set[str
     (This docstring said it did until 2026-09-23; the code was always the
     safer of the two, and test_unlisted_principal_cannot_bypass_declared_limits
     pins it.)"""
-    from ledger.policy import load_policy
+    from approvals_policy import load_policy
     path = Path(policy_path or DEFAULT_POLICY_FILE)
     if not path.is_file():
         raise ValueError("executor policy is missing")
@@ -409,7 +409,7 @@ def limits_for(principal: str, policy_path: Path | None = None) -> tuple[set[str
 def own_repos_for(principal: str, policy_path: Path | None = None) -> list[re.Pattern]:
     """The principal's own repositories (approvals_policy `own_repos`): regexes
     over a push destination's URL. Empty for a principal that declares none."""
-    from ledger.policy import load_policy
+    from approvals_policy import load_policy
     policy = load_policy(Path(policy_path or DEFAULT_POLICY_FILE))
     entry = (policy.principals or {}).get(principal) or {}
     return [re.compile(str(r)) for r in (entry.get("own_repos") or [])]
@@ -532,7 +532,7 @@ def pushes_only_to_own(tool_input, own: list[re.Pattern]) -> bool:
 # ── a standing grant (owner decision 2026-09-30, Data's daily X post) ─────
 def standing_grants_for(principal: str, policy_path: Path | None = None) -> list[tuple[str, re.Pattern]]:
     """(effect, command regex) for each of the principal's `standing_grants`."""
-    from ledger.policy import load_policy
+    from approvals_policy import load_policy
     policy = load_policy(Path(policy_path or DEFAULT_POLICY_FILE))
     entry = (policy.principals or {}).get(principal) or {}
     return [(str(g["effect"]), re.compile(str(g["command"]))) for g in (entry.get("standing_grants") or [])]
@@ -640,20 +640,20 @@ def decide(principal: str, tool_name: str, tool_input, granted=(),
 def record_refusal(decision: Decision, *, principal: str, tool_name: str,
                    space_dir: Path | None = None, task_id: str = "",
                    actor: str | None = None, detail: str = "") -> bool:
-    """Append the refusal to the ledger of the task's space. Best-effort:
+    """Append the refusal to the task-ledger log of the task's space. Best-effort:
     returns False and says why on stderr when it cannot; never raises."""
     try:
+        import taskledger
         from actor_identity import this_actor
-        from ledger.log import EventLog
         from spaces import space_for
         space = Path(space_dir) if space_dir else ROOT / space_for("system", ROOT, "0-personal")
-        if not (space / ".datacore" / "events").is_dir():
+        if not taskledger.switched(space):
             print(f"[tool-policy] no ledger at {space}; refusal not recorded", file=sys.stderr)
             return False
         # Strict (decision Q2): an undeclared host records nothing rather
         # than open a log under its hostname; the refusal itself still stands.
-        log = EventLog(space, (actor or this_actor(strict=True)).strip().lower())
-        log.append("metric.attest", {
+        log = taskledger.Log(space, taskledger.writer_here((actor or this_actor(strict=True)).strip().lower()))
+        log.write("metric.attest", {
             "metric": REFUSAL_METRIC,
             "principal": principal,
             "task": task_id or "",
