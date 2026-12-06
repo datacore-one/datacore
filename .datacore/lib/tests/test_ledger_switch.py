@@ -326,3 +326,11 @@ def test_the_decision_board_accepts_a_current_switched_list_and_refuses_a_stale_
         B._authority([str(org.resolve())], require_projection=True)
     P.project_space(space)
     assert B._authority([str(org.resolve())], require_projection=True)
+
+
+def test_the_old_claim_loop_leaves_a_switched_space_to_taskrun(tmp_path, capsys):
+    import ledger_claim
+    switch(tmp_path)
+    assert ledger_claim.main(["--space", str(tmp_path), "--actor", "miles"], transport=None) == 0
+    assert "taskrun" in capsys.readouterr().out
+    assert not (tmp_path / ".datacore" / "events").exists()
