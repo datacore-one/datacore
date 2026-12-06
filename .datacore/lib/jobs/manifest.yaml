@@ -797,7 +797,9 @@ jobs:
     # After the 06:15 start, never before it: a catch-up before the start would
     # read "never started" and run the briefing early. Until 10:45 UTC it also
     # re-reads a health reading that landed after the gate gave up (09:00 local).
-    schedule: "45 6-10 * * *"
+    # Recovery window 14-18 UTC: when the scheduler was dead at the morning
+    # window, the first catch-up after it comes back recovers (2026-12-06).
+    schedule: "45 6-10,14-18 * * *"
     cmd: "/usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/server/lib/cos_morning_run.py catch-up >> ~/.datacore/cos/morning-catchup.log 2>&1"
     on_fail: telegram
     artifacts:

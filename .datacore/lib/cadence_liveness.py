@@ -289,6 +289,18 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
             return ("amber", 0, f"waiting on quota until {reset:%Y-%m-%d %H:%MZ} (usage limit, not a failure)")
         if now - reset <= limit:
             return ("amber", 0, f"usage limit reset at {reset:%Y-%m-%d %H:%MZ}; waiting for its next run")
+        # SCHEDULER-SILENT after quota reset (CAD-7 extension): when the
+        # owner's scheduler has stopped producing ANY cadence.run events,
+        # the cadence is not individually overdue — the scheduler is down.
+        # The "failed"/"blocked" and "ok" paths below have this check; the
+        # quota-reset path was missing it, so a cadence whose quota reset
+        # while the scheduler was down counted as overdue instead of amber.
+        all_runs = _attests(space, owner, "cadence.run")
+        if not any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs):
+            last_any = max(t for t, p in all_runs) if all_runs else ends[-1][0]
+            return ("amber", 0,
+                    f"quota reset at {reset:%Y-%m-%d %H:%MZ} but no runs at all since "
+                    f"{last_any.date().isoformat()}: scheduler appears down ({owner})")
         # Days overdue measured from the RESET, not the anchor (which may be
         # ancient if the cadence was quota-blocked for weeks).  The error
         # message says "no real run since the reset" — the count should too.

@@ -251,3 +251,19 @@ def test_hook_allows_tool_config_folders_and_license(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert _hook(repo, ['.random-tool/x.json']).returncode != 0
 
+
+
+def test_hook_and_checker_allow_the_task_ledger_folders(tmp_path):
+    """DIP-0034 (ratified) keeps a space's task ledger in <space>/ledger/ and its log in <space>/log/; the hook
+    refused the datacore switch commit (6 December 2026)."""
+    for name in ('2-team', '0-personal'):
+        repo = tmp_path / name
+        repo.mkdir()
+        _git(repo, 'init', '-q')
+        r = _hook(repo, ['ledger/migration@mac.jsonl', 'log/box@box/2026-12.jsonl'])
+        assert r.returncode == 0, r.stdout + r.stderr
+    space = _space(tmp_path, '8-team')
+    (space / 'ledger').mkdir()
+    (space / 'log').mkdir()
+    result = StructuralIntegrityChecker(space, quick_mode=True).run_all_checks()
+    assert not [m for m in _messages(result) if 'ledger' in m or "'log'" in m or ' log' in m], _messages(result)

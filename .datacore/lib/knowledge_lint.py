@@ -100,7 +100,9 @@ def check_broken_links(knowledge_dir: Path, resolve_root: Path | None = None) ->
         for match in WIKI_LINK_RE.finditer(text):
             target = _link_target(match.group(1))
             key = target.lower().removesuffix('.md')
-            if not key or key in stems or key in tails or target in missing:
+            # Normalize spaces to hyphens: [[Justin Moore]] should resolve to Justin-Moore.md.
+            key_hyphen = key.replace(' ', '-') if ' ' in key else key
+            if not key or key in stems or key in tails or key_hyphen in stems or key_hyphen in tails or target in missing:
                 continue
             missing.append(target)
         for target in missing:
