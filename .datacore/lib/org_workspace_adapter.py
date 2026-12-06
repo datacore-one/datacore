@@ -308,7 +308,8 @@ def _via_ledger(command, args, space, observe=()):
     with tempfile.TemporaryDirectory(prefix="org-readonly-") as d:
         scratch = Path(d) / space.name / "org" / real.name
         scratch.parent.mkdir(parents=True)
-        scratch.write_text(org_readonly.ledger_text(space), encoding="utf-8")
+        base = org_readonly.ledger_text(space)  # the text this edit starts from (review B4)
+        scratch.write_text(base, encoding="utf-8")
         scratch_args = copy.copy(args)
         scratch_args.file = str(scratch)
         scratch_args._generated_scratch = True
@@ -318,7 +319,7 @@ def _via_ledger(command, args, space, observe=()):
         creates = {}
         if out.get("_create_payload"):
             creates[out["id"]] = out.pop("_create_payload")
-        ledger = org_readonly.commit_text(space, scratch.read_text(encoding="utf-8"), creates=creates)
+        ledger = org_readonly.commit_text(space, scratch.read_text(encoding="utf-8"), creates=creates, base=base)
     out.pop("observed", None)
     out["ledger"] = ledger
     out["file"] = str(real)

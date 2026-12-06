@@ -1169,7 +1169,7 @@ def reconcile_all(data_dir: Path, dry_run: bool) -> int:
                 if org_file in scratch:
                     if not dry_run:
                         import org_readonly  # type: ignore[import]
-                        org_readonly.commit_text(space_dir, target.read_text())
+                        org_readonly.commit_text(space_dir, target.read_text(), base=org_file.read_text())
                 else:
                     changed_files.append(org_file)
 

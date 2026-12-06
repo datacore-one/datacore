@@ -593,3 +593,67 @@ def test_concurrent_writes_by_one_writer_never_corrupt_its_file(tmp_path):
         [p.join() for p in procs]
     assert len(L.state_of(tmp_path)[0]) == 80 and L.check(tmp_path) == []
     assert len(list(L.log_entries(tmp_path))) == 80
+
+
+def _funnel_space(tmp_path):
+    import ledger_project_org as P
+    space = tmp_path / "2-sp"
+    switch(space)
+    t = L.Ledger(space, "gregor@mac").add("A task", state="NEXT", tags=["AI"], assignee="miles",
+                                          plan="line one\nline two", approved_by="gregor",
+                                          body="First line of the body.\nSecond line.",
+                                          properties={"DONE_WHEN": "a check"})
+    P.project_space(space)
+    return space, t, str(space / "org" / "next_actions.org")
+
+
+def test_the_funnel_maps_a_mirrored_property_back_to_its_field(tmp_path):
+    """B2: reassigning through the tool wrote properties.ASSIGNEE; the runner kept reading assignee."""
+    space, t, org = _funnel_space(tmp_path)
+    tool("update", "--file", org, "--id", t, "--property", "ASSIGNEE=tris")
+    s = L.state_of(space)[0][t]
+    assert s["assignee"] == "tris" and "ASSIGNEE" not in (s.get("properties") or {})
+
+
+def test_the_funnel_changes_only_what_the_edit_changed(tmp_path):
+    """B2/B6: an unrelated edit re-sent approved_by, turned the multi-line plan into '|' and re-indented the body."""
+    space, t, org = _funnel_space(tmp_path)
+    before = L.state_of(space)[0][t]
+    tool("update", "--file", org, "--id", t, "--property", "DONE_WHEN=a better check")
+    after = L.state_of(space)[0][t]
+    assert after["properties"] == {"DONE_WHEN": "a better check"}
+    assert after["plan"] == before["plan"] and after["body"] == before["body"]
+    (last,) = [e for e in L.load(space)[0] if e["writer"] == "mac@mac"]
+    assert set(last["data"]) == {"properties"}
+
+
+def test_a_task_the_tool_adds_keeps_its_assignee(tmp_path):
+    """B3: the create payload (assignee, requested_by) was dropped."""
+    space, _, org = _funnel_space(tmp_path)
+    out = tool("add", "--allow-any-file", "--file", org, "--heading", "Delegated", "--state", "NEXT",
+               "--tags", "AI", "--requested-by", "gregor", "--property", "ASSIGNEE=miles")
+    s = L.state_of(space)[0][out["id"]]
+    assert s.get("assignee") == "miles" and "ASSIGNEE" not in (s.get("properties") or {})
+
+
+def test_the_funnel_never_reverts_a_newer_change_by_another_writer(tmp_path):
+    """B4: diffing against a fresh print reverted another writer's change made after the edit started."""
+    import org_readonly
+    space, t, org = _funnel_space(tmp_path)
+    base = Path(org).read_text()
+    edited = base.replace(":DONE_WHEN: a check", ":DONE_WHEN: a better check")
+    L.Ledger(space, "tris@hermes").set(t, title="Renamed by another writer", state="WAITING")
+    import os
+    os.environ.setdefault("DATACORE_LEDGER_WRITER", "mac@mac")
+    org_readonly.commit_text(space, edited, base=base)
+    s = L.state_of(space)[0][t]
+    assert s["title"] == "Renamed by another writer" and s["state"] == "WAITING"
+    assert s["properties"]["DONE_WHEN"] == "a better check"
+
+
+def test_write_clock_keeps_the_clock_line(tmp_path):
+    """B6: write-clock destroyed the clock line."""
+    space, t, org = _funnel_space(tmp_path)
+    tool("write-clock", "--file", org, "--id", t, "--start", "2026-12-06 10:00", "--end", "2026-12-06 11:30")
+    body = L.state_of(space)[0][t]["body"]
+    assert "CLOCK:" in body and "1:30" in body and "First line of the body." in body
