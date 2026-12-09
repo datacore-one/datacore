@@ -22,9 +22,8 @@
 #   - modules/mail/server/triage-email.sh (email triage state paths)
 #   - modules/github/server/triage-github.sh (github triage cache paths)
 #   - modules/nightshift/server/nightshift-*.{service,timer} (six target timers: exact OnCalendar + ExecStart)
-#   - modules/nightshift/lib/manifest.py + lib/postprocess.py + lib/run.py (nightshift-overnight's manifest-{today}.yaml, traced end to end)
+#   - modules/nightshift/lib/cli.py (nightshift-overnight's status line)
 #   - modules/outbox/lib/archive_sync.py (nightshift-outbox: stdout-only JSON, no persisted file found)
-#   - modules/nightshift/lib/today_orchestrator.py (market-phase* freshness glob, reader side only)
 #   - modules/nightshift/CLAUDE.md ("Output Location" + service unit Descriptions for inbox-process)
 #   - .datacore/lib/audit_public_repos_wrapper.sh (public-repo-audit-last.json)
 #   - .datacore/lib/agent_stream_rsync.sh + com.datacore.agent-stream-rsync.plist (mac rsync)
@@ -1034,14 +1033,26 @@ jobs:
     cmd: "~/Data/.datacore/modules/nightshift/nightshift run"
     on_fail: telegram
     artifacts:
-      # Traced end to end: run.py's default (non --command) path ->
-      # run_postprocess() -> manifest.build_manifest/write_manifest ->
-      # .datacore/state/nightshift/manifest-<date>.yaml. Solid, not inferred.
-      # manifest-latest.yaml is copied from the run's own manifest at the end of
-      # every run (nightshift lib/manifest.py, 2026-09-06). The dated name failed
-      # the 08:00 verification whenever a run that started at 06:03 was still going.
-      - path: "~/Data/.datacore/state/nightshift/manifest-latest.yaml"
-        check: no_crash
+      # One line per run, written by nightshift lib/cli.py once taskrun ends:
+      # "OK nightshift-run <time>: 1 held, 2 review", or FAIL with the reason (taskrun
+      # failed, every space sat out, disk full). A run the owner paused is OK and says so.
+      - path: "~/.datacore/state/nightshift-run.txt"
+        check: regex
+        arg: "^OK nightshift-run "
+        max_age_hours: 26
+
+  # Finished task checkouts filled this host's disk on 2026-10-18 (32GB). The old
+  # overnight runner removed them after its tasks, and stopped when its queue went
+  # empty (2026-12-06). Removes only what is saved elsewhere, never with --force.
+  - name: nightshift-workspace-gc
+    machine: nightshift
+    schedule: "20 7 * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/workspace-gc.log -- python3 ~/Data/.datacore/lib/agent_workspace_gc.py --apply"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/workspace-gc.log"
+        check: last_line_regex
+        arg: "[0-9]+ removed, [0-9]+ kept"
         max_age_hours: 26
 
   # sync-traces on this host (agent_host_setup.sh; see the box's `sync-traces`).
@@ -1667,31 +1678,6 @@ jobs:
   # job_verify. It runs as tests/test_laptop_night_drill.py in lib/tests, which
   # the suite audit runs on this machine and which skips off macOS -- a failing
   # drill still turns mac-suite-audit red, without a clock of its own.
-
-  - name: nightshift-preflight
-    # THE GATE THE NIGHT DEPENDS ON, ASKED BEFORE THE NIGHT. The overnight run
-    # opens with a git preflight; until 2026-09-21 any finding in any space
-    # refused the whole run, and one stray file in 5-plur cost every space five
-    # runs (09-18 -> 09-21). The run now fences the space and carries on, which
-    # bounds the damage -- but a fenced space still gets no work, and the only
-    # place that was said was a run-time alert nobody could act on in time.
-    #
-    # So the same function the run calls (`run.py: preflight`) is contracted
-    # every three hours. A finding fails this contract; a failed contract is
-    # delegated for repair on the first failure; the operator hears only if the
-    # repair does not land. `--preflight` defers, leaving the record alone, while
-    # a run holds the lock -- the run records its own -- so the bound is wide
-    # enough to cover one long night.
-    machine: nightshift
-    schedule: "45 */3 * * *"
-    cmd: "~/Data/.datacore/modules/nightshift/nightshift run --preflight"
-    on_fail: telegram
-    artifacts:
-      - path: ~/.datacore/state/nightshift-preflight.log
-        check: last_line_regex
-        arg: 'preflight: 0 space\(s\) would sit out, 0 finding\(s\) would refuse the run'
-        max_age_hours: 13
-
 
   - name: mac-suite-audit
     scope: pinned

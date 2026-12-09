@@ -301,10 +301,10 @@ def in_progress(repo: Path) -> str:
 
 
 def scheduled_run_active() -> bool:
-    """Does a scheduled run (nightshift's run.py) hold its run lock right now?
+    """Does a scheduled run (`nightshift run`) hold its run lock right now?
 
-    run.py holds ~/.datacore/state/nightshift-run.lock (flock, exclusive) for
-    the whole overnight run. Probed with a shared, non-blocking lock that is
+    nightshift's cli.py holds ~/.datacore/state/nightshift-run.lock (flock,
+    exclusive) while taskrun works. Probed with a shared, non-blocking lock that is
     released at once, so this never keeps a run from starting.
     """
     import fcntl

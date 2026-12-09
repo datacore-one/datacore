@@ -19,7 +19,6 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
-NS_LIB = LIB.parent / "modules" / "nightshift" / "lib"
 
 import check_diagnosis  # noqa: E402
 import ledger_transport as lt  # noqa: E402
@@ -96,29 +95,3 @@ def test_a_full_disk_on_the_receiving_end_names_the_receiver(monkeypatch, host, 
                                  repo=None, sha="", stderr=RSYNC_RECEIVER_FULL)
     assert "100.64.0.20" in said and "disk full" in said, said
     assert f"on {host}" not in said, said
-
-
-def _run_module():
-    """nightshift's run.py, loaded by its path. `import run` took whatever module
-    named `run` the full suite had already put on sys.path or in sys.modules (CI,
-    2026-11-09: "module 'run' has no attribute '_disk_preflight'")."""
-    import importlib.util
-    sys.path.insert(0, str(NS_LIB))          # run.py imports its siblings
-    spec = importlib.util.spec_from_file_location("nightshift_run_disk_full", NS_LIB / "run.py")
-    run = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(run)
-    return run
-
-
-def test_the_overnight_run_refuses_on_a_full_disk_and_says_so(monkeypatch, host, tmp_path, capsys):
-    run = _run_module()
-    monkeypatch.setattr(shutil, "disk_usage", lambda p: FULL)
-    said = run._disk_preflight(tmp_path)
-    assert said and f"disk full on {host}" in said and "100% used" in said, said
-    assert "nothing run" in said
-
-
-def test_the_overnight_run_proceeds_when_there_is_room(monkeypatch, host, tmp_path):
-    run = _run_module()
-    monkeypatch.setattr(shutil, "disk_usage", lambda p: ROOMY)
-    assert run._disk_preflight(tmp_path) is None

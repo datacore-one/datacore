@@ -915,3 +915,15 @@ def test_a_run_goes_on_when_the_sync_commits_the_runners_ledger_during_a_task(tm
 def test_two_names_of_one_agent_are_the_same_and_unknown_names_are_not():
     assert R.same_agent("nightshift", "nightshift-not-in-the-roster") is False
     assert R.same_agent("nobody-a", "nobody-b") is False
+
+
+def test_cap_table_and_co_founder_work_never_reaches_the_agent(tmp_path):
+    """The owner's rule (promise MEM-05). The old runner held to it; this one did not until 7 December 2026."""
+    a = work(tmp_path, "Draft the co-founder agreement")
+    b = work(tmp_path, "Tidy the figures", body="Update the cap table.", assignee=None, surface="x/", done_when="y")
+    work(tmp_path, "Ordinary work")
+    ex = Stand()
+    go([tmp_path], ex)
+    assert [t for t, _ in ex.calls] == ["Ordinary work"]
+    assert set(records(tmp_path)[0]["data"]["refused"]) == {a, b}
+    assert state(tmp_path)[b]["assignee"] is None and state(tmp_path)[a]["state"] == "NEXT"
