@@ -1,0 +1,7 @@
+# fixture for nightshift-overnight artifact[0]
+# producer artifact: ~/.datacore/state/nightshift-run.txt on nightshift
+# written from the code that prints the line (2026-12-07), not yet harvested from a live run
+# regex under test: ^OK nightshift-run 
+# represents: SUCCESS
+# ---
+OK nightshift-run 2026-12-07T01:05:12+00:00: 1 held, 2 review

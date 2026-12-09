@@ -1,0 +1,7 @@
+# fixture for nightshift-workspace-gc artifact[0]
+# producer artifact: ~/.datacore/state/workspace-gc.log on nightshift
+# written from the code that prints the line (2026-12-07), not yet harvested from a live run
+# regex under test: [0-9]+ removed, [0-9]+ kept
+# represents: SUCCESS
+# ---
+3 removed, 2 kept

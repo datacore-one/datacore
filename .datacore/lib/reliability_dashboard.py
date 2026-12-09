@@ -296,21 +296,16 @@ def queue() -> dict:
     publishing what is in it.
     """
     try:
-        sys.path.insert(0, str(ROOT / ".datacore" / "modules" / "nightshift" / "lib"))
-        from nightshift_parser import find_ai_tasks
-        from task_attempt import blocked
+        import taskledger
+        from taskrun import tags_of
+        tasks = [t for space in sorted(ROOT.glob("[0-9]*-*")) if taskledger.switched(space)
+                 for t in taskledger.state_of(space)[0].values()
+                 if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") and "AI" in tags_of(t)]
     except Exception as exc:  # noqa: BLE001
         return {"unobservable": f"{type(exc).__name__}: {exc}"}
-    try:
-        tasks = find_ai_tasks(ROOT, states=["TODO", "NEXT", "WAITING", "REVIEW"],
-                              require_executable=False)
-    except Exception as exc:  # noqa: BLE001
-        return {"unobservable": f"{type(exc).__name__}: {exc}"}
-    queued = [t for t in tasks if "nightshift.org" in str(t.file_path)]
-    fenced = [t for t in tasks if blocked(t)]
-    review = [t for t in tasks if (t.state or "") == "REVIEW"]
-    return {"queued": len(queued), "fenced": len(fenced), "review": len(review),
-            "tagged": len(tasks)}
+    return {"queued": sum(t["state"] in ("TODO", "NEXT") and bool(t.get("assignee")) for t in tasks),
+            "fenced": sum(bool(t.get("attempt")) and not t.get("holder") for t in tasks),
+            "review": sum(t["state"] == "REVIEW" for t in tasks), "tagged": len(tasks)}
 
 
 def fleet(skip: bool) -> dict:
