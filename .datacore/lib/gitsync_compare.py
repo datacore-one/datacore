@@ -32,17 +32,20 @@ EXPLAINED = {  # class: where its explanation is recorded
 }
 
 
+NO_SMUDGE = {"GIT_LFS_SKIP_SMUDGE": "1"}  # copies keep large-file pointers: a host may never have fetched them
+
+
 def sh(*args, **kw):
-    return subprocess.run(args, capture_output=True, text=True, **kw)
+    return subprocess.run(args, capture_output=True, text=True, env={**os.environ, **NO_SMUDGE}, **kw)
 
 
 @contextmanager
 def private(state, off):
     """The doors' own state, locks and alerts in the scratch folder; with `off`, the one door switched off."""
-    keep = {k: os.environ.get(k) for k in ("DATACORE_STATE", "DATACORE_ALERT_COMMAND")}
+    keep = {k: os.environ.get(k) for k in ("DATACORE_STATE", "DATACORE_ALERT_COMMAND", *NO_SMUDGE)}
     Path(state).mkdir(parents=True, exist_ok=True)
     (Path(state) / "gitsync-off").write_text("comparison\n") if off else None
-    os.environ.update(DATACORE_STATE=str(state), DATACORE_ALERT_COMMAND="cat > /dev/null")
+    os.environ.update(DATACORE_STATE=str(state), DATACORE_ALERT_COMMAND="cat > /dev/null", **NO_SMUDGE)
     try:
         yield
     finally:
@@ -106,10 +109,13 @@ def compare_space(space, work):
         branch = G.default_branch(space)
         tip = G.out(space, "rev-parse", "-q", "--verify", f"origin/{branch}") or G.out(space, "rev-parse", "HEAD")
         res, tips = {}, {}
+        copy_of(space, work, "old", branch, tip)  # one snapshot: the live space may move while the doors run
+        for part in ("new", "new.git"):
+            shutil.copytree(work / part.replace("new", "old"), work / part, symlinks=True)
+        sh("git", "-C", str(work / "new"), "remote", "set-url", "origin", str(work / "new.git"), check=True)
         for side, door in (("old", old_door), ("new", new_door)):
-            copy, remote = copy_of(space, work, side, branch, tip)
-            res[side] = door(copy, work / f"{side}-state")
-            tips[side] = G.out(remote, "rev-parse", branch)
+            res[side] = door(work / side, work / f"{side}-state")
+            tips[side] = G.out(work / f"{side}.git", "rev-parse", branch)
         blob = lambda side, p: G.out(work / f"{side}.git", "rev-parse", "-q", "--verify", f"{tips[side]}:{p}")
         paths = sorted({p for s in tips for p in G.names(work / f"{s}.git", "diff", "--name-only", tip, tips[s])})
         diffs = []

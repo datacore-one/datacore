@@ -81,3 +81,44 @@ def test_a_clean_daily_run_leaves_the_switch_on(root, tmp_path, monkeypatch):
     write(space, "journal/today.md", "session\n")
     assert C.daily(r) == 0
     assert not (st / "gitsync-off").exists()
+
+
+@pytest.mark.skipif(subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0, reason="needs git-lfs")
+def test_a_space_with_large_file_storage_can_be_compared(tmp_path, monkeypatch):
+    # Seen on the Mac's forge space (13 December): the scratch copy's checkout ran the LFS smudge filter, which
+    # cannot fetch from the live checkout, and the whole space could not be compared.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))  # the suite's own global config is empty
+    for k, v in (("process", "git-lfs filter-process"), ("required", "true"), ("clean", "git-lfs clean -- %f"),
+                 ("smudge", "git-lfs smudge -- %f")):
+        subprocess.run(["git", "config", "--global", f"filter.lfs.{k}", v], check=True)
+    origin, a = make_origin(tmp_path, files={".gitattributes": "*.png filter=lfs diff=lfs merge=lfs -text\n",
+                                             ".datacore/config.yaml": "name: x\n"})
+    write(a, "pic.png", b"\x89PNG not really\x00")
+    git(a, "add", "pic.png")
+    git(a, "commit", "-q", "-m", "lfs")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "w@mac")
+    with monkeypatch.context() as m:
+        m.setenv("GIT_LFS_SKIP_PUSH", "1")  # the large file stays in this checkout's own store, as on a real host
+        git(a, "push", "-q", "origin", "main")
+    import shutil
+    shutil.rmtree(a / ".git" / "lfs" / "objects")  # as on the Mac: the large file was never downloaded here
+    out = C.compare_space(a, tmp_path / "work")
+    assert out["unexplained"] == [], out
+
+
+def test_both_doors_start_from_one_snapshot_even_when_the_space_moves_meanwhile(root, tmp_path, monkeypatch):
+    # Seen on the Mac's plur space (13 December): the live hourly cycle committed a log line between the two
+    # copies, so only one side had it to publish, an unexplained difference that was not a difference.
+    r, space, origin = root
+    write(space, "log/w@mac/2026-12.jsonl", '{"n":1}\n')
+    real = C.old_door
+
+    def old_then_live_moves(copy, state):
+        out = real(copy, state)
+        write(space, "log/w@mac/2026-12.jsonl", '{"n":1}\n{"n":2}\n')
+        git(space, "add", "-A")
+        git(space, "commit", "-q", "-m", "the live cycle")
+        return out
+    monkeypatch.setattr(C, "old_door", old_then_live_moves)
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [], out
