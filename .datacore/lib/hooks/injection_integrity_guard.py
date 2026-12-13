@@ -21,13 +21,32 @@ MODES
   mark   PostToolUse on mcp__plur__plur_session_start — detect the spill,
          record the path, arm the gate.
   check  PreToolUse '*' — refuse tools while the gate is armed.
-  clear  PostToolUse on Read|Bash|Grep — disarm once the file is read.
+  clear  PostToolUse on Read|Bash|Grep, and PostToolUseFailure on Read —
+         disarm once the file is read.
          "Read" means every line of it, by the Read tool. Coverage is
          accumulated across Read calls (offset/limit ranges), because a spill
          file is usually too large for one Read. A mention of the path — an
          `ls`, a grep hit, a 10-line peek — does not count: until 2026-09-23
          any mention cleared the gate, which re-created the 4% read this hook
          exists to stop (DatacoreSpec/Guards.lean, `gate_clears_only_on_full_read`).
+
+         A line counts only when the reply shows it to its end. Until
+         2026-12-06 a requested line counted as read even when Read cut it
+         short: on 2026-11-16 one line held 64 thousand characters, about 12
+         thousand of them were never shown, and the gate lifted.
+
+         Only what a reply SHOWS counts: a structured reply's `file.content`,
+         or a plain-text reply's numbered lines that match the file. A reply
+         of any other shape counts nothing (review, 2026-12-13: an empty or
+         `file_unchanged` reply had credited every line asked for).
+
+         A refused Read reaches only PostToolUseFailure. When a one-line
+         `allow_large` Read of the spill is refused because the line is more
+         than ANY Read can return, that line is counted (it can never be
+         shown, and holding the gate on it would lock the session for good),
+         and the model is told once that it could not be shown. When the
+         refusal is only for want of room this turn, the refusal says so
+         instead of repeating the `allow_large` advice (review, 2026-12-13).
 
          While armed, Bash is allowed only for a read-only command whose
          ONLY file operand is the spill file: cat / head / tail / sed -n /
@@ -172,7 +191,8 @@ def bash_reads_only(command: str, spill: str) -> bool:
 
 def _load() -> dict:
     try:
-        return json.load(sys.stdin)
+        # UTF-8 whatever the locale: `_shown_ranges` compares this text with the file.
+        return json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except Exception:
         return {}
 
@@ -241,8 +261,11 @@ def check(data: dict) -> None:
                         "rule gets skipped (2026-09-07).\n\n"
                         "Read the complete file using the Read tool. If it is too large "
                         "for one Read, page through it with offset/limit.\n\n"
+                        f"{_long_line_advice(st)}"
+                        f"{_unshown_note(st, p)}"
+                        f"{_missing_note(st)}"
                         "This gate lifts automatically once every line of that file "
-                        "has been read by the Read tool. Until then Bash runs only a "
+                        "has been shown in full by the Read tool. Until then Bash runs only a "
                         "read-only command on that one file (cat, head, tail, sed -n "
                         "'N,Mp', grep, wc, less), with no pipe, redirection, `;`, `&&` "
                         "or `||`. A Bash read does not lift the gate."
@@ -268,10 +291,97 @@ def _covered(ranges: list, total: int) -> bool:
     return reach >= total
 
 
-def _line_count(path: str) -> int:
+def _ranges(st: dict) -> list:
+    """The well-formed [start, end] ranges recorded so far."""
+    covered = st.get("covered")
+    return [r for r in (covered if isinstance(covered, list) else [])
+            if isinstance(r, list) and len(r) == 2 and all(isinstance(n, int) for n in r)]
+
+
+def _file_lines(path: str) -> list[str]:
     with open(path, "rb") as fh:
-        data = fh.read()
-    return data.count(b"\n") + (0 if not data or data.endswith(b"\n") else 1)
+        raw = fh.read()
+    # Read decodes a UTF-16 file by its byte-order mark; so does the guard (D8).
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        lines = raw.decode("utf-16", "replace").split("\n")
+    else:
+        lines = raw.decode("utf-8-sig", "replace").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
+def _line_list(ns: list) -> str:
+    return ("line " if len(ns) == 1 else "lines ") + ", ".join(str(n) for n in ns)
+
+
+def _long_line_advice(st: dict) -> str:
+    """How to read a line cut short -- unless the harness just refused exactly
+    that for want of room this turn, when repeating it would loop the model."""
+    n = st.get("no_room")
+    if isinstance(n, int) and not isinstance(n, bool):
+        return (f"Your allow_large Read of line {n} was refused only because there is no room "
+                "left for large reads this turn (other large reads in the same turn share it). "
+                "The line is not too large for a Read; asking again this turn is refused again. "
+                "Read it in a later turn.\n\n")
+    return ("A line too long for one Read is cut short (\"PARTIAL view\") or "
+            "refused, and then does not count. To read the rest of it, Read "
+            "that line alone with offset: <line number>, limit: 1, "
+            "allow_large: true.\n\n")
+
+
+def _told(p: Path) -> Path:
+    """Marker that the unshown note was said. A separate file, so `check` never
+    writes the gate's own state (a parallel `clear` that lifted the gate could
+    otherwise see it re-created on old coverage)."""
+    return Path(str(p) + ".told")
+
+
+def _unshown_text(st: dict) -> str:
+    ns = st.get("unshown")
+    if not isinstance(ns, list) or not ns:
+        return ""
+    return (f"{_line_list(ns).capitalize()} could not be shown: more than any Read can return. "
+            "They are counted as read; search them with Grep for specific content if you "
+            "need what they hold.")
+
+
+def _unshown_note(st: dict, p: Path) -> str:
+    """Said once: lines counted because no Read can ever return them."""
+    text = _unshown_text(st)
+    if not text:
+        return ""
+    try:
+        os.close(os.open(_told(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return ""       # already said (or cannot be recorded: say nothing rather than repeat)
+    return text + "\n\n"
+
+
+def _lift(p: Path, st: dict, event: str) -> None:
+    """Disarm; if a line was counted unshown and never said, say it now, once."""
+    p.unlink(missing_ok=True)
+    told = _told(p).exists()
+    _told(p).unlink(missing_ok=True)
+    text = _unshown_text(st)
+    if text and not told:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text + " The memory gate has lifted."}}))
+
+
+def _missing_note(st: dict) -> str:
+    """Which lines still hold the gate. Never raises: an exception in `check`
+    would let the tool through."""
+    try:
+        total = len(_file_lines(st["path"]))
+        gaps, reach = [], 0
+        for start, end in sorted(_ranges(st)) + [[total + 1, total + 1]]:
+            if start > reach + 1:
+                gaps.append(f"line {start - 1}" if start == reach + 2 else f"lines {reach + 1}-{start - 1}")
+            reach = max(reach, end)
+        more = f" and {len(gaps) - 10} more" if len(gaps) > 10 else ""
+        return f"Not yet shown in full: {', '.join(gaps[:10])}{more}.\n\n" if gaps else ""
+    except Exception:
+        return ""
 
 
 # The harness's own refusal of a too-large Read: a plain-text reply that OPENS with
@@ -297,6 +407,94 @@ def _read_was_refused(resp) -> bool:
     return isinstance(resp, str) and bool(_REFUSAL.match(resp))
 
 
+# A plain-text Read reply numbers every line of the file ("     4\tthe line"), so
+# a note the harness appends ("[Truncated: PARTIAL view ...") or a file that
+# quotes one never passes for a line (the 2026-10-01 trap above).
+_NUMBERED = re.compile(r"^\s*(\d+)[\t\u2192](.*)$")
+
+
+def _runs(ns) -> list:
+    out: list = []
+    for n in ns:
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return out
+
+
+def _shown_ranges(resp, lines: list[str], start: int, limit: int) -> list:
+    """The ranges of requested lines this reply showed to their end. Only text
+    the reply holds counts, never the request (D7)."""
+    end = min(start + limit - 1, len(lines))
+    if isinstance(resp, str):
+        hits = set()
+        for row in resp.split("\n"):
+            m = _NUMBERED.match(row)
+            if m and start <= int(m.group(1)) <= end and \
+                    m.group(2).rstrip() == lines[int(m.group(1)) - 1].rstrip():
+                hits.add(int(m.group(1)))
+        return _runs(sorted(hits))
+    if not (isinstance(resp, dict) and isinstance(resp.get("file"), dict)):
+        return []       # {}, {"type": "text"}, a file_unchanged stub: no text shown
+    content = resp["file"].get("content")
+    if not isinstance(content, str):
+        return []       # e.g. "file_unchanged": this reply showed no text
+    shown = content.removeprefix("\ufeff").split("\n")[:limit]
+    return _runs(n for n, (got, want) in enumerate(zip(shown, lines[start - 1:]), start)
+                 if got.rstrip() == want.rstrip())
+
+
+# PostToolUseFailure texts of a refused Read (Claude Code 2.1.346, 2026-12-13).
+# The line is more than ANY Read returns -- it can never be shown:
+_NO_READ_FITS = re.compile(
+    r"^\s*(?:<tool_use_error>\s*)?(?:Error:\s*)?The requested line range contains over "
+    r"([\d.]+)\s*([KMG]?B) of text, more than a read can return")
+_UNIT = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}
+# ...or it would fit, but not in the room left for large reads this turn:
+_NO_ROOM = "more than fits in the context you have left this turn"
+
+
+def _refused(p: Path, st: dict, target: str, ti: dict, err) -> None:
+    """A Read of the spill that the harness refused (PostToolUseFailure)."""
+    if not isinstance(err, str) or ti.get("allow_large") is not True:
+        return
+    try:
+        n = max(1, int(ti.get("offset") or 1))
+        if int(ti.get("limit") or 0) != 1:
+            return
+    except (TypeError, ValueError):
+        return
+    try:
+        lines = _file_lines(target)
+    except OSError:
+        p.unlink(missing_ok=True)       # FAIL-SAFE, as in `clear`
+        return
+    if n > len(lines):
+        return
+    m = _NO_READ_FITS.match(err)
+    if m:
+        # The harness names the size it refused; a line smaller than that is not it.
+        if len(lines[n - 1].encode("utf-8")) < float(m.group(1)) * _UNIT[m.group(2)]:
+            return
+        ranges = _ranges(st) + [[n, n]]
+        prior = st.get("unshown") if isinstance(st.get("unshown"), list) else []
+        prior = {x for x in prior if isinstance(x, int)}
+        st.update(covered=ranges, unshown=sorted(prior | {n}))
+        if n not in prior:
+            _told(p).unlink(missing_ok=True)    # a new line: say it (again) once
+        if _covered(ranges, len(lines)):
+            _lift(p, st, "PostToolUseFailure")
+            return
+        if st.get("no_room") == n:
+            st.pop("no_room")
+        atomic_write_json(p, st)
+        return
+    if _REFUSAL.match(err) and _NO_ROOM in err:
+        st["no_room"] = n
+        atomic_write_json(p, st)
+
+
 def clear(data: dict) -> None:
     p = _state(data.get("session_id", ""))
     if not p.exists():
@@ -317,10 +515,13 @@ def clear(data: dict) -> None:
         return
     if os.path.realpath(ti["file_path"]) != os.path.realpath(target):
         return
+    if data.get("hook_event_name") == "PostToolUseFailure":
+        _refused(p, st, target, ti, data.get("error"))
+        return      # a refused Read showed nothing
     if _read_was_refused(data.get("tool_response", "")):
         return      # the read itself was refused as too large: nothing was read
     try:
-        total = _line_count(target)
+        lines = _file_lines(target)
     except OSError:
         # The file is gone, so the gate can never be satisfied. Fail-safe:
         # a guard that bricks a session on its own state is worse (docstring).
@@ -333,11 +534,13 @@ def clear(data: dict) -> None:
         return
     if limit < 1:
         return
-    ranges = [r for r in st.get("covered", []) if isinstance(r, list) and len(r) == 2]
-    ranges.append([start, start + limit - 1])
-    if _covered(ranges, total):
-        p.unlink(missing_ok=True)
+    shown = _shown_ranges(data.get("tool_response", ""), lines, start, limit)
+    ranges = _ranges(st) + shown
+    if _covered(ranges, len(lines)):
+        _lift(p, st, "PostToolUse")
         return
+    if any(a <= st.get("no_room", 0) <= b for a, b in shown):
+        st.pop("no_room")
     st["covered"] = ranges
     atomic_write_json(p, st)
 
