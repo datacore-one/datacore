@@ -472,6 +472,26 @@ def _run_adapter(argv):
     return adapter.COMMAND_MAP[args.command](args)
 
 
+def _hook_taskledger(space, target, text, *, apply, quiet, out) -> int:
+    """A switched space: the list is compared with the task ledger's own print, never with the old ledger's last
+    print (which every switched space still holds from before the switch). A hand edit goes in through the same
+    door as the task tools, then the list is printed again."""
+    from ledger_project_org import ORG, project_space, taskledger_text
+    if _parse_print(text) == _parse_print(taskledger_text(space)):
+        if not quiet:
+            out(f"{space.name}: no hand edit in {ORG}")
+        return 0
+    if not apply:
+        saved = _save_edit(space, text)
+        out(f"REFUSED {ORG}: it has a hand edit (saved to {saved}). To put it in the task ledger run: "
+            f"python3 {LIB / 'org_readonly.py'} hook --space {space} --apply")
+        return 1
+    commit_text(space, text)
+    project_space(space)
+    out(f"{space.name}: hand edit in {ORG} written to the task ledger and the list printed again")
+    return 0
+
+
 def hook(space, *, apply=False, quiet=False, out=print) -> int:
     space = Path(space).resolve()
     if not enabled(space):
@@ -483,6 +503,9 @@ def hook(space, *, apply=False, quiet=False, out=print) -> int:
     if not target.exists():
         return 0
     text = target.read_text(encoding="utf-8")
+    import taskledger
+    if taskledger.switched(space):
+        return _hook_taskledger(space, target, text, apply=apply, quiet=quiet, out=out)
     try:
         commands, refusals, changed = plan(space, text)
     except Exception as exc:  # noqa: BLE001 - an unreadable edit is refused, never dropped

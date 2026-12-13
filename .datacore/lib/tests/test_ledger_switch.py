@@ -817,3 +817,37 @@ def test_a_hand_edit_to_a_switched_list_reaches_the_ledger_before_the_next_print
     assert any(x["title"] == "Routed capture by hand" for x in s.values())
     assert s[other]["state"] == "WAITING"
     assert "Routed capture by hand" in org.read_text()
+
+
+# --- the commit guard of a switched space compares with the task ledger's own print (9-practice, 13 Dec) ----------
+
+def _stale_old_base(space):
+    """Every switched space still holds the old ledger's last print from before the switch."""
+    from ledger.projection_state import STATE, base_document
+    (space / STATE).parent.mkdir(parents=True, exist_ok=True)
+    (space / STATE).write_text(json.dumps(base_document("* TODO A task the old ledger printed\n:PROPERTIES:\n:ID: old1\n:END:\n")))
+
+
+def test_the_guard_of_a_switched_space_ignores_the_old_ledgers_last_print(tmp_path):
+    import org_readonly
+    space, t, org = _funnel_space(tmp_path)
+    _stale_old_base(space)
+    lines = []
+    assert org_readonly.hook(space, out=lines.append) == 0, lines
+
+
+def test_the_guard_of_a_switched_space_applies_a_hand_edit_through_the_task_ledger(tmp_path, monkeypatch):
+    import org_readonly
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
+    space, t, org = _funnel_space(tmp_path)
+    _stale_old_base(space)
+    p = Path(org)
+    p.chmod(0o600)
+    p.write_text(p.read_text().replace(":DONE_WHEN: a check", ":DONE_WHEN: a better check"))
+    lines = []
+    assert org_readonly.hook(space, out=lines.append) != 0
+    assert any("--apply" in x for x in lines), lines
+    lines = []
+    assert org_readonly.hook(space, apply=True, out=lines.append) == 0, lines
+    assert L.state_of(space)[0][t]["properties"]["DONE_WHEN"] == "a better check"
+    assert org_readonly.hook(space, out=lines.append) == 0, lines
