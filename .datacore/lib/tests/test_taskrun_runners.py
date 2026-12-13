@@ -390,3 +390,18 @@ def test_the_gateway_route_is_not_offered_it_cannot_carry_the_commit_guard():
     """OpenClaw's gateway runs the agent's tools in its own server process: NIGHTSHIFT_RUN never reaches a commit
     the agent makes. Data runs through `openclaw agent exec`, a child of the runner."""
     assert "openclaw-gateway" not in R.EXECUTORS and "openclaw" in R.EXECUTORS
+
+
+def test_two_clones_with_any_remote_shape_are_one_repository_by_their_first_commit(tmp_path):
+    a = _repo(tmp_path / "a", "ssh://git@host.example:2222/org/space.git")
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.org", "PATH": __import__("os").environ["PATH"]}
+    tree = subprocess.run(["git", "-C", str(a), "mktree"], input="", capture_output=True, text=True,
+                          check=True).stdout.strip()
+    first = subprocess.run(["git", "-C", str(a), "commit-tree", tree, "-m", "first"], capture_output=True,
+                           text=True, check=True, env=env).stdout.strip()
+    subprocess.run(["git", "-C", str(a), "update-ref", "HEAD", first], check=True)
+    b = tmp_path / "b"
+    subprocess.run(["git", "clone", "-q", str(a), str(b)], check=True)
+    subprocess.run(["git", "-C", str(b), "remote", "set-url", "origin", "host.example:org/space"], check=True)
+    assert R.repository(a) == R.repository(b) and R.repository(a).startswith("root:")

@@ -302,7 +302,11 @@ def pause_reason(agent, path=None, names=None):
 
 
 def repository(space):
-    """Which repository a space is a checkout of: its origin without credentials or `.git`, else its own path."""
+    """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
+    without credentials or `.git`, else its own path."""
+    root = (git(space, "rev-list", "--max-parents=0", "HEAD") or "").split()
+    if root:
+        return "root:" + sorted(root)[0]
     url = git(space, "remote", "get-url", "origin")
     if not url:
         return str(Path(space).resolve())
