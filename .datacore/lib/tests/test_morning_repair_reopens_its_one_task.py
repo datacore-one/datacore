@@ -61,3 +61,61 @@ def test_a_cancelled_repair_task_is_still_not_refiled(tmp_path, monkeypatch):
     M.sweep()
     tasks = _tasks(space)
     assert [t["id"] for t in tasks] == [tid] and tasks[0]["state"] == "CANCELLED"
+
+
+# --- review of #488, round 2 (13 December 2026) ---------------------------------
+# On 7 December the sweep refiled two faults whose only repair task was a migrated
+# one the owner had cancelled; 14 faults were in that state on 13 December.
+
+def _migrated(space, suffix, state, **extra):
+    led = taskledger.Ledger(space, "migration@mac")
+    tid = led.append("create", f"repair-{FAULT}{suffix}", {"title": "Repair: old", "state": "TODO",
+                                                           "fault": FAULT, "assignee": "tris", **extra})["task"]
+    if state != "TODO":
+        led.set(tid, state=state)
+    return tid
+
+
+def test_a_cancelled_migrated_task_is_not_refiled(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    old = _migrated(space, "-20261125", "CANCELLED")
+    M.sweep()
+    assert [t["id"] for t in _tasks(space)] == [old]
+
+
+def test_a_done_task_beside_a_cancelled_one_files_no_third(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    _migrated(space, "-20261125", "CANCELLED")
+    led = taskledger.Ledger(space, "winston@box")
+    keyed = led.add("Repair: x", key=f"repair:{FAULT}", fault=FAULT, assignee="tris")
+    led.set(keyed, state="DONE")
+    M.sweep()
+    assert len(_tasks(space)) == 2
+
+
+def test_the_latest_closed_task_is_reopened_not_the_last_id(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    old = _migrated(space, "", "DONE")
+    led = taskledger.Ledger(space, "winston@box")
+    keyed = led.add("Repair: x", key=f"repair:{FAULT}", fault=FAULT, assignee="tris")
+    led.set(keyed, state="DONE")
+    M.sweep()
+    st = {t["id"]: t["state"] for t in _tasks(space)}
+    assert st == {old: "DONE", keyed: "TODO"}, st
+
+
+def test_a_reopened_task_starts_without_its_old_run(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    keyed = taskledger.Ledger(space, "winston@box").add("Repair: x", key=f"repair:{FAULT}", fault=FAULT,
+                                                        assignee="tris")
+    tris = taskledger.Ledger(space, "tris@hermes")
+    tris.claim(keyed)
+    tris.set(keyed, failures=2, plan="old plan", attempt="r1", waiting_for="x")
+    tris.set(keyed, state="REVIEW")
+    tris.release(keyed)
+    taskledger.Ledger(space, "gregor@mac").set(keyed, state="DONE")
+    M.sweep()
+    t = {x["id"]: x for x in _tasks(space)}[keyed]
+    assert t["state"] == "TODO"
+    assert not any(t.get(k) for k in ("failures", "plan", "attempt", "waiting_for")), t
+    assert t.get("reopened"), "the task records that it was reopened"

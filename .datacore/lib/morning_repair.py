@@ -362,11 +362,7 @@ def _repair_items() -> dict:
             return {}
         out: dict = {}
         for t in taskledger.state_of(space)[0].values():
-            key = str(t.get("key") or "")
-            # A repair migrated from the old ledger has no key but keeps its fault
-            # (repair-<fault>[-<date>]): it is the fault's task too (2026-12-13).
-            fault = key[len("repair:"):] if key.startswith("repair:") else (
-                t.get("fault") if str(t.get("id") or "").startswith("repair-") else None)
+            fault = _fault_of_task(t)
             if fault:
                 status = ("created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW")
                           else "done" if t["state"] == "DONE" else "closed")
@@ -374,6 +370,18 @@ def _repair_items() -> dict:
         return out
     except Exception:  # noqa: BLE001
         return {}
+
+
+def _fault_of_task(t: dict) -> str | None:
+    """The fault a repair task is for: its key repair:<fault>, or -- for a repair
+    migrated from the old ledger, which has no key (repair-<fault>[-<date>]) -- its
+    recorded fault (2026-12-13)."""
+    key = str(t.get("key") or "")
+    if key.startswith("repair:"):
+        return key[len("repair:"):]
+    if str(t.get("id") or "").startswith("repair-") and t.get("fault"):
+        return str(t["fault"])
+    return None
 
 
 def _open_items(existing: dict, fid: str) -> list[str]:
@@ -414,18 +422,32 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     if not taskledger.switched(space):
         f["delegation_error"] = f"{space.name} does not run on the task ledger; nowhere to file the repair"
         return ""
-    # One repair task per fault, reopened when the fault comes back (memory note
-    # ENG-2026-12-06-053): a DONE one is moved back to TODO, never filed again.
-    done = sorted(i for i, st in existing.get(f["id"], []) if st == "done")
-    if done and not any(st == "closed" for _, st in existing.get(f["id"], [])):
+    # One repair task per fault, keyed or migrated (memory note ENG-2026-12-06-053).
+    # The newest closed one decides (review of #488, round 2): DONE is reopened
+    # with a clean run; CANCELLED or DEFERRED was declined and is never refiled.
+    try:
+        closed = sorted((t for t in taskledger.state_of(space)[0].values()
+                         if _fault_of_task(t) == f["id"] and t.get("state") in ("DONE", "CANCELLED", "DEFERRED")),
+                        key=lambda t: (str(t.get("closed") or t.get("created") or ""),
+                                       str(t.get("key") or "").startswith("repair:")))
+    except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
+        f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return ""
+    if closed and closed[-1]["state"] != "DONE":
+        f["reused"] = True          # declined: the owner's no stands
+        return closed[-1]["id"]
+    if closed:
+        tid = closed[-1]["id"]
         try:
             taskledger.Ledger(space, taskledger.writer_here()).set(
-                done[-1], state="TODO", reopen=True, assignee=f["assignee"], body=body)
+                tid, state="TODO", reopen=True, assignee=f["assignee"], body=body,
+                reopened=datetime.now(timezone.utc).date().isoformat(),
+                **{k: None for k in ("failures", "plan", "waiting_for", "attempt")})
         except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
             f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
             return ""
         f["reused"] = True
-        return done[-1]
+        return tid
     # Otherwise one repair per fault, under its key; a declined one is not refiled.
     try:
         tid, _added = taskledger.Ledger(space, taskledger.writer_here()).ensure(
@@ -602,6 +624,12 @@ def _task_line(iid: str, who: str) -> str:
         return f"the repair task was closed ({state}) but the check still fails"
     if task.get("holder"):
         return f"in repair: {_actor(task['holder'])} is on it"
+    if task.get("attempt"):  # the runner holds it for a person until `attempt` is cleared
+        who_ran = _actor(task.get("worker")) or who
+        return (f"held for you: {who_ran}'s last run ended without a result ({task['attempt']}); "
+                "clear it to let the runner try again")
+    if task.get("reopened") and task.get("worker"):
+        return f"reopened: the fault came back after {_actor(task['worker'])}'s fix"
     if task.get("worker"):
         return f"{_actor(task['worker'])} tried and let it go; nobody holds it now"
     return f"assigned to {who}; nobody has picked it up yet"

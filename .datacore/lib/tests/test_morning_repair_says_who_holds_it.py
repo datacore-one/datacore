@@ -51,6 +51,10 @@ def _task(**kw):
      "waiting for: approval: a person sets APPROVED_BY on the plan"),
     (_task(state="CANCELLED"), "the repair task was closed (CANCELLED) but the check still fails"),
     (_task(state="DONE", worker="miles@dayshift"), "the repair task was closed (DONE) but the check still fails"),
+    # review round 2: a task the runner holds for a person, and one reopened after a fix
+    (_task(worker="miles@dayshift", attempt="interrupted"),
+     "held for you: miles's last run ended without a result (interrupted); clear it to let the runner try again"),
+    (_task(worker="miles@dayshift", reopened="2026-12-13"), "reopened: the fault came back after miles's fix"),
 ])
 def test_the_line_follows_the_task_in_the_ledger(monkeypatch, task, expected):
     monkeypatch.setattr(M, "_repair_task", lambda iid: ("found", task))
