@@ -389,3 +389,37 @@ def test_only_jobs_in_the_list_are_judged(tmp_path, space, monkeypatch):
     write(tmp_path / "state" / "morning-repair" / "2026-12-06.json", json.dumps({"findings": [{"id": "unit-x"}]}))
     out = run([], space)
     assert out["lines"] == ["OK 0 jobs 0 failing 0 filed 0 closed"] and repairs(space) == [] and verdicts(space) == []
+
+
+# ---- real-data cases found at step 8 (dry runs on every machine, 13 December) ------------------
+
+def _switched(p, on=True):
+    (p / ".git").mkdir(parents=True, exist_ok=True)
+    (p / ".datacore").mkdir(parents=True, exist_ok=True)
+    if on:
+        (p / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    return p
+
+
+def test_the_space_is_the_system_space_when_it_runs_the_ledger_else_the_first_that_does(tmp_path):
+    """On the pods the system role is unset and resolves to 0-personal (hermes, plur-claw, 13 Dec):
+    verdicts and repairs go where the old check wrote them, the first space on the task ledger."""
+    root = tmp_path / "Data"
+    _switched(root / "0-personal", on=False)
+    first = _switched(root / "1-datacore")
+    _switched(root / "2-plur")
+    assert J.home_space(root, "0-personal") == first
+    system = _switched(root / "3-system")
+    assert J.home_space(root, "3-system") == system
+    assert J.home_space(tmp_path / "empty", "0-personal") is None
+
+
+def test_the_job_list_beside_the_code_is_the_default_and_a_local_list_given_is_laid_over_it(tmp_path):
+    """Runner checkouts (~/.datacore/v2-runner) run code beside their own job list, and the Mac's old
+    default was manifest.local.yaml itself: given that file, the tracked list is still the base."""
+    assert J.LIB == Path(J.__file__).resolve().parent
+    tracked, local = tmp_path / "manifest.yaml", tmp_path / "manifest.local.yaml"
+    tracked.write_text("jobs:\n- {name: a, machine: box, artifacts: [{path: /x}]}\n")
+    local.write_text("jobs:\n- {name: b, machine: box, artifacts: [{path: /y}]}\n")
+    assert [j["name"] for j in J.load_list(local)[0]] == ["a", "b"]
+    assert [j["name"] for j in J.load_list(tracked)[0]] == ["a", "b"]

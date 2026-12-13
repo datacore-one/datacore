@@ -23,9 +23,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
-_lib = ROOT / ".datacore" / "lib"
-if (_lib / "taskledger.py").exists():
-    sys.path.append(str(_lib))  # last: never shadows anything
+LIB = Path(__file__).resolve().parent  # the code's own checkout: a runner checkout runs its own job list
 import taskledger as L  # noqa: E402
 
 SELF = Path(__file__).resolve()
@@ -68,6 +66,22 @@ def load(tracked, local=None):
         else:
             jobs.append(j)
     return jobs, ignored
+
+
+def load_list(path):
+    """The job list named by `path` (tracked or local): the tracked list beside it, the local one laid over."""
+    tracked = Path(path).with_name("manifest.yaml")
+    return load(tracked, tracked.with_name("manifest.local.yaml"))
+
+
+def home_space(root, system):
+    """Where verdicts and repairs go: the system space when it runs the task ledger, else the first space
+    under `root` that does (the pods have no system role); None when there is none."""
+    def ok(c):
+        return (c / ".git").exists() and L.switched(c)
+    if system and ok(Path(root) / system):
+        return Path(root) / system
+    return next((c for c in sorted(Path(root).glob("[0-9]*-*")) if ok(c)), None)
 
 
 def contract(job):
@@ -334,14 +348,14 @@ def main(argv=None):
     for name in ("run", "check"):
         p = sub.add_parser(name)
         p.add_argument("--machine", required=True)
-        p.add_argument("--manifest", default=str(_lib / "jobs" / "manifest.yaml"))
+        p.add_argument("--manifest", default=str(LIB / "jobs" / "manifest.yaml"))
     sub.choices["run"].add_argument("--space")
     sub.choices["run"].add_argument("--dry", action="store_true")
     for flag in ("--job", "--contract"):
         sub.choices["check"].add_argument(flag, required=True)
     sub.choices["check"].add_argument("--task")
     a = ap.parse_args(argv)
-    jobs, ignored = load(a.manifest, Path(a.manifest).with_name("manifest.local.yaml"))
+    jobs, ignored = load_list(a.manifest)
     roster = LiveRoster()
     if a.cmd == "check":
         def pr_open():
@@ -351,8 +365,10 @@ def main(argv=None):
         return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
                             pr_open=pr_open if a.task else None)
     import spaces
-    space = Path(a.space) if a.space else ROOT / spaces.space_for("system", ROOT, "0-personal")
-    out = run(jobs, a.machine, space, roster, join=join_record(), dry=a.dry)
+    space = Path(a.space) if a.space else home_space(ROOT, spaces.space_for("system", ROOT, "0-personal"))
+    if space is None:
+        ignored.append(f"no space under {ROOT} runs the task ledger: verdicts and repairs not recorded")
+    out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
     return 1 if out["failing"] else 0
 
