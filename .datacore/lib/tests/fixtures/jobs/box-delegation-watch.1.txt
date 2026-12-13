@@ -1,0 +1,4 @@
+delegation compare 2026-12-13T09:21:12+00:00: 11 spaces, 727 explained differences, 0 unexplained
+explained by class: {'new_kind': 6, 'waiting_is_the_owners_list': 1, 'who_lists_agent_work_only': 720}
+explained (waiting_is_the_owners_list) findings 1-datafund: only old: no_assignee 27aa1a34-8131-4b97-9e90-bd88a843c8e8
+explained (new_kind) findings 2-datacore: only new: held delegation-canary-2026-12-08T0415

@@ -266,16 +266,20 @@ def outcome_lines(m: dict, lists: dict) -> list[str]:
     return [a, b]
 
 
-def ledger_spaces(root) -> list[Path]:
-    """Every space under `root` on the task ledger (its marker says `taskledger`)."""
+def ledger_spaces(root, switched=True) -> list[Path]:
+    """Every space under `root` on the task ledger (its marker says `taskledger`). With switched=False, only those
+    not switched to delegation.py (its own marker, fat-loss step 11): this module's scheduled commands leave a
+    switched space to the new code. The default stays every space for the Hermes plugin copy deployed by hand."""
     import taskledger
-    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and taskledger.switched(p)]
+    from delegation import on
+    return [p for p in sorted(Path(root).glob("[0-9]*-*"))
+            if p.is_dir() and taskledger.switched(p) and (switched or not on(p))]
 
 
-def states(root) -> tuple[dict, dict]:
+def states(root, switched=True) -> tuple[dict, dict]:
     """({space name: its tasks}, {space name: why its read failed}) for every task-ledger space."""
     out, errors = {}, {}
-    for space in ledger_spaces(root):
+    for space in ledger_spaces(root, switched):
         try:
             out[space.name] = LedgerTasks(space)
         except Exception as exc:  # noqa: BLE001 -- named, never skipped silently
@@ -613,14 +617,16 @@ def _send_owner(text: str) -> bool:
     return r.returncode == 0
 
 
-def alert(found: list[dict], *, state_path=DEFAULT_STATE, send: Callable[[str], bool] | None = None) -> dict:
-    """One message for the new gaps, one for those that cleared. {alerted, cleared, unsent}."""
+def alert(found: list[dict], *, state_path=DEFAULT_STATE, send: Callable[[str], bool] | None = None,
+          read=None) -> dict:
+    """One message for the new gaps, one for those that cleared. Only a space read on this run can clear (a space
+    switched to delegation.py is no longer read here, delegation review 13 December). {alerted, cleared, unsent}."""
     send = send or _send_default
     st = _load(state_path)
     open_ = st.get("open") or {}
     now = {_key(g): g for g in found}
     new = [g for k, g in now.items() if k not in open_]
-    gone = [k for k in open_ if k not in now]
+    gone = [k for k in open_ if k not in now and (read is None or k.split("/", 1)[0] in read)]
     alerted, cleared, unsent = [], [], []
     if new:
         if send(_message(new)):
@@ -852,13 +858,13 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "who":
-        folded, errors = states(a.root)
+        folded, errors = states(a.root, switched=False)
         rows = who_has_what(folded, now_ms=int(time.time() * 1000))
         paused = pauses(a.root)
         print(json.dumps({"errors": errors, "open": rows, "paused": paused}, sort_keys=True) if a.json
               else who_text(rows, errors, pauses=paused))
         return 1 if errors else 0
-    folded, errors = states(a.root)
+    folded, errors = states(a.root, switched=False)
     now_ms = int(time.time() * 1000)
     if a.cmd == "outcomes":
         m = outcomes(folded, now_ms=now_ms, days=a.days)
@@ -885,16 +891,42 @@ def main(argv=None) -> int:
             result = alert(found, state_path=st, send=lambda t: print("WOULD SEND:\n" + t) or True)
     else:
         if refresh_open_requests(a.root, folded):
-            folded, errors = states(a.root)
+            folded, errors = states(a.root, switched=False)
             found = [g for name, state in folded.items() for g in gaps_in(name, state, now_ms=now_ms)]
         _save(a.artifact, {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                            "errors": errors, "gaps": found,
                            "line": briefing_line(found, errors) + " " + requests_line(folded)})
-        result = alert(found, state_path=a.state)
+        result = alert(found, state_path=a.state, read=set(folded))
         result.update({f"requests_{k}": v for k, v in report_requests(folded, pauses=pauses(a.root)).items()})
     summary = {"gaps": len(found), "errors": errors, **{k: len(v) for k, v in result.items()}}
     print(json.dumps({**summary, **result, "list": found} if a.json else summary, sort_keys=True))
-    return 1 if errors else 0
+    new = 0 if a.dry_run else switched_side(a.root)
+    return 1 if errors or new else 0
+
+
+def switched_side(root) -> int:
+    """Spaces switched to delegation.py (fat-loss step 11) are checked by it, from this scheduled line, until the
+    pod schedule names delegation.py itself; the first run of each day also runs the side-by-side comparison."""
+    import delegation
+    import delegation_compare
+    if not delegation.spaces(root):
+        return 0
+    if not (delegation.STATE_DIR / "delegation.json").exists() and DEFAULT_STATE.exists():
+        # The switch: what the old watcher told is carried over first, or every standing gap and finished request
+        # is told again (delegation review, 13 December).
+        if delegation_compare.main(["migrate", "--old-dir", str(DEFAULT_STATE.parent)]):
+            return 1
+    rc = 0
+    done = delegation.STATE_DIR / "delegation-compare" / f"{delegation.iso(time.time())[:10]}.ran"
+    if not done.exists():  # before the check, so the check's summary stays the log's last line
+        try:
+            rc = delegation_compare.main(["daily", "--root", str(root)])
+        except Exception as exc:  # noqa: BLE001 -- the day's comparison failed; said, and tried again tomorrow
+            print(f"delegation compare failed: {type(exc).__name__}: {exc}")
+            rc = 1
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_text("")
+    return delegation.main(["check", "--root", str(root)]) or rc
 
 
 if __name__ == "__main__":
