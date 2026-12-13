@@ -162,6 +162,14 @@ def writer_here(actor=None):
     return actor if "@" in actor else f"{actor}@{socket.gethostname().split('.')[0].lower()}"
 
 
+def _fenced(repo):
+    """Refuse a write under $DATACORE_LEDGER_WRITE_FENCE. Only the test suite sets it, to the real installation;
+    the processes a test starts inherit it."""
+    for root in filter(None, os.environ.get("DATACORE_LEDGER_WRITE_FENCE", "").split(os.pathsep)):
+        if Path(repo).resolve().is_relative_to(Path(root).resolve()):
+            raise PermissionError(f"{repo} is inside the fenced installation {root}: a test writes into its own space")
+
+
 @contextlib.contextmanager
 def _locked(path):
     """One writer file is appended by one process at a time on this host (review B1: concurrent appends broke the
@@ -387,6 +395,7 @@ class Ledger:
     def append(self, kind, task, data, event_id=None):
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
+        _fenced(self.repo)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with _locked(self.path):
             text = self.path.read_text() if self.path.exists() else ""
@@ -431,6 +440,7 @@ class Log:
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     def write(self, kind, data, task=None, ref=None):
+        _fenced(self.repo)
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)

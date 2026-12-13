@@ -10,7 +10,6 @@ import pytest
 import git_relay
 import knowledge_commit as knowledge
 from publication_manifest import PublicationManifest
-import resolve_ledger_conflicts as resolver
 import resolve_cadence_log_conflict as cadence
 
 
@@ -50,42 +49,6 @@ def conflict(repo, name, base, ours, theirs, style='merge'):
     git(repo, 'config', 'merge.conflictStyle', style)
     assert git(repo, 'merge', '--no-edit', 'incoming', check=False).returncode == 1
     return path
-
-
-@pytest.mark.parametrize('name', ['record.org', 'settings.yaml', 'notes/name\nwith-newline.md'])
-def test_unknown_conflicts_and_unrelated_index_are_preserved(repo, name):
-    path = conflict(repo, name, 'base\n', 'ours\n', 'theirs\n')
-    (repo / 'unrelated.txt').write_text('private draft')
-    git(repo, 'add', 'unrelated.txt')
-    before, index, head = path.read_bytes(), git(repo, 'ls-files', '-s', '-z').stdout, git(repo, 'rev-parse', 'HEAD').stdout
-    assert resolver.main([str(repo)]) == 1
-    assert path.read_bytes() == before
-    assert git(repo, 'ls-files', '-s', '-z').stdout == index
-    assert git(repo, 'rev-parse', 'HEAD').stdout == head
-
-
-def ledger(*values):
-    from ledger.events import Event, body_dict, compute_hash, to_line
-    rows = []; previous = 'GENESIS'
-    for seq, value in enumerate(values):
-        body = body_dict(seq, f'{seq+1000:013d}:000000:agent', 'agent', 'item.create', {'id': value}, previous)
-        previous = compute_hash(body)
-        rows.append(to_line(Event(**body, hash=previous, sig='')))
-    return '\n'.join(rows) + '\n'
-
-
-def test_ledger_fork_cannot_be_staged_or_committed(repo):
-    path = conflict(repo, '.datacore/events/agent.jsonl', ledger('base'), ledger('base', 'ours'), ledger('base', 'theirs'))
-    before, index = path.read_bytes(), git(repo, 'ls-files', '-u').stdout
-    assert resolver.main([str(repo)]) == 1
-    assert path.read_bytes() == before and git(repo, 'ls-files', '-u').stdout == index
-
-
-def test_prefix_resolution_rejects_changed_working_content():
-    short, long = ledger('base'), ledger('base', 'more')
-    assert resolver.prefix_resolution(short, long, long) == long
-    with pytest.raises(resolver.ForkError):
-        resolver.prefix_resolution(short, long, ledger('base', 'manual-edit'))
 
 
 @pytest.mark.parametrize('style', ['merge', 'diff3', 'zdiff3'])
@@ -748,7 +711,9 @@ def test_relay_preserves_forked_history_without_reset_or_push(repo, monkeypatch,
 
 
 def test_relay_integrity_does_not_ignore_malformed_records(repo):
-    path = repo / '.datacore/events/agent.jsonl'; path.parent.mkdir(parents=True)
+    (repo / '.datacore').mkdir(exist_ok=True)
+    (repo / '.datacore/ledger-phase').write_text('taskledger\n')   # the space runs on the task ledger
+    path = repo / 'ledger/agent@host.jsonl'; path.parent.mkdir(parents=True)
     path.write_text('{malformed}\n')
     assert git_relay.ledger_forks(repo)
 

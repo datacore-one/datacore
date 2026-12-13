@@ -275,7 +275,7 @@ Generated from `registry/hooks.yaml`, 2026-11-14.
 
 ### Agent lifecycle
 
-Run by `lib/hooks.py`, declared by DIP-0016, used today by the nightshift runner (`modules/nightshift/lib/run.py`). Phases: `pre`, `validate`, `post`, `on_error`. The registry names them `pre_execution`, `validation`, `post_execution` and `error`.
+Run by `lib/hooks.py`, declared by DIP-0016, used by nothing since the old overnight runner was deleted (7 December 2026). Phases: `pre`, `validate`, `post`, `on_error`. The registry names them `pre_execution`, `validation`, `post_execution` and `error`.
 
 ### Ledger-event subscribers
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise installed MCP Python helpers against disposable signed data."""
+"""Exercise installed MCP Python helpers against disposable task-ledger data."""
 from __future__ import annotations
 
-import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +10,7 @@ import tempfile
 
 LIBRARY = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIBRARY))
-from ledger.log import EventLog  # noqa: E402
+import taskledger  # noqa: E402
 
 
 def verify() -> dict[str, str]:
@@ -21,10 +20,11 @@ def verify() -> dict[str, str]:
         (space / '.datacore').mkdir(parents=True)
         marker = space / '.datacore/config.yaml'
         marker.write_text('space: {name: self, type: personal}\n')
-        registry = root / '.datacore/keys/registry.yaml'
-        log = EventLog(space, 'fixture', sign=True, keys_dir=root / 'private-keys',
-                       registry_path=registry)
-        log.append('item.create', {'id': 'fixture-task', 'title': 'Synthetic retained task'})
+        (space / taskledger.MARKER).write_text('taskledger\n')
+        ledger = taskledger.Ledger(space, 'fixture@runtime')
+        ledger.add('Synthetic retained task')
+        ledger.add('Synthetic second task')
+        path = ledger.path
 
         def invoke(helper: str, *, returncode: int = 0) -> dict:
             result = subprocess.run([sys.executable, '-I', str(LIBRARY / helper),
@@ -39,28 +39,18 @@ def verify() -> dict[str, str]:
         assert first['ok'] is True and first['spaces_verified'] == 1
         # Each observation is a fresh interpreter reading the durable result.
         assert invoke('ledger_health.py') == first
-        with log.path.open('rb') as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            busy = invoke('ledger_health.py')
-            assert busy['ok'] is None and busy['spaces_unverified'] == 1
-        assert invoke('ledger_health.py')['ok'] is True
-        saved_registry = registry.read_bytes()
-        registry.rename(root / 'preserved-registry.yaml')
-        assert invoke('ledger_health.py')['ok'] is None
-        registry.write_bytes(saved_registry)
-        original = log.path.read_bytes()
-        log.path.write_bytes(original.replace(b'Synthetic', b'Corrupted'))
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b'Synthetic retained', b'Corrupted retained'))
         corrupt = invoke('ledger_health.py')
         assert corrupt['ok'] is False and corrupt['spaces_broken'] == 1
         assert 'Corrupted' not in json.dumps(corrupt)
-        log.path.write_bytes(original)
+        path.write_bytes(original)
         assert invoke('ledger_health.py')['ok'] is True
         marker.write_text('space: [invalid]\n')
         assert invoke('space_catalog.py', returncode=1) == {
             'version': 1, 'error': 'discovery-unverified'}
-    return {name: 'PASS' for name in ('canonical_discovery', 'signed_ledger',
-            'fresh_process_retrieval', 'busy_writer', 'missing_verification_key',
-            'tampered_data', 'preserved_recovery', 'invalid_identity_refusal')}
+    return {name: 'PASS' for name in ('canonical_discovery', 'task_ledger',
+            'fresh_process_retrieval', 'tampered_data', 'preserved_recovery', 'invalid_identity_refusal')}
 
 
 if __name__ == '__main__':

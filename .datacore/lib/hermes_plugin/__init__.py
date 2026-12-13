@@ -794,9 +794,7 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
     if not _lib():
         return "Refused: the fleet lib is not on this host."
     try:
-        from ledger.events import EVENT_TYPES  # noqa: PLC0415
-        from ledger.log import EventLog  # noqa: PLC0415
-        from ledger.policy import guarded_append  # noqa: PLC0415
+        import taskledger  # noqa: PLC0415
         from spaces import discover_spaces  # noqa: PLC0415
     except Exception as exc:  # noqa: BLE001
         return f"Refused: the ledger library did not import ({type(exc).__name__})."
@@ -816,16 +814,16 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
     if not etype and isinstance(payload, dict):
         # The type under another common name (2026-11-08: ten refusals in a row).
         for alias in ("event_type", "event", "kind"):
-            if str(payload.get(alias) or "") in EVENT_TYPES:
+            if str(payload.get(alias) or "").startswith("item."):
                 payload = dict(payload)
                 etype = str(payload.pop(alias))
                 break
     if not etype and isinstance(payload, dict) and any(
             payload.get(k) for k in ("assignee", "asked_by", "route", "done_when")):
         etype = "item.create"  # a delegation-shaped payload with no type
-    if etype not in EVENT_TYPES:
-        return (f"Refused: {etype!r} is not a declared event type. "
-                f"Known: {', '.join(sorted(EVENT_TYPES))}. To delegate, file: {_example()}")
+    if etype != "item.create":  # the task ledger (DIP-0034): a delegation is the one thing filed here
+        return (f"Refused: {etype!r} is not a declared event type here: only a delegation (item.create) can be "
+                f"filed; change a task with the task tools. To delegate, file: {_example()}")
     if not isinstance(payload, dict) or not payload:
         return f"Refused: payload must be a non-empty object, e.g. {_example()}"
     try:
@@ -884,49 +882,36 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
             why = None
         if why:
             return f"Refused: nothing was filed. {why[0].upper() + why[1:]} Fix the check and file it again."
-    import taskledger  # noqa: PLC0415
-    if taskledger.switched(space_dir):  # phase E: a delegation is a create in the task ledger, under this host's writer
-        if etype != "item.create":
-            return (f"Refused: {space} runs on the task ledger; only a delegation (item.create) can be filed here. "
-                    "Change a task with the task tools.")
-        try:
-            # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
-            allowed = ("title", "assignee", "check", "done_when", "asked_by", "route", "body", "scheduled",
-                       "deadline", "tags", "priority", "runner", "spec", "requested_by", "hops")
-            data = {k: v for k, v in payload.items() if k in allowed and v not in (None, "")}
-            data.setdefault("state", "TODO")
-            if data.get("done_when"):
-                data["properties"] = {**(data.get("properties") or {}), "DONE_WHEN": data.pop("done_when")}
-            led = taskledger.Ledger(space_dir, taskledger.writer_here(ident["actor"]))
-            ev = led.append("create", payload["id"], taskledger.dates(data))
-        except Exception as exc:  # noqa: BLE001
-            return f"Ledger append failed: {type(exc).__name__}: {exc}"
-        _publish_soon(space_dir)
-        return f"appended item.create to {space} as {led.writer} (n={ev['n']}) item id {payload['id']}"
+    if not taskledger.switched(space_dir):
+        return (f"Refused: nothing was filed; {space} is not on the task ledger, so no runner would pick the "
+                f"delegation up. File it in a space on the task ledger, e.g. {_example()}")
+    # A delegation is a create in the task ledger, under this host's writer.
     try:
-        # No actor argument by design: it comes from the registry, never the model.
-        ev = guarded_append(EventLog(space_dir=space_dir, actor=ident["actor"]), etype, payload)
+        # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
+        allowed = ("title", "assignee", "check", "done_when", "asked_by", "route", "body", "scheduled",
+                   "deadline", "tags", "priority", "runner", "spec", "requested_by", "hops")
+        data = {k: v for k, v in payload.items() if k in allowed and v not in (None, "")}
+        data.setdefault("state", "TODO")
+        if data.get("done_when"):
+            data["properties"] = {**(data.get("properties") or {}), "DONE_WHEN": data.pop("done_when")}
+        led = taskledger.Ledger(space_dir, taskledger.writer_here(ident["actor"]))
+        ev = led.append("create", payload["id"], taskledger.dates(data))
     except Exception as exc:  # noqa: BLE001
         return f"Ledger append failed: {type(exc).__name__}: {exc}"
-    if etype == "item.create":
-        _publish_soon(space_dir)
-    done = (f"appended {etype} to {space} as {ident['actor']} "
-            f"(seq={getattr(ev, 'seq', '?')} hash={str(getattr(ev, 'hash', ''))[:12]})")
-    if etype == "item.create":
-        done += f" item id {payload['id']}"
-    if etype == "item.create":
-        # Issue #296 (2026-11-06): "Tris has it" was said while Tris's claiming
-        # was paused for lack of credit. Filed regardless; the reply says so.
-        try:
-            import delegation_watch as dw  # noqa: PLC0415
-            who = payload.get("assignee") or payload.get("runner")
-            p = dw.pauses(root).get(who) if who else None
-            if p:
-                done += (f"\nNOTE: {dw.pause_text(who, p)} Tell the founder it is filed for "
-                         f"{dw._person(who)} but cannot start until then; do not say "
-                         f"{dw._person(who)} has it.")
-        except Exception:  # noqa: BLE001 -- the note never fails a filing
-            pass
+    _publish_soon(space_dir)
+    done = f"appended item.create to {space} as {led.writer} (n={ev['n']}) item id {payload['id']}"
+    # Issue #296 (2026-11-06): "Tris has it" was said while Tris's claiming
+    # was paused for lack of credit. Filed regardless; the reply says so.
+    try:
+        import delegation_watch as dw  # noqa: PLC0415
+        who = payload.get("assignee") or payload.get("runner")
+        p = dw.pauses(root).get(who) if who else None
+        if p:
+            done += (f"\nNOTE: {dw.pause_text(who, p)} Tell the founder it is filed for "
+                     f"{dw._person(who)} but cannot start until then; do not say "
+                     f"{dw._person(who)} has it.")
+    except Exception:  # noqa: BLE001 -- the note never fails a filing
+        pass
     return done
 
 # ── Approval button presses (owner decision 2026-09-27) ─────────────────────

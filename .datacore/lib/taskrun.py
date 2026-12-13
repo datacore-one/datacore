@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 import taskledger as L
+from delegation_requirements import human_only_reason
 
 OPEN = ("TODO", "NEXT")
 PRIORITY = {"A": 0, "B": 1, "C": 2}
@@ -75,6 +76,17 @@ def readable(state, refused):
     return out
 
 
+def for_agents(tasks, refused):
+    """Without the open work no agent is ever given: cap table, equity, co-founder (promise MEM-05)."""
+    out = []
+    for t in tasks:
+        if human_only_reason(str(t.get("title")), str(t.get("body") or "")):
+            refused.append(t["id"])
+        else:
+            out.append(t)
+    return out
+
+
 OLD_RUNNER = "nightshift"  # the old name of the agent's hourly run, which taskrun replaces
 
 
@@ -86,8 +98,9 @@ def is_mine(t, agent):
 
 def query(state, agent, today, refused=None):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
-    return sorted((t for t in readable(state, [] if refused is None else refused)
-                   if is_mine(t, agent) and free(t, today)), key=order)
+    refused = [] if refused is None else refused
+    return sorted(for_agents([t for t in readable(state, refused) if is_mine(t, agent) and free(t, today)], refused),
+                  key=order)
 
 
 def safe(is_person):
@@ -198,12 +211,12 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     return approved_at is not None and approved_at >= changed_at
 
 
-def adoptable(state, events, today, is_person):
+def adoptable(state, events, today, is_person, refused=None):
     """Open AI tasks nobody is assigned to, with a SURFACE and a DONE_WHEN, approved, naming no runner."""
-    return sorted((t for t in readable(state, [])
-                   if free(t, today) and not t.get("assignee") and not t.get("runner") and "AI" in tags_of(t)
-                   and prop(t, "surface") and prop(t, "done_when") and approved(events, t["id"], is_person)),
-                  key=order)
+    found = [t for t in readable(state, [])
+             if free(t, today) and not t.get("assignee") and not t.get("runner") and "AI" in tags_of(t)
+             and prop(t, "surface") and prop(t, "done_when") and approved(events, t["id"], is_person)]
+    return sorted(for_agents(found, [] if refused is None else refused), key=order)
 
 
 def roster():
@@ -479,10 +492,13 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
                 state, events = L.state_of(space)[0], L.load(space)[0]
                 mine = [t for t in readable(state, []) if is_mine(t, agent) and t["state"] in OPEN]
-                for t in adoptable(state, events, today, is_person)[:max(limit - len(mine), 0)]:
+                refused = []
+                for t in adoptable(state, events, today, is_person, refused)[:max(limit - len(mine), 0)]:
                     L.Ledger(space, writer).set(t["id"], assignee=agent)
                     rec["adopted"].append(t["id"])
                     where[t["id"]] = str(space)
+                rec["refused"] += refused
+                where.update({tid: str(space) for tid in refused})
             picked = []
             for space in live:
                 refused = []

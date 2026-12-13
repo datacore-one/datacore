@@ -114,7 +114,7 @@ def test_dup_ids_never_reassigns_an_id_in_a_generated_next_actions(env, monkeypa
     sp = root / "1-gen"
     (sp / "org").mkdir(parents=True)
     (sp / ".datacore").mkdir()
-    (sp / ".datacore" / "ledger-phase").write_text("1\n")
+    (sp / ".datacore" / "ledger-phase").write_text("taskledger\n")
     (sp / "org" / "next_actions.org").write_text(
         _task("Projected capture heading long enough", shared)
         + _task("Projected task also held elsewhere", cross))
@@ -140,36 +140,3 @@ def test_dup_ids_still_reassigns_in_a_phase0_space(env, monkeypatch):
 
     actions = task_cleanup.plan_dup_ids(task_cleanup.scan())
     assert [a["file"] for a in actions] == ["1-authored/org/inbox.org"], actions
-
-
-# ----------------------------------------------------------------------- G7
-
-def test_header_copy_first_write_refuses_a_racing_writer(env, monkeypatch):
-    import ledger_project_org as lpo
-    import org_transaction as tx
-
-    space = env / "5-hdr"
-    (space / "org").mkdir(parents=True)
-    (space / ".datacore").mkdir()
-    target = space / "org" / "next_actions.org"
-    target.write_text("#+TITLE: Next\n* TODO x\n")
-    copy = space / lpo.HEADER_COPY
-
-    real_write = lpo.write_org_text
-
-    def racing_write(path, text):
-        # A competitor creates the copy after the existence check and
-        # before our write reaches the transaction.
-        if Path(path) == copy and not copy.exists():
-            copy.write_text("#+TITLE: Someone else's header\n")
-        return real_write(path, text)
-
-    monkeypatch.setattr(lpo, "write_org_text", racing_write)
-
-    @tx.serialized
-    def run():
-        return lpo._with_org_header(space, target, "* TODO y\n", remember=True)
-
-    with pytest.raises(tx.RecoveryRequired):
-        run()
-    assert copy.read_text() == "#+TITLE: Someone else's header\n"

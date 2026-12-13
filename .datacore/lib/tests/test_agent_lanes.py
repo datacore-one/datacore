@@ -7,16 +7,16 @@ the period is spent (task W5).
     priority id the owner mapped to a lane. An item with no such
     marker is in no other agent's lane (who may take it is the dispatcher's
     rule: addressed items only);
-  * the budget is a number of claims per period, counted from the ledger's
-    `item.claim` events across every space, by every writer the principal owns;
+  * the budget is a number of claims per period, counted from the task
+    ledger's claims across every space, by every writer the principal owns;
   * budgets and lanes live in ONE file the owner edits,
     `.datacore/config/agent_lanes.yaml`, shipped conservative;
-  * claim_gate.check_claim -- the gate every ledger claim passes -- applies it.
+  * since the old ledger was deleted (6 December 2026) no claimer applies it
+    (claim_gate.check_claim went with the old ledger's write gate).
 """
 from __future__ import annotations
 
 import datetime as dt
-import types
 from pathlib import Path
 
 import pytest
@@ -131,64 +131,31 @@ def test_each_agent_stops_when_its_budget_for_the_period_is_spent(lanes, agent, 
     assert not ok and "budget" in why and f"{budget}" in why
 
 
-class _Ev(types.SimpleNamespace):
-    pass
+def _ledger(space, writer, events):
+    """A writer's task-ledger file in `space`: one create, then (kind, when) events on that task."""
+    import taskledger
+    clock = iter([NOW.isoformat()] + [w.isoformat() for _k, w in events])
+    led = taskledger.Ledger(space, writer, clock=lambda: next(clock))
+    task = led.add("some work")
+    for kind, _when in events:
+        led.claim(task) if kind == "claim" else led.set(task, priority="A")
 
 
-def _ev(actor, kind, when):
-    return _Ev(actor=actor, type=kind, hlc=f"{int(when.timestamp() * 1000)}.0000.{actor}")
-
-
-def test_the_budget_counts_ledger_claims_of_every_writer_across_spaces_this_period(lanes, tmp_path,
-                                                                                    monkeypatch):
-    """Counted from each space's writer logs: the principal's own log, its
-    alias's log and the alias's run-branch log; other writers' logs, other
-    event types and claims before the period are not counted."""
-    import ledger.log
+def test_the_budget_counts_ledger_claims_of_every_writer_across_spaces_this_period(lanes, tmp_path):
+    """Counted from each space's task ledger: the principal's own writers and its alias's, on any machine;
+    other writers' claims, other event types and claims before the period are not counted."""
     root = tmp_path / "root"
     yesterday = NOW - dt.timedelta(days=1)
-    logs = {
-        ("1-alpha", "miles"): [_ev("miles", "item.claim", NOW), _ev("miles", "item.create", NOW),
-                               _ev("miles", "item.claim", yesterday)],
-        ("1-alpha", "nightshift"): [_ev("nightshift", "item.claim", NOW)],
-        ("1-alpha", "tris"): [_ev("tris", "item.claim", NOW)],
-        ("2-beta", "nightshift-run-2026-10-23"): [_ev("nightshift-run-2026-10-23", "item.claim",
-                                                      NOW - dt.timedelta(hours=3))],
-        ("2-beta", "data"): [_ev("data", "item.claim", NOW)],
-    }
-    for space, writer in logs:
-        d = root / space / ".datacore" / "events"
-        d.mkdir(parents=True, exist_ok=True)
-        (d / f"{writer}.jsonl").write_text("{}\n")
-    read = []
-
-    def parse(raw, path):
-        read.append(path.stem)
-        return logs[(path.parents[2].name, path.stem)], len(raw)
-    monkeypatch.setattr(ledger.log, "_parse_log_bytes", parse)
+    _ledger(root / "1-alpha", "miles@box", [("claim", NOW), ("set", NOW), ("claim", yesterday)])
+    _ledger(root / "1-alpha", "nightshift@dayshift", [("claim", NOW)])
+    _ledger(root / "1-alpha", "tris@hermes", [("claim", NOW)])
+    _ledger(root / "2-beta", "nightshift@box", [("claim", NOW - dt.timedelta(hours=3))])
+    _ledger(root / "2-beta", "data@claw", [("claim", NOW)])
     assert agent_lanes.claims_in_period("miles", root=root, now=NOW) == 3
-    assert "tris" not in read and "data" not in read, read
     assert agent_lanes.claims_in_period("tris", root=root, now=NOW) == 1
     ok, why = agent_lanes.check_lane("miles", {"id": "x", "assignee": "miles"}, root=root, now=NOW)
     assert not ok and "3 of 3" in why
     assert agent_lanes.check_lane("tris", {"id": "x", "assignee": "tris"}, root=root, now=NOW)[0]
-
-
-def test_claim_gate_applies_the_lane_and_the_budget(lanes, tmp_path, monkeypatch):
-    import claim_gate
-    monkeypatch.setattr(agent_lanes, "claims_in_period", lambda *a, **k: 0)
-    policy = types.SimpleNamespace(principals={"miles": {}, "tris": {}, "data": {}})
-    space = tmp_path / "1-alpha"
-    space.mkdir()
-    ok, why = claim_gate.check_claim("miles", {"id": "x", "role": "researcher", "assignee": "miles"},
-                                     policy=policy, space_dir=space)
-    assert not ok and "tris" in why
-    assert claim_gate.check_claim("tris", {"id": "x", "role": "researcher", "assignee": "tris"},
-                                  policy=policy, space_dir=space)[0]
-    monkeypatch.setattr(agent_lanes, "claims_in_period", lambda *a, **k: 2)
-    ok, why = claim_gate.check_claim("tris", {"id": "x", "role": "researcher", "assignee": "tris"},
-                                     policy=policy, space_dir=space)
-    assert not ok and "budget" in why
 
 
 def test_no_lane_file_means_no_lane_gate_and_a_broken_one_refuses(lanes, tmp_path, monkeypatch):

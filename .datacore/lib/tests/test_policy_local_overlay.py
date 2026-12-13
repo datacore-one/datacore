@@ -15,7 +15,7 @@ import pytest
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
-from ledger.policy import PolicyError, load_policy  # noqa: E402
+from approvals_policy import PolicyError, load_policy  # noqa: E402
 
 TRACKED = """version: 1
 approver: human

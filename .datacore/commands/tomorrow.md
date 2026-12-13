@@ -533,19 +533,7 @@ These will appear in tomorrow's /today briefing.
 
 ### 8. AI Delegation Review (Nightshift Queue)
 
-> **There are two delegation paths, and they do not see each other. Say which one you used.**
->
-> | Path | How work is created | Who executes it |
-> |---|---|---|
-> | **Nightshift (this step)** | `:AI:` tag → moved to `nightshift.org` | `nightshift-orchestrator`, via the org files |
-> | **v2 ledger** | `materialize()` → an `item.create` event with no `org` block | `ledger_claim.py`, across the fleet |
->
-> `ledger_ingest_org.py` mirrors every org task into the ledger on the 05:35 sweep, but a mirrored item carries an `org` block in its payload and `ledger_claim.py` filters exactly those out:
-> `pending = [i for i in claimable if not (i.payload or {}).get("org")]`
->
-> That filter is deliberate — without it the first live pull reported "343 claimable items" and agents would have started working through a personal backlog unattended across five machines. The consequence for this step: **queueing a task into `nightshift.org` does not make it available to the v2 fleet, and never will.** Nightshift picks it up; `ledger_claim` does not.
->
-> Determine each space's mode from its `.datacore/ledger-phase` file; `1` means `org/next_actions.org` is an editable ledger projection. Do not infer mode from the obsolete `phase1-active` marker or assume every space shares one mode. Use the canonical adapter for supported updates and completions. A refused projection or reconciliation means preserve the files and resolve the disagreement; it is never permission to force a replacement. Direct file movement from a generated projection requires corresponding ledger reconciliation.
+> **One delegation path.** Every space runs on the task ledger (DIP-0034): `.datacore/ledger-phase` says `taskledger`. Work for an agent is an ordinary task with the `AI` tag and an assignee; assigning it is the approval. The overnight runner (`taskrun.py`, run by `nightshift run`) takes open `AI` tasks assigned to it that nobody holds. `org/next_actions.org` and `org/nightshift.org` are printed views: never edit or move headings in them. Change tasks through the task ledger's door (`taskledger.py --space <space> add|set|claim|release`, or the canonical adapter `org_workspace_adapter.py`).
 
 **Main AI delegation happens here via Nightshift module:**
 

@@ -11,12 +11,9 @@ limit is red -- but the window starts when the limit resets, and the words say s
 from __future__ import annotations
 
 import importlib.util
-import json
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,11 +34,12 @@ def _root(tmp_path):
 
 
 def _events(sp, records):
-    d = sp / ".datacore" / "events"; d.mkdir(parents=True, exist_ok=True)
-    with (d / "tris.jsonl").open("w") as fh:
-        for i, (age_ms, payload) in enumerate(records):
-            fh.write(json.dumps({"seq": i, "hlc": f"{int(time.time() * 1000) - age_ms}.0000.tris", "actor": "tris",
-                                 "type": "metric.attest", "payload": payload, "prev": "", "hash": "h", "sig": "s"}) + "\n")
+    """tris's log in the space holds these (age in ms, payload) metric.attest records."""
+    import taskledger
+    now = datetime.now(timezone.utc)
+    for age_ms, payload in records:
+        at = (now - timedelta(milliseconds=age_ms)).isoformat()
+        taskledger.Log(sp, "tris@hermes", clock=lambda at=at: at).write("metric.attest", payload)
 
 
 def _resets(at: datetime) -> str:
@@ -51,11 +49,6 @@ def _resets(at: datetime) -> str:
 
 def _quota(age_ms, reset: datetime):
     return (age_ms, {"metric": "cadence.run", "slug": SLUG, "phase": "end", "result": "quota", "reason": _resets(reset)})
-
-
-@pytest.fixture(autouse=True)
-def _placeholder_signatures(monkeypatch):
-    monkeypatch.setattr(L, "_sig_ok", lambda e: e.sig == "s")
 
 
 def _state(root):

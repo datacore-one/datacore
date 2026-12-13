@@ -36,9 +36,13 @@ def test_a_merged_pr_alone_is_not_a_repair(tmp_path):
 
 
 def test_a_merged_pr_after_which_the_job_verifies_is_repaired(tmp_path, monkeypatch):
-    ev = tmp_path / "root" / "2-datacore" / ".datacore" / "events"; ev.mkdir(parents=True)
-    (ev / "winston.jsonl").write_text(json.dumps({"actor": "winston", "hlc": "1800000000000.0000.winston",
-        "payload": {"metric": "job.verify", "job": "box-x", "ok": True}}) + "\n")
+    sys.path.insert(0, str(LIB))
+    import taskledger
+    space = tmp_path / "root" / "2-datacore"
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")   # the verdict is in its task-ledger log
+    taskledger.Log(space, "winston@box", clock=lambda: "2027-01-15T08:00:00+00:00").write(
+        "metric.attest", {"metric": "job.verify", "job": "box-x", "ok": True})
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path / "root"))
     gh = _fake_gh(tmp_path, [{"number": 7, "title": "fix box-x (autofix-box-x-20260922)", "body": "", "state": "MERGED",
                               "mergedAt": "2026-09-22T10:00:00Z", "url": "https://x/pull/7"}], ["lib/producer.py"])

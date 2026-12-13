@@ -93,12 +93,13 @@ def archive_closed(source, destination, *, dry_run=False):
     source, destination = _path(source, required=True), _path(destination)
     if source == destination:
         raise ValueError('source and archive must be different files')
-    # A generated projection must be archived from its authoritative ledger.
+    # A list printed from the task ledger is not archived by hand: the print leaves
+    # a closed task out by itself one day after it closed.
     from org_space import ledger_space_for_file
     from ledger_project_org import phase, ORG
     space = ledger_space_for_file(source)
-    if space is not None and source == (space / ORG).resolve() and phase(space) == 1:
-        raise ValueError('archive generated tasks through ledger_done_report')
+    if space is not None and source == (space / ORG).resolve() and phase(space) == 2:
+        raise ValueError('a list printed from the task ledger drops closed tasks itself; nothing to archive')
     before = watch_file(source)['before']
     lines, spans = _spans(before, source)
     if dry_run or not spans:

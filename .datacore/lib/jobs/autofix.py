@@ -9,7 +9,7 @@ addressed to the one person on the fleet who is not always awake. Nothing in
 that loop repaired anything, and a daily message nobody can act on at the moment
 they receive it trains the reader to stop reading.
 
-Now the third consecutive failure is DELEGATED: a ledger item addressed to
+Now the third consecutive failure is DELEGATED: a task-ledger task addressed to
 miles, carrying the failure text, the producer, and a check that decides for
 itself whether the repair worked. The operator is told when -- and only when --
 that path is exhausted:
@@ -59,13 +59,14 @@ MARK = "autofix"
 def _space(root: Path) -> Path:
     """Where repair items live: the system space, which is where the jobs are
     (install.yaml roles.system); with no role declared, the first space under
-    the root that keeps a ledger; else the personal space."""
+    the root that runs on the task ledger; else the personal space."""
+    import taskledger
     from spaces import space_for
     declared = space_for("system", root)
     if declared:
         return root / declared
     for cand in sorted(root.glob("[0-9]*-*")):
-        if (cand / ".datacore" / "events").is_dir():
+        if taskledger.switched(cand):
             return cand
     return root / "0-personal"
 
@@ -85,8 +86,8 @@ ROSTER = LIB.parent / "registry" / "infrastructure.yaml"
 #: one an agent may merge into; tool_effects.yaml code.merge refuses the call.
 PR_REPOS = frozenset({"datacore-one/datacore"})
 
-#: How a repair item's check names its judge. ledger_claim runs the check in a
-#: worktree of the SPACE the item lives in (2-datacore on the box), a separate
+#: How a repair task's check names its judge. The runner runs the check in a
+#: worktree of the SPACE the task lives in (2-datacore on the box), a separate
 #: repository with no `.datacore/lib/`; the relative path never existed there,
 #: and every box repair dead-lettered on "can't open file" (winston, 2026-10-02).
 #: The checker is the installation's code, so it is named through the root the
@@ -128,12 +129,12 @@ HOST_STATE_MARKERS = (
 )
 
 #: Failed repair attempts on one job and fingerprint, summed across every item
-#: and day, after which no new repair is filed. DIP-0031's recurring threshold
-#: (and ledger_claim's MAX_ATTEMPTS): one number for one idea.
+#: and day, after which no new repair is filed. DIP-0031's recurring threshold:
+#: one number for one idea.
 from jobs.recurrence import RECURRING_AFTER as BREAK_AFTER  # noqa: E402
 
-#: Release kinds that are not an attempt at the repair (ledger_claim's
-#: NOT_AN_ATTEMPT plus the usage limit, which is the budget, not the code).
+#: Release kinds that are not an attempt at the repair (the usage limit is the
+#: budget, not the code).
 NOT_AN_ATTEMPT = ("infrastructure", "waiting_on_owner", "waiting_on_job", USAGE_LIMIT)
 
 #: How long a usage-limit failure pauses new repairs: the dispatcher's probe
@@ -189,16 +190,9 @@ def fingerprint(job, root: Path, manifest: Path | None = None) -> str:
     return h.hexdigest()[:16]
 
 
-def _hlc_ms(hlc) -> float:
-    try:
-        return float(str(hlc).split(".")[0])
-    except (ValueError, TypeError):
-        return 0.0
-
-
 def _keyed(root: Path, job: str, fp: str | None = None):
-    """A switched space's repair tasks for `job` (and fingerprint): the task ledger holds them under
-    autofix:<job>:<fp>, and the overnight runner counts their failed checks (phase E)."""
+    """The repair tasks for `job` (and fingerprint): the task ledger holds them under
+    autofix:<job>:<fp>, and the overnight runner counts their failed checks."""
     import taskledger
     prefix = f"autofix:{job}:" + (fp or "")
     return [t for t in taskledger.state_of(_space(root))[0].values()
@@ -221,77 +215,30 @@ def breaker(root: Path, job: str, fp: str, *, now_ms: float | None = None) -> di
     usage_pause  the latest repair outcome anywhere was a usage limit, less than
                  USAGE_PAUSE_H ago (nothing more runs until it resets).
 
-    Items from before fingerprints existed are not counted: what they repaired
-    cannot be told, so they neither open nor hold the breaker."""
-    if _switched_space(root):  # the runner's failure count on the keyed task is the breaker
-        tasks = _keyed(root, job, fp)
-        attempts = max((int(t.get("failures") or 0) for t in tasks if t["state"] not in ("DONE", "CANCELLED")),
-                       default=0)
-        return {"open": attempts >= BREAK_AFTER, "attempts": attempts, "usage_pause": False, "since": None}
-    from ledger.fold import fold
-    from ledger.hub import authoritative_events
-
-    now = now_ms if now_ms is not None else time.time() * 1000.0
-    try:
-        # A hub space is read through admission and policy, like every other
-        # decision reader: a writer's unadmitted event never opens or holds it.
-        events, kw = authoritative_events(_space(root))
-        state = fold(events, **kw)
-    except Exception:  # noqa: BLE001 -- an unreadable ledger keeps today's behaviour
-        return {"open": False, "attempts": 0, "usage_pause": False, "since": None}
-    applied = {line.rsplit(" item.release: ", 1)[0]
-               for i in state.items.values() for line in i.history
-               if line.endswith(" item.release: applied")}
-    autofix_ids = {iid for iid, it in state.items.items()
-                   if (it.payload or {}).get("autofix") or iid.startswith(MARK)}
-    mine = {iid for iid in autofix_ids
-            if (state.items[iid].payload or {}).get("job") == job
-            and (state.items[iid].payload or {}).get("fingerprint") == fp}
-    # A pass, or the owner's reset (reset_breaker), starts the count again.
-    last_pass = max((_hlc_ms(e.hlc) for e in events
-                     if (e.payload or {}).get("job") == job
-                     and (((e.payload or {}).get("metric") == "job.verify" and (e.payload or {}).get("ok"))
-                          or (e.payload or {}).get("metric") == "job.breaker_reset")),
-                    default=0.0)
-    attempts, last_outcome = 0, None
-    for e in events:
-        p = e.payload or {}
-        iid = p.get("id")
-        if iid not in autofix_ids:
-            continue
-        if e.type == "item.release" and f"{e.hlc} {e.actor}" in applied:
-            last_outcome = (p.get("kind"), _hlc_ms(e.hlc))
-            if iid in mine and p.get("kind") not in NOT_AN_ATTEMPT and _hlc_ms(e.hlc) > last_pass:
-                attempts += 1
-        elif e.type == "item.complete":
-            last_outcome = ("complete", _hlc_ms(e.hlc))
-    pause = bool(last_outcome and last_outcome[0] == USAGE_LIMIT
-                 and now - last_outcome[1] < USAGE_PAUSE_H * 3600_000)
-    return {"open": attempts >= BREAK_AFTER, "attempts": attempts, "usage_pause": pause,
-            "since": last_pass or None}
+    The runner's failure count on the open keyed task is the breaker; a task from
+    before fingerprints existed carries no fingerprint key and is not counted."""
+    tasks = _keyed(root, job, fp) if _switched_space(root) else []
+    attempts = max((int(t.get("failures") or 0) for t in tasks if t["state"] not in ("DONE", "CANCELLED")),
+                   default=0)
+    return {"open": attempts >= BREAK_AFTER, "attempts": attempts, "usage_pause": False, "since": None}
 
 
 def reset_breaker(root: Path, job: str, *, reason: str, actor: str | None = None) -> None:
     """The owner's reset of a tripped breaker: a ledger record, so every host
     sees it. The job gets a fresh BREAK_AFTER attempts, as after a pass."""
-    from ledger.log import EventLog
     if not reason.strip():
         raise ValueError("a breaker reset needs a reason")
-    if _switched_space(root):  # fresh attempts on the open repair task, and a record in the log
-        import taskledger
-        writer = taskledger.writer_here(actor)
-        led = taskledger.Ledger(_space(root), writer)
-        for t in _keyed(root, job):
-            if t["state"] not in ("DONE", "CANCELLED"):
-                led.set(t["id"], failures=0, attempt=None, waiting_for=None,
-                        **({"state": "NEXT"} if t["state"] == "WAITING" else {}))
-        taskledger.Log(_space(root), writer).write("job.breaker_reset", {"job": job, "reason": reason})
-        return
-    if actor is None:
-        import actor_identity
-        actor = actor_identity.this_actor()
-    EventLog(_space(root), actor).append(
-        "metric.attest", {"metric": "job.breaker_reset", "job": job, "ok": True, "reason": reason})
+    if not _switched_space(root):
+        raise ValueError(f"{_space(root)} does not run on the task ledger: no repair breaker to reset")
+    # Fresh attempts on the open repair task, and a record in the log.
+    import taskledger
+    writer = taskledger.writer_here(actor)
+    led = taskledger.Ledger(_space(root), writer)
+    for t in _keyed(root, job):
+        if t["state"] not in ("DONE", "CANCELLED"):
+            led.set(t["id"], failures=0, attempt=None, waiting_for=None,
+                    **({"state": "NEXT"} if t["state"] == "WAITING" else {}))
+    taskledger.Log(_space(root), writer).write("job.breaker_reset", {"job": job, "reason": reason})
 
 
 def _state_dir() -> Path:
@@ -304,23 +251,10 @@ def open_repair(root: Path, job: str, fp: str, since_ms: float | None = None) ->
 
     `since_ms` is when the job last passed (or the owner reset it): a repair left
     open from before that was about an earlier failure and blocks nothing."""
-    if _switched_space(root):
-        return next((t["id"] for t in sorted(_keyed(root, job, fp), key=lambda t: t["id"])
-                     if t["state"] not in ("DONE", "CANCELLED")), None)
-    from ledger.fold import fold
-    from ledger.hub import authoritative_events
-    try:
-        events, kw = authoritative_events(_space(root))
-        items = fold(events, **kw).items
-    except Exception:  # noqa: BLE001 -- an unreadable ledger keeps today's behaviour
+    if not _switched_space(root):
         return None
-    filed = {(e.payload or {}).get("id"): _hlc_ms(e.hlc) for e in events if e.type == "item.create"}
-    for iid, item in sorted(items.items()):
-        payload = item.payload or {}
-        if (payload.get("autofix") and payload.get("job") == job and payload.get("fingerprint") == fp
-                and item.status in ("created", "claimed") and filed.get(iid, 0.0) > (since_ms or 0.0)):
-            return iid
-    return None
+    return next((t["id"] for t in sorted(_keyed(root, job, fp), key=lambda t: t["id"])
+                 if t["state"] not in ("DONE", "CANCELLED")), None)
 
 
 def escalate_once(job: str, key: str) -> bool:
@@ -484,8 +418,6 @@ def delegate(job, failures: list[str], rec: dict, *, root: Path,
     now rather than after three failed attempts and a 48-hour window.
     """
     from actor_identity import this_actor
-    from ledger.log import EventLog
-    from ledger.policy import guarded_append, PolicyError
 
     if not getattr(job, "delegate", True):
         return "refused", f"{job.name} opts out of delegation (delegate: false); a person owns it"
@@ -543,19 +475,6 @@ def delegate(job, failures: list[str], rec: dict, *, root: Path,
     actor = this_actor()
     iid = f"{MARK}-{job.name}-{time.strftime('%Y%m%d', time.gmtime())}"
     title = f"Repair {job.name}: failing on {job.machine} since {rec.get('first_failed')}"
-    # ONE CREATE PER JOB PER DAY. The id already bounds the item; this bounds
-    # the EVENT. Re-appending item.create for an id the ledger holds changes
-    # nothing in the fold but still counts against the writer's daily creation
-    # allowance -- on 2026-09-27..30 winston spent 30 of its 50 a day on repeats
-    # of four ids, and every new repair after that was refused.
-    try:
-        # The space's authoritative state: an inadmissible row in a hub space is
-        # not an existing repair (Codex round-3 verdict, autofix_reader).
-        from ledger.hub import authoritative_state
-        if (space / ".datacore" / "events").is_dir() and iid in authoritative_state(space).items:
-            return "exists", f"{iid} is already in the ledger"
-    except Exception:  # noqa: BLE001 -- an unreadable ledger falls through to the old path
-        pass
     verify = (f"python3 {FIX_CHECK} --job {job.name} "
               f"--machine {job.machine} --contract-sha {sha}")
 
@@ -602,40 +521,23 @@ def delegate(job, failures: list[str], rec: dict, *, root: Path,
     if dry:
         return "delegated", f"would delegate {iid} to {assignee}" + (f" then {then['assignee']}" if then else "")
 
-    if _switched_space(root):  # one repair per job and fingerprint, under its key
-        import taskledger
-        try:
-            tid, added = taskledger.Ledger(space, taskledger.writer_here(actor)).ensure(
-                title, key=f"autofix:{job.name}:{fp}", state="TODO", tags=["AI"], assignee=assignee, check=check,
-                body=body, requested_by=actor, job=job.name, machine=job.machine, contract_sha=sha,
-                fingerprint=fp, failure_class=klass, stage="merged" if then or check != verify else "verify",
-                route="dev")
-        except Exception as exc:  # noqa: BLE001 -- delegation must not break verification
-            return "refused", f"{type(exc).__name__}: {exc}"
-        if added:
-            return "delegated", f"{tid} -> {assignee}"
-        if taskledger.state_of(space)[0].get(tid, {}).get("state") == "CANCELLED":  # review S8: say what it is
-            return "exists", f"{tid}: the owner declined this repair for {job.name}; it is not filed again"
-        return "exists", f"{tid} is still open for {job.name}"
-    payload = {"id": iid, "title": title, "assignee": assignee,
-               "check": check, "body": body, "requested_by": actor,
-               "autofix": True, "job": job.name, "machine": job.machine,
-               "contract_sha": sha, "fingerprint": fp, "failure_class": klass,
-               "stage": "merged" if then or check != verify else "verify",
-               # Repairing a producer is engineering, not research. The
-               # title heuristics cannot know that and inferred the
-               # default route, which framed the executing agent as a
-               # literature reviewer and handed it a broken cron job.
-               "route": "dev"}
-    if then:
-        payload["then"] = then
+    if not _switched_space(root):
+        return "refused", f"{space} does not run on the task ledger; there is nowhere to file the repair"
+    # One repair per job and fingerprint, under its key.
+    import taskledger
     try:
-        guarded_append(EventLog(space, actor), "item.create", payload)
-    except PolicyError as exc:
-        return "refused", f"the gate refused the repair item: {exc}"
+        tid, added = taskledger.Ledger(space, taskledger.writer_here(actor)).ensure(
+            title, key=f"autofix:{job.name}:{fp}", state="TODO", tags=["AI"], assignee=assignee, check=check,
+            body=body, requested_by=actor, job=job.name, machine=job.machine, contract_sha=sha,
+            fingerprint=fp, failure_class=klass, stage="merged" if then or check != verify else "verify",
+            route="dev")
     except Exception as exc:  # noqa: BLE001 -- delegation must not break verification
         return "refused", f"{type(exc).__name__}: {exc}"
-    return "delegated", f"{iid} -> {assignee}"
+    if added:
+        return "delegated", f"{tid} -> {assignee}"
+    if taskledger.state_of(space)[0].get(tid, {}).get("state") == "CANCELLED":  # review S8: say what it is
+        return "exists", f"{tid}: the owner declined this repair for {job.name}; it is not filed again"
+    return "exists", f"{tid} is still open for {job.name}"
 
 
 def _is_visitor(machine: str, roster: Path | None = None) -> bool:
@@ -703,60 +605,13 @@ def repairs(root: Path) -> list[dict]:
     it when an agent gave up after three attempts. Same event, opposite
     meanings; "dropped" is the one that means the operator now has to look.
     """
-    from ledger.fold import fold
-
-    space = _space(root)
-    if _switched_space(root):
-        return _repairs_switched(space)
-    try:
-        # Admitted events and their fold (Codex re-audit finding 2; round-3
-        # verdict): the claim/release scan below reads the same events as the
-        # state, so a forged release in a hub space is no "waiting for you".
-        from ledger.hub import authoritative_events
-        from ledger.finality import effective_events
-        events, kw = authoritative_events(space)
-        state = fold(events, **kw)
-        # The scan below reads events with effect only (round 8): a release the
-        # hub kept as a rejected proposal is no "waiting for you".
-        events = effective_events(events, kw)
-    except Exception:  # noqa: BLE001 -- an unreadable ledger is not an escalation
+    if not _switched_space(root):
         return []
-    # WAITING FOR YOU (NS-9): the repairer finished and released the item as
-    # `waiting_on_owner` (its check: the pull request is open, the owner
-    # merges). The latest claim/release decides; a later claim ends the wait.
-    last_turn: dict[str, str] = {}
-    for ev in events:
-        iid = (ev.payload or {}).get("id")
-        if iid and ev.type == "item.claim":
-            last_turn[iid] = "claim"
-        elif iid and ev.type == "item.release":
-            last_turn[iid] = (ev.payload or {}).get("kind") or "release"
-    out = []
-    for iid, item in sorted(state.items.items()):
-        payload = item.payload or {}
-        if not (payload.get("autofix") or iid.startswith(MARK)):
-            continue
-        out.append({
-            "id": iid,
-            "status": item.status,
-            "waiting_on_owner": (item.status == "created"
-                                 and last_turn.get(iid) == "waiting_on_owner"),
-            "closed_kind": item.closed_kind,
-            "closed_reason": item.closed_reason,
-            "job": payload.get("job", ""),
-            "stage": payload.get("stage", ""),
-            "assignee": payload.get("assignee", ""),
-            "owner": item.owner,
-            "closed_at": item.closed_at,
-            # Each history line begins with the HLC of its event, so the first
-            # one dates the item's creation.
-            "opened_at": (item.history[0].split(" ", 1)[0] if item.history else None),
-        })
-    return out
+    return _repairs_switched(_space(root))
 
 
 def _hlc(iso: str | None, writer: str = "") -> str | None:
-    """The old ledger's time form (milliseconds.counter.writer), so the escalation rules read both ledgers."""
+    """A time in the form the escalation rules read (milliseconds.counter.writer)."""
     if not iso:
         return None
     import datetime
@@ -899,8 +754,8 @@ def ack(item_id: str) -> None:
 def recovered_since(root: Path, job: str, closed_hlc: str | None) -> bool:
     """Has `job` passed verification, on any host, since the repair was closed?
 
-    Read from the system space's ledger, where every host's job_verify writes
-    its result: the box sees nightshift's and the mac's passes without asking
+    Read from the system space's task-ledger log, where every host's job_verify
+    writes its result: the box sees nightshift's and the mac's passes without asking
     them. An unreadable close time is "not recovered" -- a thing that cannot
     be dated must not disappear.
     """
@@ -908,31 +763,15 @@ def recovered_since(root: Path, job: str, closed_hlc: str | None) -> bool:
         closed_ms = float(str(closed_hlc).split(".")[0])
     except (ValueError, TypeError):
         return False
-    if _switched_space(root):  # passes since the switch are in the task ledger's log
-        import datetime
-        import taskledger
-        for entry in taskledger.log_entries(_space(root)):
-            data = entry.get("data") or {}
-            if (data.get("metric") == "job.verify" and data.get("job") == job and data.get("ok")
-                    and datetime.datetime.fromisoformat(entry["at"]).timestamp() * 1000 > closed_ms):
-                return True
-    events = _space(root) / ".datacore" / "events"
-    for f in events.glob("*.jsonl") if events.is_dir() else []:
-        try:
-            for line in f.read_text(errors="replace").splitlines():
-                if '"job.verify"' not in line or job not in line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                p = e.get("payload") or {}
-                if p.get("metric") != "job.verify" or p.get("job") != job or not p.get("ok"):
-                    continue
-                if float(str(e.get("hlc", "0")).split(".")[0]) > closed_ms:
-                    return True
-        except OSError:
-            continue
+    if not _switched_space(root):
+        return False
+    import datetime
+    import taskledger
+    for entry in taskledger.log_entries(_space(root)):
+        data = entry.get("data") or {}
+        if (data.get("metric") == "job.verify" and data.get("job") == job and data.get("ok")
+                and datetime.datetime.fromisoformat(entry["at"]).timestamp() * 1000 > closed_ms):
+            return True
     return False
 
 

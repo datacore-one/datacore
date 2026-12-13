@@ -255,18 +255,18 @@ def jobs() -> dict:
 
 
 def ledger() -> dict:
-    """The record itself: per space, how many writers and events, and does it verify.
+    """The record itself: per task-ledger space, how many writers and events, and does it verify (taskledger.check).
 
     The six conditions say whether the fleet DID its work; they say nothing about
     the thing the work is kept in. A ledger that stopped accepting events, or a
     space whose chain broke, would leave every condition green.
     """
+    import taskledger
     spaces, total_events, total_writers, failed = [], 0, 0, []
     for space in sorted(ROOT.glob("[0-9]*-*")):
-        events_dir = space / ".datacore" / "events"
-        if not events_dir.is_dir():
+        if not taskledger.switched(space):
             continue
-        logs = sorted(events_dir.glob("*.jsonl"))
+        logs = sorted((space / taskledger.DIR).glob("*.jsonl"))
         count = 0
         for log in logs:
             try:
@@ -274,17 +274,14 @@ def ledger() -> dict:
                     count += sum(1 for _ in handle)
             except OSError:
                 pass
-        try:
-            phase = (space / ".datacore" / "ledger-phase").read_text().strip()
+        try:  # the task ledger's one check: its writer files and the log beside it
+            verified = not taskledger.check(space)
         except OSError:
-            phase = "0"
-        ok, out = _run([sys.executable, str(LIB / "ledger_cli.py"), "verify", "--space", str(space)],
-                       timeout=120)
-        verified = ok and "OK" in out
+            verified = False
         if not verified:
             failed.append(space.name)
         spaces.append({"space": space.name, "writers": len(logs), "events": count,
-                       "phase1": phase == "1", "verified": verified})
+                       "phase1": True, "verified": verified})
         total_events += count
         total_writers += len(logs)
     return {"spaces": spaces, "events": total_events, "writers": total_writers,
@@ -299,21 +296,16 @@ def queue() -> dict:
     publishing what is in it.
     """
     try:
-        sys.path.insert(0, str(ROOT / ".datacore" / "modules" / "nightshift" / "lib"))
-        from nightshift_parser import find_ai_tasks
-        from task_attempt import blocked
+        import taskledger
+        from taskrun import tags_of
+        tasks = [t for space in sorted(ROOT.glob("[0-9]*-*")) if taskledger.switched(space)
+                 for t in taskledger.state_of(space)[0].values()
+                 if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") and "AI" in tags_of(t)]
     except Exception as exc:  # noqa: BLE001
         return {"unobservable": f"{type(exc).__name__}: {exc}"}
-    try:
-        tasks = find_ai_tasks(ROOT, states=["TODO", "NEXT", "WAITING", "REVIEW"],
-                              require_executable=False)
-    except Exception as exc:  # noqa: BLE001
-        return {"unobservable": f"{type(exc).__name__}: {exc}"}
-    queued = [t for t in tasks if "nightshift.org" in str(t.file_path)]
-    fenced = [t for t in tasks if blocked(t)]
-    review = [t for t in tasks if (t.state or "") == "REVIEW"]
-    return {"queued": len(queued), "fenced": len(fenced), "review": len(review),
-            "tagged": len(tasks)}
+    return {"queued": sum(t["state"] in ("TODO", "NEXT") and bool(t.get("assignee")) for t in tasks),
+            "fenced": sum(bool(t.get("attempt")) and not t.get("holder") for t in tasks),
+            "review": sum(t["state"] == "REVIEW" for t in tasks), "tagged": len(tasks)}
 
 
 def fleet(skip: bool) -> dict:

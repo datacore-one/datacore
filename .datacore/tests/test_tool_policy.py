@@ -111,23 +111,38 @@ def test_unlisted_principal_cannot_bypass_declared_limits(policy_file):
         tp.limits_for("someone-new", policy_file)
 
 
+@pytest.mark.parametrize("command", ["ls", "npm publish"])
+def test_a_policy_loader_that_cannot_be_imported_refuses(policy_file, monkeypatch, command):
+    """The loader moved out of the old ledger's package (2026-12-06): without it nothing is allowed."""
+    monkeypatch.setitem(sys.modules, "approvals_policy", None)
+    out = tp.evaluate_hook({"tool_name": "Bash", "tool_input": {"command": command}},
+                           env={"DATACORE_POLICY_PRINCIPAL": "miles"}, effects=EFFECTS, record=False,
+                           policy_path=policy_file)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 # ── the record ──────────────────────────────────────────────────────────────
 
 def _space(tmp_path):
-    (tmp_path / "space" / ".datacore" / "events").mkdir(parents=True)
+    """A space on the task ledger (its marker says `taskledger`)."""
+    (tmp_path / "space" / ".datacore").mkdir(parents=True)
+    (tmp_path / "space" / ".datacore" / "ledger-phase").write_text("taskledger\n")
     return tmp_path / "space"
 
 
+def _log(space):
+    import taskledger
+    return list(taskledger.log_entries(space))
+
+
 def test_refusal_is_recorded_on_the_task_space_ledger(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
     space = _space(tmp_path)
     d = tp.Decision(False, {"payment"}, "miles may never cause payment", "never")
     assert tp.record_refusal(d, principal="miles", tool_name="Bash", space_dir=space,
                              task_id="org-1", actor="nightshift", detail="curl api.stripe.com")
-    from ledger.log import read_events
-    ev = read_events(space)
-    assert len(ev) == 1 and ev[0].type == "metric.attest" and ev[0].actor == "nightshift"
-    p = ev[0].payload
+    ev = _log(space)
+    assert len(ev) == 1 and ev[0]["type"] == "metric.attest" and ev[0]["writer"].startswith("nightshift@")
+    p = ev[0]["data"]
     assert p["metric"] == "policy.refusal" and p["principal"] == "miles"
     assert p["task"] == "org-1" and p["effects"] == ["payment"] and p["kind"] == "never"
 
@@ -142,7 +157,6 @@ def test_record_is_best_effort_without_a_ledger(tmp_path, capsys):
 # ── the hook ────────────────────────────────────────────────────────────────
 
 def test_hook_denies_never_effect_and_records(tmp_path, monkeypatch, policy_file):
-    monkeypatch.setenv("DATACORE_LEDGER_SIGN", "0")
     monkeypatch.setenv("DATACORE_ACTOR", "nightshift")
     space = _space(tmp_path)
     env = {"DATACORE_POLICY_PRINCIPAL": "miles", "DATACORE_POLICY_SPACE": str(space),
@@ -151,9 +165,8 @@ def test_hook_denies_never_effect_and_records(tmp_path, monkeypatch, policy_file
                            env=env, effects=EFFECTS, policy_path=policy_file)
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "may never cause payment" in out["hookSpecificOutput"]["permissionDecisionReason"]
-    from ledger.log import read_events
-    ev = read_events(space)
-    assert ev[-1].payload["task"] == "org-42" and ev[-1].payload["tool"] == "Bash"
+    ev = _log(space)
+    assert ev[-1]["data"]["task"] == "org-42" and ev[-1]["data"]["tool"] == "Bash"
 
 
 def test_hook_allows_plain_calls_and_granted_effects(tmp_path, policy_file):
@@ -165,7 +178,7 @@ def test_hook_allows_plain_calls_and_granted_effects(tmp_path, policy_file):
 
 
 def test_absent_policy_file_means_the_shipped_defaults(tmp_path):
-    # ledger.policy falls back to its built-in defaults (the three cosign
+    # approvals_policy falls back to its built-in defaults (the three cosign
     # effects, no principals) when the file is absent — so a deploy without
     # a grant is still paused, not waved through.
     env = {"DATACORE_POLICY_PRINCIPAL": "miles"}
@@ -251,14 +264,14 @@ def test_unclassified_call_still_requires_available_policy(tmp_path):
 
 
 def test_refusal_does_not_copy_sensitive_tool_input(tmp_path, monkeypatch):
-    monkeypatch.setenv('DATACORE_LEDGER_SIGN', '0')
     space = _space(tmp_path)
     decision = tp.Decision(False, {'payment'}, 'refused', 'never')
     assert tp.record_refusal(decision, principal='miles', tool_name='Bash',
         space_dir=space, actor='nightshift', detail='token=PRIVATE-TEST-TOKEN')
-    # A refusal is a metric.attest: routine telemetry, in its own log (LED-8, e6c0928).
-    logs = sorted((space / '.datacore').glob('*/*.jsonl'))
-    assert (space / '.datacore/telemetry/nightshift.jsonl') in logs
+    # A refusal is a metric.attest: a record in the log beside the ledger, never a task (LED-8).
+    logs = sorted((space / 'log').glob('*/*.jsonl'))
+    assert len(logs) == 1 and logs[0].parent.name.startswith('nightshift@')
+    assert not (space / 'ledger').exists()
     assert all('PRIVATE-TEST-TOKEN' not in f.read_text() for f in logs)
 
 
@@ -363,7 +376,7 @@ def test_the_shipped_policy_binds_every_agent_principal():
     """Every principal with limits (an agent) lists worktree.discard among its
     never-effects, in the tracked file and in this install's local one; the
     effect is part of the closed vocabulary."""
-    from ledger.policy import load_policy
+    from approvals_policy import load_policy
     policy = load_policy(tp.DEFAULT_POLICY_FILE)
     assert "worktree.discard" in set(policy.known_effects)
     agents = {n: e for n, e in (policy.principals or {}).items() if (e or {}).get("never_effects")}
@@ -494,7 +507,7 @@ def test_own_repositories_are_per_principal(own_repo_policy, repos):
 
 @pytest.mark.parametrize("bad", ["tris-space", ["("], [""], [3]])
 def test_malformed_own_repos_is_refused(tmp_path, bad):
-    from ledger.policy import PolicyError, load_policy
+    from approvals_policy import PolicyError, load_policy
     p = tmp_path / "approvals_policy.yaml"
     p.write_text(yaml.safe_dump({"version": 1, "approver": "human", "cosign_effects": ["push.shared"],
                                  "principals": {"tris": {"own_repos": bad}}}))
@@ -656,7 +669,7 @@ def test_a_standing_grant_never_releases_a_per_transaction_effect(tmp_path):
     ["public.post"],
 ])
 def test_malformed_standing_grants_are_refused(tmp_path, bad):
-    from ledger.policy import PolicyError, load_policy
+    from approvals_policy import PolicyError, load_policy
     p = tmp_path / "approvals_policy.yaml"
     p.write_text(yaml.safe_dump({"version": 1, "approver": "human", "cosign_effects": ["public.post"],
                                  "principals": {"data": {"standing_grants": bad}}}))
@@ -669,7 +682,7 @@ def test_malformed_standing_grants_are_refused(tmp_path, bad):
 # local file copied to a host is judged too. Skipped where data is undeclared.
 
 def _install_policy_declares(name):
-    from ledger.policy import load_policy
+    from approvals_policy import load_policy
     return name in (load_policy(tp.DEFAULT_POLICY_FILE).principals or {})
 
 

@@ -21,9 +21,6 @@ SYSTEM=$("$PY" "$LIB/spaces.py" role system 2>/dev/null | head -1)
 SYSTEM_SPACE="${DATACORE_ROOT:-$HOME/Data}/${SYSTEM:-0-personal}"
 
 case "${1:-}" in
-  invariants)
-    "$PY" "$LIB/ledger_invariants.py" > "$STATE/ledger-invariants.log" 2>&1
-    ;;
   config)
     "$PY" "$LIB/config_resolution_probe.py" > "$STATE/config-resolution.log" 2>&1
     ;;
@@ -37,49 +34,35 @@ case "${1:-}" in
     "$PY" "$LIB/delegation_canary.py" --check --space "$SYSTEM_SPACE" \
       > "$STATE/delegation-canary-check.log" 2>&1
     ;;
-  drill)
-    # 27 delegation controls -- the claim race, a crash after claiming, a
-    # dismissed item, a check that reaches outside the space it verifies -- in
-    # about ten seconds, against a scratch_fleet root that is deleted after.
-    # It was written, it passes, and until 2026-09-19 nothing ran it: no cron
-    # entry, no launchd agent, no job contract, no CI job. The strongest
-    # statement the system can make about delegation was only ever made when
-    # somebody typed it by hand.
-    "$PY" "$LIB/delegation_drill.py" > "$STATE/delegation-drill.log" 2>&1
-    ;;
   drills)
-    # The three isolated drills, in one job because they share a verdict: each
-    # builds its own throwaway tree, none touches a real space, and any one of
-    # them failing means the same thing.
+    # The isolated drills, in one job because they share a verdict: each builds
+    # its own throwaway tree, none touches a real space, and any one of them
+    # failing means the same thing.
     #
-    #   ledger_chaos_drill   15 injected faults -- torn writes, a forked log, a
-    #                        remote that black-holes at 192.0.2.1 (TEST-NET-1,
-    #                        unroutable by RFC, so "push fails" is deterministic)
-    #   phase1_drill         the generated-org flip and its reversal
     #   laptop_night_drill   a night of missed launchd windows on a closed lid
     #
-    # NOT delegation_fleet_exercise: it says "real agents, real hosts, real
-    # ledger" and seeds work that other machines actually execute, at real API
-    # cost. That one is a human decision each time, not a cron entry.
+    # The two old-ledger drills (ledger_chaos_drill, phase1_drill) and the
+    # delegation drill went with the old ledger on 6 December 2026.
     out="$STATE/drills.log"
     : > "$out"
     rc=0
+    # WHICH DRILLS RUN WHERE. laptop_night_drill models a macOS machine's night
+    # -- pmset sleep records, dark wakes, launchd catching up -- and on Linux it
+    # fails 4/8, correctly: there is no sleep to account for and awake.py
+    # declines to pretend otherwise. So it runs on the machine it is about, and
+    # no drill is left for a Linux host: asked there, it says so and fails, so a
+    # schedule still pointing at it is noticed rather than reading as a pass.
+    if [ "$(uname -s)" != "Darwin" ]; then
+      echo "drills: no drill runs on this host (the old-ledger drills were deleted)" >> "$out"
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) audit-trio ${1} rc=2" >> "$STATE/audit-trio.log"
+      exit 2
+    fi
+    specs=("laptop_night_drill:8/8")
     # name:expected-scenarios. The count is checked, not just the exit code,
     # because a drill that stopped collecting scenarios still exits 0 and still
     # says every control held -- true of three controls as much as fifteen.
     # "All of them passed" is not a claim until you know how many there were.
     one=$(mktemp -t datacore-drill.XXXXXX)
-    # WHICH DRILLS RUN WHERE. laptop_night_drill models a macOS machine's night
-    # -- pmset sleep records, dark wakes, launchd catching up -- and on Linux it
-    # fails 4/8, correctly: there is no sleep to account for and awake.py
-    # declines to pretend otherwise. So it runs on the machine it is about. The
-    # other two are pure ledger code in scratch trees and belong on a resident,
-    # where a clock-based contract is an honest thing to have (2026-09-21).
-    if [ "$(uname -s)" = "Darwin" ]; then
-      specs=("laptop_night_drill:8/8")
-    else
-      specs=("ledger_chaos_drill:15 scenario" "phase1_drill:")
-    fi
     total=${#specs[@]}
     for spec in "${specs[@]}"; do
       d="${spec%%:*}"; want="${spec#*:}"
@@ -146,7 +129,7 @@ case "${1:-}" in
     ( exit $rc )
     ;;
   *)
-    echo "usage: audit_trio_run.sh {invariants|config|canary-run|canary-check|drill|drills|suites}" >&2
+    echo "usage: audit_trio_run.sh {config|canary-run|canary-check|drills|escalations|suites}" >&2
     exit 2
     ;;
 esac

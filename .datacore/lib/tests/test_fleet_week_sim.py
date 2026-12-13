@@ -406,7 +406,7 @@ def test_an_agent_machine_is_built_by_the_host_setup_and_its_unguarded_run_is_st
 
 KNOWN_KINDS = {"stray_file", "pending_work", "executor_mode", "replace_job_cmd", "offline", "push_conflict",
                "netem", "partition", "remote_down", "cred_rotated", "clock_skew", "crash", "disk_full",
-               "concurrent_writer", "key_rotated"}
+               "concurrent_writer"}
 
 
 def test_every_harsh_fault_says_what_it_does_and_what_correct_looks_like():

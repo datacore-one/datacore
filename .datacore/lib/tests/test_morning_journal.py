@@ -29,13 +29,13 @@ def _load(monkeypatch, tmp_path):
     return mod
 
 
-def test_the_sync_runs_under_an_interpreter_that_can_import_the_ledger():
+def test_the_sync_runs_under_an_interpreter_that_can_import_the_transport():
     spec = importlib.util.spec_from_file_location("morning_journal_t2", LIB / "morning_journal.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     py = mod.ledger_python()
-    assert py, "no interpreter on this machine can import the ledger"
-    r = subprocess.run([py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger.log"],
+    assert py, "no interpreter on this machine can import the transport"
+    r = subprocess.run([py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger_transport, yaml"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
 
@@ -144,7 +144,7 @@ def test_a_missing_briefing_is_alerted_to_the_firm_group(monkeypatch, tmp_path, 
 
 def test_a_failed_sync_is_alerted_to_the_firm_group(monkeypatch, tmp_path):
     mod = _load(monkeypatch, tmp_path)
-    monkeypatch.setattr(mod, "ledger_python", lambda: None)   # nothing can import the ledger
+    monkeypatch.setattr(mod, "ledger_python", lambda: None)   # nothing can import the transport
     monkeypatch.setenv("DATACORE_UNDELIVERED_LOG", str(tmp_path / "undelivered.jsonl"))
     calls = []
     monkeypatch.setattr(mod.subprocess, "run", _fake(calls))

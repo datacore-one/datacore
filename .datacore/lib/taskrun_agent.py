@@ -82,7 +82,11 @@ def live(executor, workdir, inbox, spent, delivered=None):
         here = inbox or os.path.join(os.path.relpath(task["space"], workdir), "0-inbox")
         folder = landing(task, workdir, here)
         before = files_in(workdir, folder)
-        res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
+        os.environ["NIGHTSHIFT_RUN"] = "1"  # the agent only: its commit on a code repository's main is refused
+        try:
+            res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
+        finally:
+            del os.environ["NIGHTSHIFT_RUN"]
         spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
                **({"space": task["space"]} if task.get("space") else {})})
         if res.error and LIMIT.search(res.error):

@@ -4,8 +4,9 @@
 One file the owner edits, `.datacore/config/agent_lanes.yaml`, names each
 agent's lane (roles, `:AI:<kind>:` tags, priority ids) and its budget (claims
 per period). `check_lane(actor, item)` answers whether that agent may claim
-that item now; claim_gate.check_claim applies it to every ledger claim, and
-any other claimer (the nightshift org queue) can call it the same way.
+that item now; any claimer can call it before it claims. Since the old ledger was deleted
+(6 December 2026) no claimer calls it: the task ledger's runner (taskrun)
+applies no lanes; whether it should is the owner's call.
 
 The lane of an item is read from the item itself, most specific first:
 
@@ -19,10 +20,9 @@ The lane of an item is read from the item itself, most specific first:
 Markers that point at two lanes make the item ambiguous: refused, never
 guessed. An item with no marker is in no other agent's lane, so the lane
 does not refuse it: who may take an unmarked item is the dispatcher's rule
-(ledger_claim dispatches only items addressed to the claimer; the policy
-refuses a claim on an item assigned to someone else).
+(the runner takes only tasks assigned to it).
 
-The budget counts the principal's `item.claim` events in the current period
+The budget counts the principal's task-ledger claims in the current period
 (UTC day, ISO week, or calendar month) across every space's ledger, by every
 writer the principal owns (`writes_as`). A spent budget refuses the claim
 with a one-line reason; nothing is dropped silently.
@@ -161,53 +161,35 @@ def _root() -> Path:
     return Path(os.environ.get("DATACORE_ROOT", str(Path.home() / "Data")))
 
 
-def _writer_events(space: Path, writers: set[str]):
-    """The task-log events of these writers in one space: their own files only
-    (`<writer>.jsonl` and branch-scoped `<writer>-run-<date>.jsonl`), parsed as
-    read_events parses them. Reading every writer's log of a large space takes
-    seconds; a claim should not."""
-    from actor_identity import base_writer
-    from ledger import log as ledger_log
-    events_dir = Path(space) / ".datacore" / "events"
-    if not events_dir.is_dir():
-        return []
-    out = []
-    for path in sorted(events_dir.glob("*.jsonl")):
-        if base_writer(path.stem) not in writers:
-            continue
-        raw = path.read_bytes()
-        try:
-            file_events, _ = ledger_log._parse_log_bytes(raw, path)
-        except ledger_log.CorruptLogError:
-            file_events = ledger_log._parse_skipping_damaged(raw)[0]   # same rule as read_events
-        out.extend(file_events)
-    return out
-
-
 def claims_in_period(principal: str, root: Path | None = None, now: dt.datetime | None = None,
                      period: str = "day") -> int:
-    """The principal's `item.claim` events since the period began, in every
-    space under `root`, by any writer it owns."""
+    """The principal's claims since the period began, in every space under `root`: the `claim` lines of the
+    task ledger (DIP-0034) written by any writer whose actor the principal owns (`writes_as`). Each writer's
+    own file is read, nobody else's."""
+    import taskledger
     from actor_identity import _writer_names, base_writer, principals
     entry = principals().get(principal) or {}
     writers = _writer_names(entry, principal) | {base_writer(principal)}
     now = now or dt.datetime.now(dt.timezone.utc)
-    since_ms = int(period_start(period, now).timestamp() * 1000)
-    until_ms = int(now.timestamp() * 1000)
+    since, until = period_start(period, now), now
     root = Path(root) if root else _root()
     n = 0
     for space in sorted(root.glob("[0-9]*-*")):
-        if not space.is_dir():
-            continue
-        for event in _writer_events(space, writers):
-            if event.type != "item.claim" or base_writer(str(event.actor)) not in writers:
+        for path in sorted((space / taskledger.DIR).glob("*.jsonl")) if space.is_dir() else ():
+            writer = taskledger.writer_of(path)
+            if base_writer(taskledger.actor(writer)) not in writers:
                 continue
-            try:
-                ms = int(str(event.hlc).split(".", 1)[0])
-            except ValueError:
-                continue
-            if since_ms <= ms <= until_ms:
-                n += 1
+            for event in taskledger.parse(path.read_text(), writer)[0]:
+                if event["type"] != "claim":
+                    continue
+                try:
+                    at = dt.datetime.fromisoformat(str(event.get("at")))
+                except ValueError:
+                    continue
+                if at.tzinfo is None:
+                    at = at.replace(tzinfo=dt.timezone.utc)
+                if since <= at <= until:
+                    n += 1
     return n
 
 

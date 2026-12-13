@@ -43,15 +43,15 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 
-def _ensure_ledger_importable() -> None:
-    """Put whichever tree actually holds the `ledger` package on sys.path.
+def _ensure_taskledger_importable() -> None:
+    """Put whichever tree actually holds `taskledger.py` on sys.path.
 
-    This module and the package it needs are not always siblings. On plur-claw
-    the space carries `.datacore/lib/ledger_attest.py` but the core — including
-    `ledger/` — lives in `~/.datacore/v2-runner`, so importing this file
-    succeeded and importing `ledger.log` from it did not. attest() catches
-    everything by design, so the ModuleNotFoundError surfaced as a silent
-    "FAILED" and Data's posts went unrecorded.
+    This module and the ledger it writes are not always siblings. On plur-claw
+    the space carries `.datacore/lib/ledger_attest.py` but the core lives in
+    `~/.datacore/v2-runner`, so importing this file succeeded and importing the
+    ledger from it did not. attest() catches everything by design, so the
+    ModuleNotFoundError surfaced as a silent "FAILED" and Data's posts went
+    unrecorded.
 
     Resolved HERE rather than in each caller: comms computes the lib path from
     DATACORE_ROOT, and every other future caller would invent its own guess.
@@ -61,17 +61,23 @@ def _ensure_ledger_importable() -> None:
                  Path(os.environ.get("DATACORE_RUNNER",
                                      str(Path.home() / ".datacore" / "v2-runner")))
                  / ".datacore" / "lib"):
-        if (cand / "ledger" / "log.py").is_file():
+        if (cand / "taskledger.py").is_file():
             if str(cand) not in sys.path:
                 # APPEND, never insert(0). The runner tree holds 200-odd
-                # modules, not just `ledger`; putting it first means one
-                # attest() call in a long-lived agent permanently repoints
-                # every later `import config_plane` or `import
-                # org_workspace_adapter` at whatever copy that tree happens to
-                # carry. Appending resolves `ledger` without outranking
-                # anything the caller already had.
+                # modules; putting it first means one attest() call in a
+                # long-lived agent permanently repoints every later `import
+                # config_plane` or `import org_workspace_adapter` at whatever
+                # copy that tree happens to carry. Appending resolves the
+                # ledger without outranking anything the caller already had.
                 sys.path.append(str(cand))
             return
+
+
+def _has_ledger(space: Path) -> bool:
+    """A space this writes into: one that runs on the task ledger (its marker says `taskledger`)."""
+    _ensure_taskledger_importable()
+    import taskledger
+    return taskledger.switched(space)
 
 
 def _identity() -> dict:
@@ -210,10 +216,10 @@ def _space(space: str | None) -> Path | None:
         # bogus-DATACORE_ROOT case a caller would be debugging.
         direct = Path(space).expanduser()
         if direct.is_absolute():
-            return direct if (direct / ".datacore" / "events").is_dir() else None
+            return direct if _has_ledger(direct) else None
         for r in _roots():
             cand = r / space
-            if (cand / ".datacore" / "events").is_dir():
+            if _has_ledger(cand):
                 return cand
         return None
 
@@ -240,7 +246,7 @@ def _space(space: str | None) -> Path | None:
         if os.environ.get("DATACORE_ROOT") and not any(
                 cand == r or r in cand.parents for r in roots):
             return None
-        if (cand / ".datacore" / "events").is_dir():
+        if _has_ledger(cand):
             return cand
         # Stated and wrong is not the same as unstated. A relative or mistyped
         # declaration that quietly reverts to the glob heuristic leaves the
@@ -248,7 +254,7 @@ def _space(space: str | None) -> Path | None:
         # attest is already never-fatal, so None is the honest answer.
         return None
     # No space given: attest into the space that owns comms work if it exists,
-    # else the first space with a ledger. Deliberately explicit rather than
+    # else the first space on the task ledger. Deliberately explicit rather than
     # silently picking one at random — the caller can always name it.
     # NAMED SPACES ACROSS EVERY ROOT BEFORE ANY GLOB. Interleaving them let a
     # root's glob fallback outrank another root's exact match: on plur-claw
@@ -261,11 +267,11 @@ def _space(space: str | None) -> Path | None:
     for name in names:
         for r in roots:
             cand = r / name
-            if (cand / ".datacore" / "events").is_dir():
+            if _has_ledger(cand):
                 return cand
     for r in roots:
         for cand in sorted(r.glob("[0-9]*-*")):
-            if (cand / ".datacore" / "events").is_dir():
+            if _has_ledger(cand):
                 return cand
     return None
 
@@ -298,7 +304,7 @@ def _is_member(actor: str, declared: list[str]) -> bool:
 
 def attest(kind: str, *, ref: str = "", detail: str = "",
            space: str | None = None, extra: dict | None = None) -> str | None:
-    """Record an external action. Returns the event hash, or None on failure.
+    """Record an external action in the space's task-ledger log. Returns the entry id, or None on failure.
 
     `kind`   what happened, dotted: "x.post", "x.reply", "email.sent"
     `ref`    the external identifier — a tweet id, message id, URL
@@ -316,14 +322,14 @@ def attest(kind: str, *, ref: str = "", detail: str = "",
         declared = _space_members(Path(target))
         if declared and not _is_member(_actor(), declared):
             return None
-        _ensure_ledger_importable()
-        from ledger.log import EventLog
+        _ensure_taskledger_importable()
+        import taskledger
 
         payload = {"kind": kind, "ref": str(ref), "detail": str(detail)[:280]}
         if extra:
             payload.update(extra)
-        event = EventLog(target, _actor()).append("artifact.attest", payload)
-        return event.hash
+        entry = taskledger.Log(target, taskledger.writer_here(_actor())).write("artifact.attest", payload)
+        return entry["id"]
     except Exception:  # noqa: BLE001 — see module docstring: never fail a send
         return None
 
@@ -331,7 +337,7 @@ def attest(kind: str, *, ref: str = "", detail: str = "",
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="record an external action in the ledger")
+    ap = argparse.ArgumentParser(description="record an external action in the space's task-ledger log")
     ap.add_argument("kind")
     ap.add_argument("--ref", default="")
     ap.add_argument("--detail", default="")

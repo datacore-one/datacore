@@ -64,43 +64,36 @@ def _cycle(tmp_path, transport_json: dict, rc: int):
     space = root / "2-test"
     (space / ".datacore/events").mkdir(parents=True)
     (space / ".git").mkdir()
-    (space / ".datacore/ledger-phase").write_text("1\n")
     state = tmp_path / "state"
     shutil.copyfile(LIB / "ledger_phase1_cycle.sh", scripts / "cycle.sh")
     shutil.copyfile(LIB / "runtime_shell.sh", scripts / "runtime_shell.sh")
     (scripts / "ledger_transport.py").write_text(
         f"import json, sys\nprint(json.dumps({transport_json!r}, indent=2))\nsys.exit({rc})\n")
-    trace = tmp_path / "trace"
-    for name in ("ledger_ingest_org", "ledger_project_org"):
-        (scripts / f"{name}.py").write_text(
-            "import os, sys\nopen(os.environ['AUDIT_TRACE'], 'a').write("
-            f"'{name} ' + ' '.join(sys.argv[1:]) + '\\n')\nprint('ok')\n")
     env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
-               DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace))
+               DATACORE_PYTHON=sys.executable)
     proc = subprocess.run(["bash", str(scripts / "cycle.sh")], env=env,
                           capture_output=True, text=True, timeout=60)
-    return proc, state, (trace.read_text() if trace.exists() else "")
+    return proc, state
 
 
-def test_the_phase1_cycle_keeps_ingesting_a_space_whose_conflict_was_merged_around(tmp_path):
+def test_the_phase1_cycle_does_not_fail_a_space_whose_conflict_was_merged_around(tmp_path):
     reason = ("conflict waiting for a person: org/shared.org (merged around it, nothing lost; "
               "task sync-conflict-c91076a52cb2); the rest of the space went through")
-    proc, state, trace = _cycle(tmp_path, {"ok": False, "reason": reason,
+    proc, state = _cycle(tmp_path, {"ok": False, "reason": reason,
                                            "context": {"went_through": True,
                                                        "conflicts": ["org/shared.org"]}}, 1)
 
-    assert "ledger_ingest_org" in trace, proc.stdout + proc.stderr
-    assert not (state / "phase1-converge-2-test.failed").exists(), \
-        "the hourly ingest would skip the space for as long as the conflict waits"
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not (state / "phase1-converge-2-test.failed").exists()
     assert "org/shared.org" in proc.stdout, "the waiting file is still named"
     assert "skipping this space" not in proc.stdout, proc.stdout
 
 
-def test_the_phase1_cycle_still_skips_a_space_that_did_not_go_through(tmp_path):
-    proc, state, trace = _cycle(tmp_path, {"ok": False, "reason": "merge conflict — human needed",
+def test_the_phase1_cycle_still_fails_a_space_that_did_not_go_through(tmp_path):
+    proc, state = _cycle(tmp_path, {"ok": False, "reason": "merge conflict — human needed",
                                            "context": {}}, 1)
 
-    assert "ledger_ingest_org" not in trace or "2-test" not in trace, trace
+    assert proc.returncode == 1
     assert (state / "phase1-converge-2-test.failed").exists()
 
 

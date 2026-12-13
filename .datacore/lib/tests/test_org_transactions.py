@@ -51,7 +51,6 @@ def test_creation_cannot_reuse_an_existing_identity(tmp_path):
 
 @pytest.fixture
 def documents(tmp_path, monkeypatch):
-    monkeypatch.setattr(adapter, '_ledger_emit', lambda *a, **k: False)
     source, target = tmp_path / 'source.org', tmp_path / 'target.org'
     source.write_text('* TODO One\n  :PROPERTIES:\n  :ID: one\n  :END:\n  original body\n* TODO Two\n  :PROPERTIES:\n  :ID: two\n  :END:\n')
     target.write_text('* Destination\n  :PROPERTIES:\n  :ID: parent\n  :END:\n')
@@ -277,13 +276,12 @@ def test_load_cannot_silently_reassign_duplicate_identity(tmp_path, across_files
 @pytest.mark.parametrize('marker', ['<' * 7 + ' ours', '|' * 7 + ' base', '=' * 7, '>' * 7 + ' theirs', '<' * 10 + ' ours'])
 def test_unresolved_org_cannot_be_reviewed_projected_or_mutated(tmp_path, monkeypatch, marker):
     from intent_sources import org_nodes
-    from ledger.projection_state import snapshot
     import org_workspace_adapter as adapter
     monkeypatch.setenv('DATACORE_STATE', str(tmp_path / 'private-state'))
     source = '* TODO Keep authored work\n' + marker + '\n* TODO Another branch\n'
     path = tmp_path / 'inbox.org'
     path.write_text(source)
-    for action in (lambda: org_nodes(tmp_path, path), lambda: snapshot(source, 'fixture'),
+    for action in (lambda: org_nodes(tmp_path, path),
                    lambda: adapter.cmd_add(adapter.build_parser().parse_args(
                        ['add', '--file', str(path), '--heading', 'unrelated capture']))):
         with pytest.raises(ValueError, match='conflict'):
@@ -298,12 +296,10 @@ def test_unresolved_org_cannot_be_reviewed_projected_or_mutated(tmp_path, monkey
 ])
 def test_literal_conflict_examples_remain_readable(tmp_path, body):
     from intent_sources import org_nodes
-    from ledger.projection_state import snapshot
     source = '* TODO Task\n:PROPERTIES:\n:ID: example\n:END:\n' + body
     path = tmp_path / 'inbox.org'
     path.write_text(source)
     assert len(org_nodes(tmp_path, path)) == 1
-    assert 'example' in snapshot(source, 'fixture')['items']
 
 
 def test_refile_accepts_the_dependency_planned_removal_size(tmp_path):

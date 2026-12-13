@@ -6,13 +6,9 @@
 Kind: deterministic, against a tmp Data tree.
   1. Automatic capture never produces work for the AI queue: GitHub triage,
      mail triage and tab capture write no :AI: tag.
-  2. The executor's selection (`task_queue.find_unqueued_ai_tasks`,
-     executable_only=True — the overflow build_queue uses on the run path)
-     picks a clarified :AI: task with SURFACE and DONE_WHEN, and refuses one
-     without a definition of done.
-  3. An :AI: item still sitting in an inbox is not clarified (clarifying is
-     what moves it out of the inbox) and is not selected, even if it carries
-     the properties.
+  2./3. Retired with the old overnight runner's selection (owner, 2026-12-09):
+     the two cases drove `task_queue.find_unqueued_ai_tasks`, which is deleted.
+     Re-stating them against taskrun is a follow-up task in 2-datacore.
   4. The commit gate (`ai_task_gate.py`) refuses an :AI: task without
      DONE_WHEN.
 
@@ -28,7 +24,6 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parents[1]
 DC = LIB.parent
-NS_LIB = DC / "modules" / "nightshift" / "lib"
 
 
 def _load(name: str, path: Path):
@@ -58,25 +53,6 @@ def _tree(tmp_path: Path) -> Path:
         "#+TITLE: Inbox\n\n* Inbox\n" + _task("Auto-captured item in the inbox", {"ID": "in-1", **spec}),
         encoding="utf-8")
     return data
-
-
-def _selected(data: Path) -> set[str]:
-    if str(NS_LIB) not in sys.path:
-        sys.path.insert(0, str(NS_LIB))
-    import task_queue
-    return {t.title.strip() for t in task_queue.find_unqueued_ai_tasks(data, None, None, executable_only=True)}
-
-
-def test_ai_workers_get_only_clarified_tasks_with_a_definition_of_done(tmp_path):
-    picked = _selected(_tree(tmp_path))
-    assert "Clarified agent task" in picked, f"control: a clarified task must be selectable ({picked})"
-    assert "Agent task with no definition of done" not in picked
-
-
-def test_an_unclarified_inbox_capture_is_not_handed_to_ai_workers(tmp_path):
-    picked = _selected(_tree(tmp_path))
-    assert "Auto-captured item in the inbox" not in picked, \
-        "an :AI: item still in the inbox (not clarified) was selected for an AI worker"
 
 
 def test_automatic_capture_writes_no_ai_tag(tmp_path):

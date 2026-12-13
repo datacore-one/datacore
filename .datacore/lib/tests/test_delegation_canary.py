@@ -17,8 +17,7 @@ LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
 import delegation_canary as canary  # noqa: E402
-from ledger.log import EventLog  # noqa: E402
-from ledger.policy import guarded_append  # noqa: E402
+import taskledger  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -27,11 +26,16 @@ def _state(tmp_path, monkeypatch):
     import actor_identity
     monkeypatch.setattr(actor_identity, "PRINCIPALS", tmp_path / "absent.yaml")
     actor_identity._PRINCIPALS_CACHE.clear()
+    monkeypatch.setenv("DATACORE_ACTOR", "tester")
 
 
-def _space(tmp_path):
+def _space(tmp_path, switched=True):
+    """A git space; on the task ledger (its marker says `taskledger`) unless `switched` is False."""
     space = tmp_path / "1-space"
     space.mkdir(parents=True, exist_ok=True)
+    if switched:
+        (space / ".datacore").mkdir()
+        (space / taskledger.MARKER).write_text("taskledger\n")
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c@example.invalid"],
                  ["config", "user.name", "c"], ["config", "core.hooksPath", "/dev/null"]):
         subprocess.run(["git", "-C", str(space), *args], check=True, capture_output=True)
@@ -56,6 +60,16 @@ def test_a_run_commits_its_input_so_the_check_can_read_it(tmp_path):
     tracked = subprocess.run(["git", "-C", str(space), "ls-files"],
                              capture_output=True, text=True).stdout
     assert f"4-archive/{canary.MARK}/input-" in tracked, tracked
+    iid = json.loads(canary.RESULT.read_text())["item"]
+    task = taskledger.state_of(space)[0][iid]
+    assert task["assignee"] == "miles" and task["state"] == "NEXT" and "AI" in task["tags"] and task["check"]
+
+
+def test_a_space_not_on_the_task_ledger_fails_the_run(tmp_path):
+    """No runner picks up work in a space that is not on the task ledger: the canary says so instead of waiting."""
+    space = _space(tmp_path, switched=False)
+    assert canary.cmd_run(_args(space)) == 1
+    assert json.loads(canary.RESULT.read_text())["verdict"] == "failed"
 
 
 def test_the_artifact_lives_where_the_structure_hook_allows(tmp_path):
@@ -85,9 +99,9 @@ def test_a_completed_canary_passes(tmp_path):
     space = _space(tmp_path)
     canary.cmd_run(_args(space))
     iid = json.loads(canary.RESULT.read_text())["item"]
-    log = EventLog(space, "miles", sign=False)
-    log.append("item.claim", {"id": iid, "owner": "miles"})
-    log.append("item.complete", {"id": iid, "owner": "miles", "detail": "done"})
+    runner = taskledger.Ledger(space, "miles@dayshift")
+    runner.claim(iid)
+    runner.set(iid, state="REVIEW")
 
     assert canary.cmd_check(_args(space)) == 0
     assert json.loads(canary.RESULT.read_text())["verdict"] == "completed"

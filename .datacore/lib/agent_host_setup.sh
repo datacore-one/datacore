@@ -112,19 +112,19 @@ CRON_LINES=()
 CRON_KEYS=()
 case "$PROFILE" in
   nightshift)
-    CRON_KEYS=(phase1-cycle bot-alive gate-check)
+    CRON_KEYS=(phase1-cycle bot-alive gate-check workspace-gc)
     CRON_LINES+=("15 * * * * DATACORE_ROOT=$HOME/Data $LIB/ledger_phase1_cycle.sh >> $STATE/phase1-cycle.log 2>&1")
     CRON_LINES+=("*/15 * * * * $LIB/unit_alive.sh datacore-telegram.service $STATE/${ACTOR}-bot.alive 2>>$STATE/${ACTOR}-bot.alive.err")
     CRON_LINES+=("40 8 * * * python3 $HOME/Data/.datacore/modules/nightshift/lib/gate_check.py >> $STATE/nightshift-gate.history 2>&1")
+    CRON_LINES+=("20 7 * * * $LIB/atomic_out.sh $STATE/workspace-gc.log -- python3 $LIB/agent_workspace_gc.py --apply")
     ;;
   openclaw)
-    CRON_KEYS=(phase1-cycle ledger-claim job-verify)
+    CRON_KEYS=(phase1-cycle job-verify)
     # ONE clone per writer per host. Data attests X posts into ~/Data/2-plur-space
     # (DATACORE_ATTEST_SPACE) and the dispatcher used ~/spaces/5-plur: two copies
     # of the same writer log forked at seq 22 (found 2026-09-06). The dispatcher
     # now works in the same clone, and the hourly cycle converges it.
     CRON_LINES+=("05 * * * * DATACORE_ROOT=$HOME/Data $LIB/ledger_phase1_cycle.sh >> $STATE/phase1-cycle.log 2>&1")
-    CRON_LINES+=("*/15 * * * * DISPATCH_SPACE=$HOME/Data/2-plur-space $LIB/ledger-claim-pull.sh >> $STATE/ledger-dispatch.log 2>&1")
     # plur-claw had contracts in the manifest and nothing running the verifier
     # (INS-7, 2026-09-26) -- the same gap hermes had until 2026-09-06.
     # --alert command: Data's machine sends its own alerts through its own bot
