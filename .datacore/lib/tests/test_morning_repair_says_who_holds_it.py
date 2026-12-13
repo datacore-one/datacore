@@ -54,7 +54,11 @@ def _task(**kw):
     # review round 2: a task the runner holds for a person, and one reopened after a fix
     (_task(worker="miles@dayshift", attempt="interrupted"),
      "held for you: miles's last run ended without a result (interrupted); clear it to let the runner try again"),
-    (_task(worker="miles@dayshift", reopened="2026-12-13"), "reopened: the fault came back after miles's fix"),
+    (_task(worker="miles@dayshift", reopened="2026-12-13", reopened_after="miles"),
+     "reopened: the fault came back after miles's fix"),
+    # round 3: once another agent has tried, the line is about that attempt
+    (_task(worker="tris@hermes", reopened="2026-12-13", reopened_after="miles"),
+     "tris tried and let it go; nobody holds it now"),
 ])
 def test_the_line_follows_the_task_in_the_ledger(monkeypatch, task, expected):
     monkeypatch.setattr(M, "_repair_task", lambda iid: ("found", task))

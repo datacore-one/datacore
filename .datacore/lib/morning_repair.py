@@ -379,8 +379,9 @@ def _fault_of_task(t: dict) -> str | None:
     key = str(t.get("key") or "")
     if key.startswith("repair:"):
         return key[len("repair:"):]
-    if str(t.get("id") or "").startswith("repair-") and t.get("fault"):
-        return str(t["fault"])
+    tid = str(t.get("id") or "")
+    if tid.startswith("repair-"):   # most migrated repairs carry no `fault`: the id is the link
+        return str(t.get("fault") or re.sub(r"-\d{8}$", "", tid[len("repair-"):]))
     return None
 
 
@@ -433,6 +434,10 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
         f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
         return ""
+    deferred = [t for t in closed if t["state"] == "DEFERRED"]
+    if deferred:                    # a deferral has no close time: it stands whenever it was made
+        f["reused"] = True
+        return deferred[-1]["id"]
     if closed and closed[-1]["state"] != "DONE":
         f["reused"] = True          # declined: the owner's no stands
         return closed[-1]["id"]
@@ -442,7 +447,8 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
             taskledger.Ledger(space, taskledger.writer_here()).set(
                 tid, state="TODO", reopen=True, assignee=f["assignee"], body=body,
                 reopened=datetime.now(timezone.utc).date().isoformat(),
-                **{k: None for k in ("failures", "plan", "waiting_for", "attempt")})
+                reopened_after=_actor(closed[-1].get("worker")) or None,
+                **{k: None for k in ("failures", "plan", "waiting_for", "attempt", "closed_note")})
         except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
             f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
             return ""
@@ -628,7 +634,7 @@ def _task_line(iid: str, who: str) -> str:
         who_ran = _actor(task.get("worker")) or who
         return (f"held for you: {who_ran}'s last run ended without a result ({task['attempt']}); "
                 "clear it to let the runner try again")
-    if task.get("reopened") and task.get("worker"):
+    if task.get("reopened") and task.get("worker") and _actor(task["worker"]) == task.get("reopened_after"):
         return f"reopened: the fault came back after {_actor(task['worker'])}'s fix"
     if task.get("worker"):
         return f"{_actor(task['worker'])} tried and let it go; nobody holds it now"

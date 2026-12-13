@@ -119,3 +119,39 @@ def test_a_reopened_task_starts_without_its_old_run(tmp_path, monkeypatch):
     assert t["state"] == "TODO"
     assert not any(t.get(k) for k in ("failures", "plan", "attempt", "waiting_for")), t
     assert t.get("reopened"), "the task records that it was reopened"
+
+
+# --- review of #488, round 3 (13 December 2026) ---------------------------------
+# 227 of the 250 migrated repair tasks in 2-datacore carry no `fault`: their id
+# (repair-<fault> or repair-<fault>-<YYYYMMDD>) is the only link to the fault.
+
+def _migrated_bare(space, suffix, state):
+    led = taskledger.Ledger(space, "migration@mac")
+    tid = led.append("create", f"repair-{FAULT}{suffix}", {"title": "Repair: old", "state": "TODO",
+                                                           "assignee": "tris"})["task"]
+    if state != "TODO":
+        led.set(tid, state=state)
+    return tid
+
+
+def _all_for_fault(space):
+    return {t["id"]: t["state"] for t in taskledger.state_of(space)[0].values()
+            if t.get("fault") == FAULT or str(t["id"]).startswith(f"repair-{FAULT}")}
+
+
+def test_a_cancelled_migrated_task_without_its_fault_is_still_declined(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    old = _migrated_bare(space, "-20261125", "CANCELLED")
+    M.sweep()
+    assert _all_for_fault(space) == {old: "CANCELLED"}
+
+
+def test_an_owners_deferral_is_never_overridden_by_an_older_done_task(tmp_path, monkeypatch):
+    space = run_sweep(tmp_path, monkeypatch, findings=[FINDING])
+    later = _migrated(space, "-20261125", "TODO")       # created first ...
+    led = taskledger.Ledger(space, "winston@box")
+    keyed = led.add("Repair: x", key=f"repair:{FAULT}", fault=FAULT, assignee="tris")
+    led.set(keyed, state="DONE")
+    taskledger.Ledger(space, "gregor@mac").set(later, state="DEFERRED")   # ... deferred last
+    M.sweep()
+    assert _all_for_fault(space) == {keyed: "DONE", later: "DEFERRED"}
