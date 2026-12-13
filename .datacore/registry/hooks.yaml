@@ -548,6 +548,13 @@ claude_code:
       purpose: "Report a failing MCP server after a tool failure"
       scope: user
       installed_by: "hand-wired"
+    - matcher: "Read"
+      type: command
+      command: "python3 ~/Data/.datacore/lib/hooks/injection_integrity_guard.py clear"
+      purpose: "A refused Read of the spilled injection: count a line no Read can return, say when the room ran out"
+      scope: user
+      installed_by: "install_redaction_guards.py --only redaction"
+      timeout: 5
 
   SubagentStop:
     - type: command

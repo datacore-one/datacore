@@ -281,7 +281,7 @@ Run by `lib/hooks.py`, declared by DIP-0016, used by nothing since the old overn
 
 | Name | On | Calls | What it does |
 |---|---|---|---|
-| `request-releases` | `item.release` | `delegation_watch:on_release` | Tell the owner once when a doer releases one of their requests unfinished, with the doer's reason |
+| `request-releases` | `item.release` | `delegation_watch:on_release` | Old ledger only; reports nothing since every space moved to the task ledger. In a space switched to `delegation.py` (13 December 2026) the same news is a request stage ("attempt N failed", "held"), told by `delegation.py check` |
 
 ### Claude Code session hooks (81), in lifecycle order
 

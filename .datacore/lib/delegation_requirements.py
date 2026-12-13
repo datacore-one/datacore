@@ -50,7 +50,10 @@ def execution_gaps(properties, *, roadmap_required=False):
 import re as _re
 
 HUMAN_ONLY_SUBJECTS = _re.compile(
-    r"\bcap[\s-]?tables?\b|\bequity\b|\bco-?founders?\b|\bvesting\b"
+    # "equity" alone, not a trading account's equity ("equity curve", "account equity": about 30 trading
+    # tasks were refused for it, delegation review, 13 December 2026)
+    r"\bcap[\s-]?tables?\b|(?<!account )(?<!portfolio )\bequity\b(?!\s+(?:curve|drawdown))"
+    r"|\bco-?founders?\b|\bvesting\b"
     r"|\boption[\s-]pool\b|\bshareholders?'?\s+agreement\b",
     _re.IGNORECASE)
 

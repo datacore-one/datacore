@@ -587,11 +587,14 @@ def test_who_has_what_is_a_read_tool_over_every_space(as_tris, monkeypatch):
     import types
     seen = {}
     fake = types.SimpleNamespace(
-        states=lambda root: (seen.setdefault("root", root), ({"2-datacore": "S"}, {}))[1],
+        states=lambda root, switched=True: (seen.setdefault("root", root), ({"2-datacore": "S"}, {}))[1],
         who_has_what=lambda folded, now_ms: [{"assignee": "data", "folded": folded}],
         pauses=lambda root: {},
+        ledger_spaces=lambda root, switched=True: ["2-datacore"],  # not switched to delegation.py (step 11)
         who_text=lambda rows, errors, pauses=None: f"data: {len(rows)} open")
     monkeypatch.setitem(sys.modules, "delegation_watch", fake)
+    import delegation
+    monkeypatch.setattr(delegation, "read_all", lambda root, fetch=True: {})
     monkeypatch.setattr(hp, "_lib", lambda: True)
     assert hp.who_has_what_handler() == "data: 1 open"
     assert seen["root"] == hp._root()
@@ -1076,3 +1079,62 @@ def test_from_hermes_does_not_pass_runtime_context_as_arguments():
         return "ok"
     hp._from_hermes(handler)({"space": "s"}, task_id="t-1", session_id="x")
     assert seen == {"space": "s"}
+
+
+# ── fat-loss step 11 (13 December 2026): a space switched to delegation.py ──
+
+def _delegation(space):
+    """A space switched to delegation.py: its own marker beside the task ledger's."""
+    _switched(space)
+    (space / ".datacore" / "delegation-phase").write_text("delegation\n")
+    (space / "org").mkdir(exist_ok=True)
+    return space
+
+
+def test_in_a_switched_space_filing_goes_through_the_delegation_door(as_tris, tmp_path, monkeypatch):
+    """Human-only work is refused at the door (owner, 6 December, decided 3); the old checks never refused it."""
+    space = _delegation(tmp_path / "2-plur")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    filed = _Filed(space)
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"id": "c1", "title": "Draft the cap table update", "assignee": "tris"})
+    assert out.startswith("Refused:") and "cap table" in out and not filed, out
+    ok = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                  payload={"id": "c2", "title": "Summarise the week", "assignee": "tris"})
+    assert ok.startswith("appended item.create") and len(filed) == 1, ok
+
+
+def test_who_has_what_reads_a_switched_space_with_the_new_code(as_tris, tmp_path, monkeypatch):
+    import taskledger
+    space = _delegation(tmp_path / "2-plur")
+    taskledger.Ledger(space, "winston@box").add("Summarise the week", assignee="tris", state="NEXT")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "_roster_is_person", lambda a: a == "gregor")
+    out = hp.who_has_what_handler()
+    assert out.startswith("tris: 1 open") and "Summarise the week" in out, out
+
+
+def test_in_a_switched_space_the_model_never_chooses_the_task_id(as_tris, tmp_path, monkeypatch):
+    """Review, 13 December: an id like ["c1"] made the space unreadable for every reader, the runner included,
+    and an id that already exists was filed and then ignored."""
+    space = _delegation(tmp_path / "2-plur")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    import taskledger
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    for _ in range(2):
+        out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                       payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
+        assert out.startswith("appended item.create"), out
+    assert len(taskledger.state_of(space)[0]) == 2

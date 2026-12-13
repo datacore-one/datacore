@@ -164,12 +164,17 @@ def gate(tmp_path):
 
 
 def _read(gate, offset=None, limit=None):
+    """A plain-text Read reply: the requested lines, each opening with its number.
+    Only shown lines count (review 2026-12-13), so the reply carries them."""
     ti = {"file_path": gate["spill"]}
     if offset is not None:
         ti["offset"] = offset
     if limit is not None:
         ti["limit"] = limit
-    gate["call"]("clear", {"tool_name": "Read", "tool_input": ti, "tool_response": "..."})
+    start, n = offset or 1, limit or 2000
+    lines = Path(gate["spill"]).read_text().splitlines()[start - 1:start - 1 + n]
+    shown = "".join(f"{i:6d}\t{line}\n" for i, line in enumerate(lines, start))
+    gate["call"]("clear", {"tool_name": "Read", "tool_input": ti, "tool_response": shown})
 
 
 def test_partial_read_does_not_clear_the_gate(gate):
@@ -236,9 +241,9 @@ def test_a_spill_that_quotes_the_refusal_phrase_still_clears_on_a_full_read(quot
 
 
 def test_a_plain_text_reply_quoting_the_phrase_still_counts(quoting_gate):
-    _read_as(quoting_gate, 1, 3, "     1\tengram 0\n")
+    _read_as(quoting_gate, 1, 3, "     1\tengram 0\n     2\tengram 1\n     3\tengram 2\n")
     _read_as(quoting_gate, 4, 1, "     4\t" + QUOTE)
-    _read_as(quoting_gate, 5, 304, "     5\tengram 4\n")
+    _read_as(quoting_gate, 5, 304, "".join(f"{i:6d}\tengram {i - 1}\n" for i in range(5, 309)))
     assert not quoting_gate["armed"]()
 
 

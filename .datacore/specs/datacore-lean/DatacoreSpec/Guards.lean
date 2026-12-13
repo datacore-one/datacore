@@ -756,20 +756,39 @@ theorem sweep_sound (total : Nat) :
 
 /-- Tool events the `clear` hook sees. -/
 inductive Ev (P : Type)
-  | read (path : P) (offset limit : Nat)   -- Read with its offset/limit
+  -- Read with its offset/limit, and the ranges its reply SHOWED to their end
+  -- (the lines of `file.content`, or numbered plain-text lines, that match the file).
+  | read (path : P) (offset limit : Nat) (shown : List (Nat × Nat))
+  -- a one-line allow_large Read the harness refused as more than ANY Read returns
+  | unshowable (path : P) (line : Nat)
   | mention (path : P)                     -- the path appears in any input/response
 
 variable {P : Type} [DecidableEq P]
 
-/-- The fixed `clear`: only a Read of the target adds a range. -/
+/-- A shown range lies inside the range the Read asked for. -/
+def within (o l : Nat) (r : Nat × Nat) : Bool := decide (max 1 o ≤ r.1 ∧ r.2 ≤ max 1 o + l - 1)
+
+/-- The fixed `clear` (2026-12-13): a Read adds only the ranges it showed, and only
+inside the range it asked for; a line no Read can return adds that one line. -/
 def absorb (target : P) (rs : List (Nat × Nat)) : Ev P → List (Nat × Nat)
-  | .read p o l => if p = target ∧ 1 ≤ l then rs ++ [(max 1 o, max 1 o + l - 1)] else rs
+  | .read p o l sh => if p = target ∧ 1 ≤ l then rs ++ sh.filter (within o l) else rs
+  | .unshowable p n => if p = target ∧ 1 ≤ n then rs ++ [(n, n)] else rs
   | .mention _ => rs
 
+/-- A credited range: shown by a Read of the target inside what it asked for, or the
+one line of a Read the harness refused as more than any Read returns. -/
 def FromRead (target : P) (es : List (Ev P)) (r : Nat × Nat) : Prop :=
-  ∃ o l, Ev.read target o l ∈ es ∧ r = (max 1 o, max 1 o + l - 1)
+  (∃ o l sh, Ev.read target o l sh ∈ es ∧ r ∈ sh ∧ within o l r = true) ∨
+  (∃ n, Ev.unshowable target n ∈ es ∧ r = (n, n))
 
-/-- Every range the state holds came from a Read of the target. -/
+omit [DecidableEq P] in
+theorem FromRead.mono {target : P} {es es' : List (Ev P)} {r : Nat × Nat}
+    (hs : ∀ e, e ∈ es → e ∈ es') : FromRead target es r → FromRead target es' r
+  | .inl ⟨o, l, sh, hm, hr, hw⟩ => .inl ⟨o, l, sh, hs _ hm, hr, hw⟩
+  | .inr ⟨n, hm, he⟩ => .inr ⟨n, hs _ hm, he⟩
+
+/-- Every range the state holds came from what a Read of the target showed (or a
+line the harness said no Read can return). -/
 theorem absorb_from_reads (target : P) :
     ∀ (es : List (Ev P)) (rs : List (Nat × Nat)) (seen : List (Ev P)),
       (∀ r ∈ rs, FromRead target seen r) →
@@ -778,24 +797,33 @@ theorem absorb_from_reads (target : P) :
   induction es with
   | nil =>
     intro rs seen h r hr
-    obtain ⟨o, l, hm, he⟩ := h r (by simpa using hr)
-    exact ⟨o, l, by simpa using hm, he⟩
+    exact (h r (by simpa using hr)).mono (by simp)
   | cons e es ih =>
     intro rs seen h r hr
     have := ih (absorb target rs e) (seen ++ [e]) (by
       intro q hq
+      have keep : FromRead target seen q → FromRead target (seen ++ [e]) q :=
+        FromRead.mono (by intro x hx; simp [hx])
       cases e with
-      | mention p =>
-        obtain ⟨o, l, hm, he⟩ := h q hq; exact ⟨o, l, by simp [hm], he⟩
-      | read p o l =>
+      | mention p => exact keep (h q hq)
+      | read p o l sh =>
         simp only [absorb] at hq
         split at hq
         · rename_i hc
           rcases List.mem_append.mp hq with hq | hq
-          · obtain ⟨o', l', hm, he⟩ := h q hq; exact ⟨o', l', by simp [hm], he⟩
-          · simp at hq; exact ⟨o, l, by simp [hc.1], hq⟩
-        · obtain ⟨o', l', hm, he⟩ := h q hq; exact ⟨o', l', by simp [hm], he⟩) r hr
-    simp at this; exact this
+          · exact keep (h q hq)
+          · obtain ⟨hm, hw⟩ := List.mem_filter.mp hq
+            exact .inl ⟨o, l, sh, by simp [hc.1], hm, hw⟩
+        · exact keep (h q hq)
+      | unshowable p n =>
+        simp only [absorb] at hq
+        split at hq
+        · rename_i hc
+          rcases List.mem_append.mp hq with hq | hq
+          · exact keep (h q hq)
+          · simp at hq; exact .inr ⟨n, by simp [hc.1], hq⟩
+        · exact keep (h q hq)) r hr
+    simpa using this
 
 /-- **The gate clears only on a full read.** If the (sorted, by any
 permutation `ord`) sweep over the ranges the Read calls produced says
@@ -808,7 +836,9 @@ theorem gate_clears_only_on_full_read (ord : List (Nat × Nat) → List (Nat × 
   exact ⟨q, (hord rs q).mp (by simpa using hq), hq1⟩
 
 /-- The end-to-end claim: once the gate clears after events `es`, every line
-of the spill lies inside the range of an actual Read of that file in `es`. -/
+of the spill lies inside a range that a Read of that file in `es` showed to its
+end (within what it asked for), or is a line the harness refused as more than any
+Read can return. -/
 theorem cleared_means_every_line_read (ord : List (Nat × Nat) → List (Nat × Nat))
     (hord : ∀ l x, x ∈ ord l ↔ x ∈ l) (target : P) (es : List (Ev P)) (total : Nat)
     (h : sweep 0 (ord (es.foldl (absorb target) [])) total = true) :
@@ -821,17 +851,26 @@ theorem cleared_means_every_line_read (ord : List (Nat × Nat) → List (Nat × 
 theorem mention_is_not_a_read (target p : P) (rs : List (Nat × Nat)) :
     absorb target rs (.mention p) = rs := rfl
 
+/-- A shown range outside the requested one adds nothing: a reply cannot claim
+lines the Read did not ask for. -/
+example : absorb "spill" [] (.read "spill" 1 1 [(1, 5000)]) = [] := by decide
+
+/-- 2026-11-16: the whole file was asked for (lines 1-510), but the reply showed
+only lines 1-3 in full (line 4 was cut short). Only 1-3 count, so the gate holds. -/
+example : sweep 0 (absorb "spill" [] (.read "spill" 1 510 [(1, 3)])) 510 = false := by decide
+
 /-- The old `clear`: any event whose text contains the path disarms. -/
 def clearOld (target : P) : Ev P → Bool
-  | .read p _ _ => decide (p = target)
+  | .read p _ _ _ => decide (p = target)
+  | .unshowable p _ => decide (p = target)
   | .mention p => decide (p = target)
 
 /-- Counterexample: a 10-line peek at a 5000-line spill disarmed the old gate,
 and a bare mention (an `ls` listing) did too. The fixed sweep says no. -/
 theorem old_clears_on_peek :
-    clearOld "spill" (.read "spill" 1 10) = true ∧
+    clearOld "spill" (.read "spill" 1 10 [(1, 10)]) = true ∧
     clearOld "spill" (.mention "spill") = true ∧
-    sweep 0 (absorb "spill" [] (.read "spill" 1 10)) 5000 = false := by decide
+    sweep 0 (absorb "spill" [] (.read "spill" 1 10 [(1, 10)])) 5000 = false := by decide
 
 /-- Completeness on the tested paging: three consecutive pages clear. -/
 example : sweep 0 [(1, 2000), (2001, 4000), (4001, 5000)] 5000 = true := by decide
