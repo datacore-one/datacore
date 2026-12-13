@@ -280,3 +280,28 @@ def test_the_clear_step_is_registered_for_failed_reads():
     import install_redaction_guards as inst
     assert any(w[1] == "PostToolUseFailure" and w[2] == "Read" and w[3].endswith(" clear")
                for w in inst.wiring_for(LIB / "hooks"))
+
+
+def test_the_note_is_said_even_when_a_later_read_lifts_the_gate(huge):
+    """Review round 3: the refusal came first, then ordinary Reads completed the coverage; no tool was ever refused,
+    so the note was never said. The Read that lifts the gate carries it."""
+    huge.fail(TOO_BIG, offset=2, limit=1, allow_large=True)
+    huge.read_shown(1, 1)
+    out = huge.call("clear", tool_name="Read", hook_event_name="PostToolUse",
+                    tool_response=huge.reply(huge.text(3, 8), 3),
+                    tool_input={"file_path": str(huge.spill), "offset": 3, "limit": 8})
+    assert not huge.armed()
+    note = json.loads(out)["hookSpecificOutput"]
+    assert note["hookEventName"] == "PostToolUse" and "line 2 could not be shown" in note["additionalContext"].lower()
+
+
+def test_the_check_step_never_rewrites_the_gate_state(huge):
+    """Review round 3: check wrote the state file to record that it had said the note; a clear running in parallel
+    that lifted the gate could see it re-created and re-armed on old coverage."""
+    huge.read_shown(1, 1)
+    huge.fail(TOO_BIG, offset=2, limit=1, allow_large=True)
+    state = next(p for p in huge.state.rglob("*") if p.is_file() and "covered" in p.read_text())
+    before = state.read_bytes()
+    assert "could not be shown" in huge.reason()
+    assert state.read_bytes() == before, "check wrote the gate's state"
+    assert "could not be shown" not in huge.reason(), "still said once"

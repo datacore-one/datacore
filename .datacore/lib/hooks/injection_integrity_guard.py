@@ -328,18 +328,44 @@ def _long_line_advice(st: dict) -> str:
             "allow_large: true.\n\n")
 
 
-def _unshown_note(st: dict, p: Path) -> str:
-    """Said once: lines counted because no Read can ever return them."""
+def _told(p: Path) -> Path:
+    """Marker that the unshown note was said. A separate file, so `check` never
+    writes the gate's own state (a parallel `clear` that lifted the gate could
+    otherwise see it re-created on old coverage)."""
+    return Path(str(p) + ".told")
+
+
+def _unshown_text(st: dict) -> str:
     ns = st.get("unshown")
-    if st.get("unshown_told") or not isinstance(ns, list) or not ns:
+    if not isinstance(ns, list) or not ns:
         return ""
-    try:
-        atomic_write_json(p, {**st, "unshown_told": True})
-    except Exception:
-        pass
     return (f"{_line_list(ns).capitalize()} could not be shown: more than any Read can return. "
             "They are counted as read; search them with Grep for specific content if you "
-            "need what they hold.\n\n")
+            "need what they hold.")
+
+
+def _unshown_note(st: dict, p: Path) -> str:
+    """Said once: lines counted because no Read can ever return them."""
+    text = _unshown_text(st)
+    if not text:
+        return ""
+    try:
+        os.close(os.open(_told(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except OSError:
+        return ""       # already said (or cannot be recorded: say nothing rather than repeat)
+    return text + "\n\n"
+
+
+def _lift(p: Path, st: dict, event: str) -> None:
+    """Disarm; if a line was counted unshown and never said, say it now, once."""
+    p.unlink(missing_ok=True)
+    told = _told(p).exists()
+    _told(p).unlink(missing_ok=True)
+    text = _unshown_text(st)
+    if text and not told:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text + " The memory gate has lifted."}}))
 
 
 def _missing_note(st: dict) -> str:
@@ -452,18 +478,14 @@ def _refused(p: Path, st: dict, target: str, ti: dict, err) -> None:
         if len(lines[n - 1].encode("utf-8")) < float(m.group(1)) * _UNIT[m.group(2)]:
             return
         ranges = _ranges(st) + [[n, n]]
-        if _covered(ranges, len(lines)):
-            p.unlink(missing_ok=True)
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PostToolUseFailure",
-                "additionalContext": (
-                    f"Line {n} of {target} could not be shown: it is more than any Read can "
-                    "return. It is counted as read and the memory gate has lifted; search it "
-                    "with Grep for specific content if you need what it holds.")}}))
-            return
         prior = st.get("unshown") if isinstance(st.get("unshown"), list) else []
-        unshown = sorted({x for x in prior if isinstance(x, int)} | {n})
-        st.update(covered=ranges, unshown=unshown, unshown_told=False)
+        prior = {x for x in prior if isinstance(x, int)}
+        st.update(covered=ranges, unshown=sorted(prior | {n}))
+        if n not in prior:
+            _told(p).unlink(missing_ok=True)    # a new line: say it (again) once
+        if _covered(ranges, len(lines)):
+            _lift(p, st, "PostToolUseFailure")
+            return
         if st.get("no_room") == n:
             st.pop("no_room")
         atomic_write_json(p, st)
@@ -515,7 +537,7 @@ def clear(data: dict) -> None:
     shown = _shown_ranges(data.get("tool_response", ""), lines, start, limit)
     ranges = _ranges(st) + shown
     if _covered(ranges, len(lines)):
-        p.unlink(missing_ok=True)
+        _lift(p, st, "PostToolUse")
         return
     if any(a <= st.get("no_room", 0) <= b for a, b in shown):
         st.pop("no_room")
