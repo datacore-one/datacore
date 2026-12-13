@@ -29,6 +29,9 @@ EXPLAINED = {  # class: where its explanation is recorded
                       "files the commit hook refuses stay on this machine, named in the door's notes",
     "inbox-merge": "owner, 13 December (requirement 4): the published inbox plus this machine's new entries",
     "loss-held": "sync SPEC invariant 8 and requirement 5: an incoming loss of 10 or more files is held",
+    "old-cycle-missed-a-writer": "old-code bug, recorded 13 December: taskledger.changed_writers reads git status "
+                                 "through a helper that strips it, so a changed writer file listed first is never "
+                                 "committed by the old cycle; the one door publishes its whole lines",
     "old-cycle-warning": "taskledger.old_ledger_writes: the old cycle logs a warning for each old-ledger commit "
                          "after the switch; its copy has no record of having reported them, so it logs them again",
 }
@@ -111,6 +114,8 @@ def classify(path, before, old, new, ro, rn, live, added=""):
         return "spaces-straight-to-main"
     if old == before and ro["state"] == "refused":
         return "old-cycle-refused"
+    if old == before and path.startswith(LEDGER) and new == live:
+        return "old-cycle-missed-a-writer"
     if Path(path).name == "inbox.org" and old != before and new != before:
         return "inbox-merge"
     return None
@@ -138,6 +143,9 @@ def compare_space(space, work):
                                 blob("old", p), blob("new", p))
             if old != new:
                 live = G.out(space, "hash-object", f"--path={p}", "--", str(space / p)) if (space / p).is_file() else ""
+                if live and p.startswith(LEDGER):  # a ledger or log file goes out by whole lines
+                    data = (space / p).read_bytes()
+                    live = G.git(space, "hash-object", "--stdin", data=data[: data.rfind(b"\n") + 1]).stdout.decode().strip()
                 b_text, o_text = (G.git(work / "old.git", "cat-file", "blob", c).stdout if c else "" for c in (before, old))
                 added = o_text[len(b_text):] if o_text.startswith(b_text) else ""
                 diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live, added),
@@ -154,8 +162,10 @@ def compare_space(space, work):
 
 
 def spaces(root, only=()):
+    """The spaces the one door would sync here: registered or marked, not code (an archive folder is not one)."""
+    reg = G.registry(root)
     return [d for d in sorted(Path(root).glob("[0-9]*-*")) if not d.is_symlink() and (d / ".git").exists()
-            and (not only or d.name in only)]
+            and (not only or d.name in only) and G.category(d, Path(root), reg) not in (None, "code")]
 
 
 def run(root, only=(), out=None):
