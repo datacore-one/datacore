@@ -141,3 +141,12 @@ def test_main_fails_when_the_push_failed(tmp_path):
     core, pod = setup(tmp_path)
     core_commit(core, ".datacore/lib/b.py", "B = 2\n")
     assert U.main(["--here", str(pod), "--apply", "--push"]) == 1
+
+
+def test_the_pods_come_from_the_roster_never_from_the_code(tmp_path, monkeypatch):
+    """INS-3: shipped code names no machine of ours; the pods are the roster's machines reached through another."""
+    roster = tmp_path / "infrastructure.yaml"
+    roster.write_text("servers:\n  a: {access: {k8s: {via: b, deployment: a}}}\n  b: {access: {k8s: {deployment: b}}}\n"
+                      "  c: {ssh_alias: c}\n")
+    monkeypatch.setenv("DATACORE_ROSTER", str(roster))
+    assert U.pods(roster) == ["a"]

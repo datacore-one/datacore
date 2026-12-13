@@ -11,7 +11,7 @@ Per pod, nothing changes unless all of these hold:
   - in a scratch worktree, the merged tree compiles (compileall) and the hooks validate.
 Then the live checkout merges and, with --push, pushes. Every refusal says why and leaves the pod as it was.
 
-    pod_core_update.py [--apply] [--push] [POD ...]     default pods: hermes plur-claw; without --apply, a check only
+    pod_core_update.py [--apply] [--push] [POD ...]     default: the roster's pods; without --apply, a check only
     pod_core_update.py --here ~/Data [--apply] [--push]  in a pod, its own daily update (the box reaches no pod)
 """
 import argparse
@@ -21,7 +21,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-PODS = ("hermes", "plur-claw")
+def pods(roster=None):
+    """The pods whose core this updates: the roster's machines reached through another machine (`access.k8s.via`)."""
+    from jobs.manifest import _servers, roster_path
+    return [m for m, c in _servers(roster or roster_path()).items()
+            if isinstance((c.get("access") or {}).get("k8s"), dict) and c["access"]["k8s"].get("via")]
+
+
 PROXY = ("https_proxy", "http_proxy", "no_proxy", "all_proxy")
 MESSAGE = "Merge datacore-one/datacore main: the daily embedded-core update (pod_core_update)"
 
@@ -83,13 +89,13 @@ def update_pod(pod, apply=False, push=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pod_core_update", description=__doc__.split("\n")[0])
-    ap.add_argument("pods", nargs="*", default=list(PODS))
+    ap.add_argument("pods", nargs="*", help="default: the roster's pods")
     ap.add_argument("--apply", action="store_true", help="merge when safe (default: check only)")
     ap.add_argument("--push", action="store_true", help="push the merge to the pod's own repository")
     ap.add_argument("--here", metavar="REPO", help="update this machine's own checkout (a pod's daily duty)")
     a = ap.parse_args(argv)
     results = ([{"pod": "here", **update_local(Path(a.here), a.apply, a.push)}] if a.here
-               else [update_pod(p, a.apply, a.push) for p in a.pods])
+               else [update_pod(p, a.apply, a.push) for p in (a.pods or pods())])
     print(json.dumps(results, indent=1))
     return 1 if any(r["result"] in ("refused", "unpushed") for r in results) else 0
 

@@ -989,20 +989,10 @@ jobs:
   # The pods' embedded core, updated by each pod itself (2026-12-13). The box job this replaces never ran: no
   # schedule held it, the box pod's egress refuses ssh to the box login, and the box's roster copies predate the
   # pods. Each pod merges core main into its own checkout only when clean and checked (pod_core_update.py).
+  # The other pods carry the same job in their own manifest.local.yaml (INS-3: no fleet names in the tracked list).
   - name: hermes-core-update
     machine: hermes
     schedule: "40 4 * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pod-core-update.log -- python3 ~/Data/.datacore/lib/pod_core_update.py --here ~/Data --apply --push"
-    on_fail: telegram
-    artifacts:
-      - path: "~/.datacore/state/pod-core-update.log"
-        check: regex
-        arg: '"result": "(merged|current)"'
-        max_age_hours: 26
-
-  - name: plur-claw-core-update
-    machine: plur-claw
-    schedule: "45 4 * * *"
     cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pod-core-update.log -- python3 ~/Data/.datacore/lib/pod_core_update.py --here ~/Data --apply --push"
     on_fail: telegram
     artifacts:
