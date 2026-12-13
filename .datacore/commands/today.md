@@ -338,6 +338,7 @@ and the agent's CI diagnosis on dependency PRs.
 **1. The `:AI:` task queue** (the overnight runner):
 - DONE tasks with :NIGHTSHIFT_COMPLETED: property in past 24h
 - REVIEW tasks needing attention
+- Repairs that became yours: open tasks under a `repair:` key assigned to you, or waiting for a person after three failed tries — one line each (the one job check files them; nobody is messaged per failing job)
 - Output files: `*/0-inbox/nightshift-*.md`
 - Summarize with quality scores
 

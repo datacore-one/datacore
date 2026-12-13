@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import os
 import sys
 import time
 from pathlib import Path
@@ -790,7 +791,18 @@ def _age_h(hlc: str | None, now_ms: float) -> float | None:
         return None
 
 
+def _jobcheck_space():
+    import jobcheck
+    from spaces import space_for
+    root = Path(os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
+    return jobcheck.home_space(root, space_for("system", root, "0-personal"))
+
+
 def main() -> int:
+    import jobcheck
+    if jobcheck.switched(_jobcheck_space()):  # decided 4 (jobs fat-loss, 6 Dec): repairs a person takes are a ledger query
+        print("autofix: switched off -- the one check (jobcheck.py) files and closes repairs here")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=None)
     ap.add_argument("--list", action="store_true", help="show repair items and their state")
