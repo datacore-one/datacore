@@ -34,6 +34,15 @@ def _job_verify_never_files_into_the_live_inbox(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _taskrun_never_reads_this_machines_pause(tmp_path_factory, monkeypatch):
+    """taskrun asks the owner's pause before every run (13 December): a test reads a scratch control folder, never
+    this machine's, so a snooze or pause the owner set here cannot turn the suite red (review, round 3)."""
+    tr = sys.modules.get("taskrun")
+    if tr is not None and hasattr(tr, "POLICIES"):
+        monkeypatch.setattr(tr, "POLICIES", tmp_path_factory.getbasetemp() / "no-cos" / "policies.yaml")
+
+
+@pytest.fixture(autouse=True)
 def _executor_registry_restored(monkeypatch):
     """A test that registers an executor (the delegation drill's local one) or
     selects one through $DATACORE_EXECUTOR leaves both as it found them. Left

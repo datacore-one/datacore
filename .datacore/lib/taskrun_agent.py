@@ -9,6 +9,7 @@ import os
 import re
 from pathlib import Path
 
+import claim_backoff
 from taskrun import prop
 
 ROOT = Path.home() / "Data"
@@ -70,9 +71,17 @@ def delivered_files(task, workdir, folder, before):
 LIMIT = re.compile(r"usage limit|(weekly|monthly|session|hour) limit|hit your (\w+ )?limit", re.I)
 
 
-def live(executor, workdir, inbox, spent, delivered=None):
+def is_limit(error):
+    """A usage limit, or a login or credit failure: nothing more runs until a person acts or the limit resets
+    (house rules: reported, then the agent waits). OpenRouter's empty account says "requires more credits"."""
+    return bool(LIMIT.search(error) or claim_backoff.is_usage_limit(error) or claim_backoff.is_access_failure(error))
+
+
+def live(executor, workdir, inbox, spent, delivered=None, actor=None):
     """The runner's one executor function over a lib/executors adapter. Spend goes to `spent`, not the old ledger.
-    An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December)."""
+    An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December).
+    With `actor` (another agent's runner) the executor is told whose task it is and in which space, so its own
+    guard refuses a task that agent does not hold."""
 
     def execute(task, plan_only, timeout):
         if plan_only:  # no read-only mode yet: unapproved work is never started; it waits for a person
@@ -84,12 +93,13 @@ def live(executor, workdir, inbox, spent, delivered=None):
         before = files_in(workdir, folder)
         os.environ["NIGHTSHIFT_RUN"] = "1"  # the agent only: its commit on a code repository's main is refused
         try:
-            res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"])
+            res = executor.run(prompt_for(task, folder, plan_only), timeout_s=timeout, cwd=workdir, item=task["id"],
+                               **({"actor": actor, "space": task["space"]} if actor else {}))
         finally:
             del os.environ["NIGHTSHIFT_RUN"]
         spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
                **({"space": task["space"]} if task.get("space") else {})})
-        if res.error and LIMIT.search(res.error):
+        if res.error and is_limit(res.error):
             return "limit", res.error
         if res.error and res.error != "[spend-emit-failed]":
             return "unknown", res.error

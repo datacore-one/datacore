@@ -13,7 +13,13 @@ copied from, as that stood at its close. Without approval the work runs as a pla
 during a task are never pushed: the space is held for a person (marker inside .git, see held_marker)
 and sits out until a person removes it. No space is synced off main or with unpushed work.
 
-    taskrun.py run --writer AGENT@MACHINE --space DIR [--space DIR ...] --executor NAME [--limit N]
+Every agent runs through this one door (owner, 13 December 2026): the overnight agent through Claude Code,
+the other agents through Hermes or OpenClaw, each on its own machine. Only the overnight agent takes on
+unassigned work and the old runner's tasks; every other agent runs what is assigned to it by name. Nothing starts
+while the owner's pause or snooze, or the agent's own pause, is on; a usage or login limit stops the run and the
+agent waits (claim_backoff) until its quiet interval is over. Two checkouts of one repository run once.
+
+    taskrun.py run --writer AGENT@MACHINE (--space DIR | --all-in ROOT) [...] --executor NAME [--limit N]
                    [--offline] [--today YYYY-MM-DD] [--people a,b]
 """
 import argparse
@@ -28,6 +34,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import claim_backoff
 import taskledger as L
 from delegation_requirements import human_only_reason
 
@@ -90,17 +97,20 @@ def for_agents(tasks, refused):
 OLD_RUNNER = "nightshift"  # the old name of the agent's hourly run, which taskrun replaces
 
 
-def is_mine(t, agent):
-    """Assigned to this agent, or (unassigned) to the hourly run it replaces (meridian rehearsal, 6 December)."""
+def is_mine(t, agent, overnight=True):
+    """Assigned to this agent, or (unassigned) to the hourly run it replaces (meridian rehearsal, 6 December).
+    The old runner's name stands for the overnight agent only: another agent's runner (`overnight` false) never
+    takes it (13 December: a task assigned to it was in every other agent's queue)."""
     assignee = t.get("assignee")
-    return assignee == agent or assignee == OLD_RUNNER or (not assignee and t.get("runner") == OLD_RUNNER)
+    return assignee == agent or (overnight and (assignee == OLD_RUNNER
+                                                or (not assignee and t.get("runner") == OLD_RUNNER)))
 
 
-def query(state, agent, today, refused=None):
+def query(state, agent, today, refused=None, overnight=True):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
     refused = [] if refused is None else refused
-    return sorted(for_agents([t for t in readable(state, refused) if is_mine(t, agent) and free(t, today)], refused),
-                  key=order)
+    return sorted(for_agents([t for t in readable(state, refused) if is_mine(t, agent, overnight) and free(t, today)],
+                             refused), key=order)
 
 
 def safe(is_person):
@@ -210,8 +220,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         cos = chief_of_staff()
         # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
         # stamps); never on a task it made (owner, 6 December).
-        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos
-                  and (who == cos or (who == "migration" and e["type"] == "create")))
+        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos and agent != cos
+                  and (who == cos or (who == "migration" and e["type"] == "create")))  # nor its own run (review)
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
@@ -237,6 +247,73 @@ def roster():
         return lambda actor: bool(actor) and (principal_of(actor)[1] or {}).get("kind") == "human"
     except Exception:
         return lambda actor: False
+
+
+# --- the owner's pause --------------------------------------------------------------------
+
+POLICIES = Path.home() / ".datacore" / "cos" / "policies.yaml"  # the owner's snooze (chief of staff)
+AGENT_CONTROL = "agent-control.json"  # the app's pause button, beside it: {"<slug>": {"paused": bool}}
+
+
+def agent_names(agent, principals=None):
+    """Every name the agent's pause may be filed under: the actor, its roster entry's name, the names it writes as,
+    and its display name as a slug ("Ms Example": ms-example). Unknown roster: the actor alone."""
+    if principals is None:  # no roster file: the actor's own name; a roster that cannot be read raises (fail closed)
+        import actor_identity
+        principals = actor_identity.principals() or {} if Path(actor_identity.PRINCIPALS).exists() else {}
+    names = [agent]
+    for name, p in principals.items():
+        p = p if isinstance(p, dict) else {}
+        if agent == name or agent in [str(w) for w in p.get("writes_as") or []]:
+            names += [name, *map(str, p.get("writes_as") or [])]
+            if p.get("display"):
+                names.append(re.sub(r"[^a-z0-9]+", "-", str(p["display"]).lower()).strip("-"))
+    return list(dict.fromkeys(names))
+
+
+def pause_reason(agent, path=None, names=None):
+    """Why `agent` may not start now ('' when it may): the owner's snooze, or the agent's pause under any of its
+    names. Absent files mean no pause; a control that exists but cannot be read refuses (uncertainty never
+    cancels a pause). The same files `nightshift run` reads (policy_check), read here so no executor skips them."""
+    from execution_controls import globally_paused, read_policy
+    policy = Path(path) if path is not None else POLICIES
+    try:
+        names = names if names is not None else agent_names(agent)
+        snoozed, until = globally_paused(read_policy(policy))
+        try:
+            raw = (policy.parent / AGENT_CONTROL).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = "{}"
+        control = json.loads(raw)
+        if not isinstance(control, dict):
+            raise ValueError("the agent control is not a mapping")
+        stopped = []
+        for name in names:
+            entry = control.get(name)
+            if entry is not None and (not isinstance(entry, dict) or type(entry.get("paused", False)) is not bool):
+                raise ValueError(f"the agent control for {name} is invalid")
+            if entry and entry.get("paused"):
+                stopped.append(name)
+    except Exception as err:  # PolicyError, OSError, ValueError: never permission to run
+        return f"the pause control cannot be read ({type(err).__name__}: {err})"[:300]
+    if snoozed:
+        return f"paused by the owner until {until or 'resumed'}"
+    return f"paused by the owner ({', '.join(stopped)}) until resumed" if stopped else ""
+
+
+def repository(space):
+    """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
+    without credentials or `.git`, else its own path."""
+    shallow = git(space, "rev-parse", "--is-shallow-repository") == "true"  # its first commit is only a boundary
+    root = [] if shallow else (git(space, "rev-list", "--max-parents=0", "HEAD") or "").split()
+    if root:
+        return "root:" + sorted(root)[0]
+    url = git(space, "remote", "get-url", "origin")
+    if not url:
+        return str(Path(space).resolve())
+    url = re.sub(r"^[a-z+]+://([^@/]*@)?", "", url.strip().lower())
+    url = re.sub(r"^[^@/:]+@([^:/]+):", r"\1/", url)  # git@host:org/repo, the scp form
+    return url.rstrip("/").removesuffix(".git")
 
 
 def lock_path(writer):
@@ -365,8 +442,10 @@ def check(space, command, timeout):
     return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
 
 
-def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today):
-    """Run one task. Returns (what happened, stop the run?)."""
+def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today,
+        overnight=True):
+    """Run one task. Returns (what happened, stop the run?). Ownership and the cap-table refusal are read again
+    after the claim: the sync pulls changes in while earlier tasks run (independent review, 13 December)."""
     tid, led, agent = task["id"], L.Ledger(space, writer), L.actor(writer)
     out = {"task": tid, "space": str(space), "title": task["title"]}
     if before_claim:
@@ -375,9 +454,12 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     now_ = L.state_of(space)[0][tid]
     if now_["holder"] != writer:
         return {**out, "outcome": "taken"}, False
-    if not (is_mine(now_, agent) and free({**now_, "holder": None}, today)):  # changed since the query
+    if not (is_mine(now_, agent, overnight) and free({**now_, "holder": None}, today)):  # changed since the query
         led.release(tid)
         return {**out, "outcome": "taken"}, False
+    if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")):  # renamed into cap-table work
+        led.release(tid)
+        return {**out, "outcome": "refused"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
     token = guard(space)
     if token:
@@ -435,8 +517,11 @@ def release_left_over(space, writer, rec):
 
 # --- the run -----------------------------------------------------------------------
 
-def print_view(space, agent, today):
-    """org/nightshift.org: the query's result, printed read-only, replaced in one step."""
+def print_view(space, agent, today, overnight=True):
+    """org/nightshift.org: the overnight agent's queue, printed read-only, replaced in one step. Another agent's
+    runner prints nothing: the file is the overnight agent's view (and a pod's copy of the space would push it)."""
+    if not overnight:
+        return
     state = L.state_of(space)[0]
     text = L.render({t["id"]: t for t in query(state, agent, today)},
                     header=f"# The overnight queue for {agent}: open AI tasks assigned to it. Not edited by hand.")
@@ -448,9 +533,12 @@ def print_view(space, agent, today):
 
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
-        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True):
-    """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks."""
+        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True):
+    """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks.
+    `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
+    `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task."""
     agent = L.actor(writer)
+    paused = paused or pause_reason
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
@@ -458,6 +546,16 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
            "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
     live, where, dirty = [], {}, set()
+    seen, unique = {}, []
+    for space in spaces:  # one checkout per repository: the second is left untouched, not even a record in it
+        repo = repository(space)
+        if repo in seen:
+            rec["sat_out"].append(str(space))
+            rec["why_sat_out"][str(space)] = f"another checkout of the same repository is in this run: {seen[repo]}"
+        else:
+            seen[repo] = str(space)
+            unique.append(space)
+    spaces = unique
 
     def write_records():
         rec["plan_only"].sort()
@@ -476,6 +574,15 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
                 "released": [i for i in rec["released"] if i in ids]})
 
+    why = paused(agent)
+    if not why:
+        blocked, wait = claim_backoff.status(agent)
+        why = f"waiting after a usage limit or a login failure: {wait}" if blocked else ""
+    if why:  # nothing starts: no claim, no sync, no record (the same as `nightshift run` when paused)
+        rec["stopped"] = why
+        return rec
+    if claim_backoff.probing(agent):  # the quiet interval is over: one task probes, not a batch
+        limit = 1
     try:
         lock = one_run(writer)
         lock.__enter__()
@@ -500,9 +607,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     rec["why_sat_out"][str(space)] = why or "sync failed"
             for space in live:
                 release_left_over(space, writer, rec)
-            for space in live:  # the tag is enough: take on approved AI work, up to the limit held at once
+            for space in live if overnight else []:  # the tag is enough: take on approved AI work, up to the limit
                 state, events = L.state_of(space)[0], L.load(space)[0]
-                mine = [t for t in readable(state, []) if is_mine(t, agent) and t["state"] in OPEN]
+                mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
                 refused = []
                 for t in adoptable(state, events, today, is_person, refused)[:max(limit - len(mine), 0)]:
                     L.Ledger(space, writer).set(t["id"], assignee=agent)
@@ -513,15 +620,19 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             picked = []
             for space in live:
                 refused = []
-                picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused)]
+                picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
                 rec["refused"] += refused
                 where.update({tid: str(space) for tid in refused})
             for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
                 if space in dirty:  # held for a person: nothing more runs on whatever the agent left
                     continue
+                why = paused(agent)  # the owner may pause while the run is under way
+                if why:
+                    rec["stopped"] = why
+                    break
                 try:
                     result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
-                                       guard, escaped, before_claim, today)
+                                       guard, escaped, before_claim, today, overnight)
                 except Exception as err:  # never let one task end the night
                     result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
                                     "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
@@ -533,11 +644,16 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 where[task["id"]] = str(space)
                 if result.get("outcome") == "plan":
                     rec["plan_only"].append(task["id"])
+                if result.get("outcome") == "refused":
+                    rec["refused"].append(task["id"])
+                if result.get("outcome") in ("review", "failed"):  # the agent ran and answered: no limit now
+                    claim_backoff.clear(agent)
                 if stop:
                     rec["stopped"] = "usage limit"
+                    claim_backoff.record_failure(agent, str(result.get("why") or "usage limit"))
                     break
             for space in live:
-                print_view(space, agent, today)
+                print_view(space, agent, today, overnight)
         finally:
             for space in live:
                 why = "held for a person" if space in dirty else safe_to_sync(space, online)
@@ -564,15 +680,43 @@ def standin(task, plan_only, timeout):
     return "finished", f"stand-in ran {task['title']!r} (plan only: {plan_only})"
 
 
-def claude_code(writer):
-    """The real agent (lib/executors), through taskrun_agent. Its spend goes to the task's space log."""
+def agent_executor(name, writer):
+    """The real agent (lib/executors), through taskrun_agent. Its spend goes to the task's space log.
+    Another agent's executor works under the agent's own name and in the task's space, so the executor's own guard
+    runs a task only for the actor holding its claim (executors/base.py)."""
     import taskrun_agent
     from executors import get_executor
-    return taskrun_agent.live(get_executor("claude-code"), str(taskrun_agent.ROOT), None,
-                              spent=lambda s: L.Log(s.pop("space"), writer).write("spend", s))
+    return taskrun_agent.live(get_executor(name), str(taskrun_agent.ROOT), None,
+                              spent=lambda s: L.Log(s.pop("space"), writer).write("spend", s),
+                              actor=None if name == "claude-code" else L.actor(writer))
 
 
-EXECUTORS = {"standin": lambda writer: standin, "claude-code": claude_code}
+def claude_code(writer):
+    return agent_executor("claude-code", writer)
+
+
+#: The overnight agent's executors: only these (and only for the overnight agent's writer) take on unassigned work
+#: and the old runner's tasks.
+OVERNIGHT = ("standin", "claude-code")
+#: Each starts the agent as a child of this process, so NIGHTSHIFT_RUN (the commit guard) and the executor's policy
+#: settings reach every command it runs. OpenClaw's gateway route is not offered: its agent's tools run in the
+#: gateway's own server process, which this run's environment never reaches (independent review, 13 December).
+EXECUTORS = {"standin": lambda writer: standin,
+             **{name: (lambda writer, name=name: agent_executor(name, writer))
+                for name in ("claude-code", "hermes", "openclaw")}}
+#: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
+FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read")
+
+
+def is_overnight_writer(writer):
+    """The overnight agent: the old runner's own name, or another name of the same agent in the roster."""
+    agent = L.actor(writer)
+    return agent == OLD_RUNNER or same_agent(agent, OLD_RUNNER)
+
+
+def switched_in(root):
+    """The spaces on the task ledger under `root` (their marker says `taskledger`), in name order."""
+    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and L.switched(p)]
 
 
 def main(argv=None):
@@ -580,7 +724,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--writer", default=os.environ.get("DATACORE_LEDGER_WRITER"), required=False)
-    r.add_argument("--space", action="append", required=True)
+    r.add_argument("--space", action="append", default=[])
+    r.add_argument("--all-in", action="append", default=[], help="every space on the task ledger in this folder")
     r.add_argument("--limit", type=int, default=20)
     r.add_argument("--offline", action="store_true", help="do not sync (tests, a dry look)")
     r.add_argument("--executor", choices=sorted(EXECUTORS), required=True)
@@ -590,16 +735,19 @@ def main(argv=None):
     if not a.writer:
         print("a writer is required: --writer actor@machine or $DATACORE_LEDGER_WRITER", file=sys.stderr)
         return 1
-    missing = [s for s in a.space if not Path(s).is_dir()]
-    if missing or a.limit < 1:
-        print(f"refused: {'no such space: ' + ', '.join(missing) if missing else '--limit must be at least 1'}",
+    missing = [s for s in a.space + a.all_in if not Path(s).is_dir()]
+    spaces = a.space + [str(p) for root in a.all_in for p in switched_in(root)]
+    if missing or a.limit < 1 or not spaces:
+        print(f"refused: {'no such space: ' + ', '.join(missing) if missing else '--limit must be at least 1' if a.limit < 1 else 'no space given or on the task ledger'}",
               file=sys.stderr)
         return 1
     people = set(a.people.split(",")).__contains__ if a.people else None
-    rec = run(a.space, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
-              sync=(lambda space: True) if a.offline else None, online=not a.offline)
+    rec = run(spaces, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
+              sync=(lambda space: True) if a.offline else None, online=not a.offline,
+              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer))
     print(json.dumps(rec, indent=1))
-    return 2 if (rec["stopped"] or "").startswith("another run") else 0
+    stopped = rec["stopped"] or ""
+    return 2 if stopped.startswith("another run") else 3 if stopped.startswith(FAILED_STOPS) else 0
 
 
 if __name__ == "__main__":
