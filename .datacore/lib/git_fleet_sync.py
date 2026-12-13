@@ -1018,9 +1018,17 @@ def main() -> int:
         print("DRY RUN — nothing will be committed. Pass --execute to act.\n")
 
     repos = find_repos(root)
+    door = []
+    if execute:  # a repository whose marker says so goes through the one door (DIP-0051)
+        import gitsync
+        reg = gitsync.registry(root)
+        mine = [r for r in repos if gitsync.switched(r, root, gitsync.category(r, root, reg))]
+        door = [gitsync.sync_repo(r, gitsync.category(r, root, reg) or "knowledge") for r in mine]
+        gitsync.report(door, partial=True)
+        repos = [r for r in repos if r not in mine]
     results = [sync_repo(r, execute, hold, pull) for r in repos]
 
-    total_c = total_s = 0
+    total_c, total_s = sum(d["committed"] for d in door), 0
     for r in results:
         if r['status'] in ('clean',) or r['status'].startswith('SKIP'):
             continue
@@ -1111,6 +1119,12 @@ def main() -> int:
 
     verb = 'Committed' if execute else 'Would commit'
     print(f"{verb} {total_c} file(s); skipped {total_s} as junk.")
+    held = [d for d in door if d["state"] == "blocked"]
+    if held:
+        print(f"\nFAIL: {len(held)} repo(s) held by the one door (gitsync), each waiting for a person:")
+        for d in held:
+            print(f"  {d['name']}: {d['why']}")
+        return 1
 
     # Exit non-zero when a repo is genuinely stuck, so the caller — systemd,
     # cron, a shell pipeline — sees a failure instead of a green run.

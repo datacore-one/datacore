@@ -571,9 +571,12 @@ def old_ledger_writes(repo):
     return new
 
 
-def cycle(repo, online=True, writer=None):
+def cycle(repo, online=True, writer=None, wait=120.0):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
-    the space is off main or holds unpushed work beside the ledger (then a person looks first)."""
+    the space is off main or holds unpushed work beside the ledger (then a person looks first). Under the sync
+    marker (.datacore/sync-phase) the one door syncs the whole space instead (DIP-0051)."""
+    if is_work_tree(repo) and _gitsync().switched(repo):
+        return through_gitsync(repo, online, wait)
     if not is_work_tree(repo):
         return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": [],
                 "warnings": []}
@@ -597,13 +600,24 @@ def cycle(repo, online=True, writer=None):
     return {"synced": writers, "refused": "", "problems": problems, "warnings": stale}
 
 
+def _gitsync():
+    import gitsync
+    return gitsync
+
+
+def through_gitsync(repo, online=True, wait=120.0):
+    """The one door's outcome in the cycle's shape: held is refused; busy, offline and the like are not."""
+    G = _gitsync()
+    r = G.sync_repo(repo, "knowledge", online=online, wait=wait)
+    G.report([r], partial=True)
+    return {"synced": ["gitsync"] if r["state"] == "synced" else [], "problems": [],
+            "refused": r["why"] if r["state"] in ("blocked", "refused") else "",
+            "warnings": [f"{r['state']}: {r['why']}"] * (r["state"] not in G.CALM) + r["notes"]}
+
+
 def _repo_lock(repo):
-    """The per-repository lock the fleet sync already takes (one lock for every syncer on this host)."""
-    try:
-        from ledger_transport import _repo_lock as lock
-    except ImportError:  # a core without the old transport: this file's own lock, one per repository
-        return _locked(Path(repo) / ".git")
-    return lock(Path(repo))
+    """The one sync lock per repository on this host (gitsync.lock): every syncer and the overnight run take it."""
+    return _gitsync().lock(Path(repo))
 
 
 def commit_own(repo, writer, result=None):

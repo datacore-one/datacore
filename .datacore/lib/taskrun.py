@@ -447,6 +447,13 @@ def print_view(space, agent, today):
     os.replace(tmp, path)
 
 
+def one_locked(space, *args, **kwargs):
+    """One task, holding the space's sync lock while it runs: no sync writes the checkout meanwhile (DIP-0051)."""
+    import gitsync
+    with gitsync.lock(space, wait=600):
+        return one(space, *args, **kwargs)
+
+
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
         sync=None, guard=guard, escaped=escaped, before_claim=None, online=True):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks."""
@@ -520,7 +527,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 if space in dirty:  # held for a person: nothing more runs on whatever the agent left
                     continue
                 try:
-                    result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
+                    result, stop = one_locked(space, task, writer, rec["run"], execute, is_person, timeout,
                                        guard, escaped, before_claim, today)
                 except Exception as err:  # never let one task end the night
                     result, stop = {"task": task["id"], "space": str(space), "title": task["title"],

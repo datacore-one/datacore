@@ -29,7 +29,7 @@ MARKER = Path(".datacore") / "sync-phase"  # says `gitsync` in a space, or in th
 _HELD = threading.local()
 
 
-class Busy(Exception):
+class Busy(TimeoutError):
     pass
 
 
@@ -748,7 +748,11 @@ def needs_person(line):
     return line.startswith(("BLOCKED ", "REFUSED ")) or "refused by the commit hook" in line
 
 
-def alert(lines, state_dir, now):
+def line_repo(line):
+    return line.split(" ", 1)[-1].split(":", 1)[0]
+
+
+def alert(lines, state_dir, now, others=()):
     """Alert the first time, and again each day while it lasts; an alert that could not be sent is tried again
     on the next run. A line that cleared is forgotten, so its return is a first time again."""
     f = state_dir / "sync-alerted.json"
@@ -756,17 +760,18 @@ def alert(lines, state_dir, now):
         last = json.loads(f.read_text())
     except (OSError, ValueError):
         last = {}
-    last = {k: v for k, v in last.items() if k in lines} if isinstance(last, dict) else {}
+    last = {k: v for k, v in last.items() if k in lines or k in others} if isinstance(last, dict) else {}
     due = [l for l in lines if l not in last or now - datetime.fromisoformat(last[l]) >= ALERT_AGAIN]
     if due and send_alert(f"Sync on {socket.gethostname().split('.')[0]} needs a person:\n" + "\n".join(due)):
         last.update({l: now.isoformat() for l in due})
     f.write_text(json.dumps(last, indent=1, sort_keys=True))
 
 
-def report(results, state_dir, now=None):
-    """Each new line once; refusals alerted; one status line for the job verifier, written atomically."""
+def report(results, state_dir=None, now=None, partial=False):
+    """Each new line once; refusals alerted; one status line for the job verifier, written atomically. A
+    partial report (a door that synced some repositories only) keeps what it knows of the others."""
     now = now or datetime.now(timezone.utc)
-    state_dir = Path(state_dir)
+    state_dir = Path(state_dir or globals()["state_dir"]())
     state_dir.mkdir(parents=True, exist_ok=True)
     seen_file = state_dir / "sync-reported.json"
     try:
@@ -778,9 +783,13 @@ def report(results, state_dir, now=None):
     for line in lines:
         if line not in seen:
             print(line)
-    seen_file.write_text(json.dumps(sorted(lines)))
-    (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(lines)))  # for this machine's agent
-    alert(sorted(l for l in set(lines) if needs_person(l)), state_dir, now)
+    here = {r["name"] for r in results}
+    others = sorted(l for l in seen if partial and line_repo(l) not in here)
+    seen_file.write_text(json.dumps(sorted(set(lines) | set(others))))
+    (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(set(lines) | set(others))))
+    alert(sorted(l for l in set(lines) if needs_person(l)), state_dir, now, others)
+    if partial:
+        return
     counts = {s: sum(r["state"] == s for r in results) for s in sorted({r["state"] for r in results})}
     blocked = [r["name"] for r in results if r["state"] == "blocked"]
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
