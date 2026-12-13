@@ -1181,3 +1181,61 @@ def test_review1_a_log_file_conflict_after_a_ledger_push_files_no_task(tmp_path)
     r = sync.sync_repo(a, SPACE, file_task=lambda *x: tasks.append(x))
     assert r["state"] == "synced" and tasks == [], (r, tasks)
     assert git(origin, "show", "main:log/me/x.jsonl") + "\n" == '{"n":1}\n{"n":2}\n{"n":3}\n'
+
+
+
+# --- Review round 2 -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("err", [
+    "ssh: connect to host x port 22: Network is down\nfatal: Could not read from remote repository.",
+    "ssh: connect to host x port 22: Host is down\nfatal: Could not read from remote repository.",
+    "fatal: the remote end hung up unexpectedly",
+    "error: RPC failed; curl 56 Recv failure\nfatal: early EOF",
+    "ssh: connect to host x port 22: Undefined error: 0\nfatal: Could not read from remote repository.",
+])
+def test_review2_an_unknown_network_failure_is_offline_never_a_refusal(err):
+    assert sync.is_offline(err), sync.network_reason(err)
+
+
+def test_review2_a_file_that_vanishes_while_it_is_examined_is_not_a_crash(tmp_path, monkeypatch):
+    origin, a = make_origin(tmp_path)
+    write(a, "gone.md", "x\n")
+    write(a, "fine.md", "fine\n")
+    real = Path.stat
+
+    def vanishing(self, *args, **kw):
+        if self.name == "gone.md":
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(self, *args, **kw)
+    monkeypatch.setattr(Path, "stat", vanishing)
+    r = sync.sync_repo(a, SPACE)
+    monkeypatch.setattr(Path, "stat", real)
+    assert r["state"] == "synced", r
+    assert git(origin, "show", "main:fine.md") == "fine"
+
+
+def test_review2_without_a_command_the_alert_takes_the_job_checks_telegram_route(tmp_path, monkeypatch):
+    import job_verify
+    monkeypatch.delenv("DATACORE_ALERT_COMMAND")
+    monkeypatch.setenv("DATACORE_ALERTS_FILE", str(tmp_path / "none.yaml"))
+    sent = []
+    monkeypatch.setattr(job_verify, "_send_telegram", lambda text: sent.append(text) or True)
+    sync.report([blocked()], tmp_path / "state")
+    assert sent and "2-datacore" in sent[0]
+
+
+def test_review2_reports_on_one_machine_wait_for_each_other(tmp_path):
+    import fcntl, threading
+    st = tmp_path / "state"
+    st.mkdir()
+    held = open(st / "sync-report.lock", "a")
+    fcntl.flock(held, fcntl.LOCK_EX)  # another sync is reporting
+    done = threading.Event()
+    t = threading.Thread(target=lambda: (sync.report([blocked()], st), done.set()))
+    t.start()
+    try:
+        assert not done.wait(0.5), "the report did not wait for the other one"
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        held.close()
+    assert done.wait(10)

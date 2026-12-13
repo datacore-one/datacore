@@ -189,3 +189,36 @@ def test_review1_sync_outcomes_without_code_leaves_code_repositories_alone(root,
     monkeypatch.setattr(gitsync, "sync_repo", lambda *a, **k: called.append(a) or gitsync.result(a[0], "current"))
     T.sync_outcomes(r, include_code=False)
     assert called == []
+
+
+
+def test_review2_a_door_hold_still_lets_the_fleet_sync_print_its_own_checks(root, monkeypatch, capsys):
+    import git_fleet_sync as F
+    r, space, origin = root
+    on(space)
+    git(space, "checkout", "-q", "-b", "side")  # the door holds this one
+    old = r / "1-old"
+    old.mkdir()
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(r), "--execute", "--pull"])
+    monkeypatch.setattr(F, "find_repos", lambda root: [space, old])
+    monkeypatch.setattr(F, "sync_repo", lambda repo, *a: {
+        "name": "1-old", "branch": "main", "status": "clean", "committed": [], "skipped": [], "hook_refused": ["x.md"]})
+    monkeypatch.setattr(F, "stranded_branches", lambda repo, now=None: [])
+    assert F.main() == 1
+    printed = capsys.readouterr().out
+    assert "held by the one door" in printed and "1-old: x.md" in printed
+
+
+def test_review2_a_broken_registry_never_stops_the_fleet_sync(root, monkeypatch, capsys):
+    import git_fleet_sync as F
+    r, space, origin = root
+    on(space)
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(r), "--execute", "--pull"])
+    monkeypatch.setattr(F, "find_repos", lambda root: [space])
+    monkeypatch.setattr(gitsync, "registry", lambda root: 1 / 0)
+    seen = []
+    monkeypatch.setattr(F, "sync_repo", lambda repo, *a: seen.append(repo) or {
+        "name": repo.name, "branch": "main", "status": "clean", "committed": [], "skipped": []})
+    monkeypatch.setattr(F, "stranded_branches", lambda repo, now=None: [])
+    F.main()
+    assert seen == [space], "the repository went the old way instead of stopping the sweep"

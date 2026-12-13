@@ -22,8 +22,9 @@ WHOLE_LINES = re.compile(r"^(ledger/[^/]+|log/.+)\.jsonl$")
 NET = {"GIT_SSH_COMMAND": "ssh -o ConnectTimeout=5 -o BatchMode=yes", "GIT_TERMINAL_PROMPT": "0",
        "GIT_LITERAL_PATHSPECS": "1"}  # a file named [a].md is that file, not a pattern
 CALM = {"synced", "current", "busy"}  # every other state is reported, once
-NETWORK = ("could not resolve", "timed out", "connection refused", "network is unreachable", "no route to host",
-           "connection reset", "connection closed", "temporary failure", "could not connect", "unable to access")
+NETWORK = ("could not resolve", "timed out", "connection refused", "network is", "no route to host", "host is down",
+           "connection reset", "connection closed", "temporary failure", "could not connect", "unable to access",
+           "hung up", "early eof", "rpc failed", "undefined error")
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
 MARKER = Path(".datacore") / "sync-phase"  # says `gitsync` in a space, or in the root for code repositories
@@ -104,8 +105,9 @@ def network_reason(err):
         return "remote repository missing"
     lines = [l.strip() for l in (err or "").splitlines() if l.strip()]
     said = next((l for l in lines if l.startswith(("fatal:", "error:"))), lines[-1] if lines else "")
-    said = re.sub(r"(://)[^/@\s]*@", r"\1***@", " ".join(lines[-3:]) if "hook" in e else said)[:200]
-    return ("offline: " if any(n in e for n in NETWORK) else "refused: ") + said  # review 1: a hook is not offline
+    refused = ("hook" in e or "failed to push some refs" in e) and not any(n in e for n in NETWORK)
+    said = re.sub(r"(://)[^/@\s]*@", r"\1***@", " ".join(lines[-3:]) if refused else said)[:200]
+    return ("refused: " if refused else "offline: ") + said  # only a positive refusal is one (reviews 1 and 2)
 
 
 def is_offline(err):
@@ -167,9 +169,9 @@ def hold(repo, xy, path):
     if path.endswith("/") or (p / ".git").exists() or out(repo, "ls-files", "-s", "--", path).startswith("160000"):
         return "a submodule pointer"
     if p.is_file():
-        if p.stat().st_size >= MAX_BYTES:
-            return "too large to share (50 MB or more)"
-        try:
+        try:  # a file can vanish or be unreadable between the listing and here (reviews 1 and 2)
+            if p.stat().st_size >= MAX_BYTES:
+                return "too large to share (50 MB or more)"
             data = p.read_bytes()
         except OSError as exc:
             return f"cannot be read here ({exc.strerror})"

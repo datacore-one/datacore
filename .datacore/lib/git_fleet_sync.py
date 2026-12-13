@@ -1021,9 +1021,15 @@ def main() -> int:
     door = []
     if execute:  # a repository whose marker says so goes through the one door (DIP-0051)
         import gitsync
-        reg = gitsync.registry(root)
-        mine = [r for r in repos if gitsync.switched(r, root, gitsync.category(r, root, reg))]
-        door = [gitsync.sync_repo(r, gitsync.category(r, root, reg) or "knowledge") for r in mine]
+        def on_door(r):  # a registry or marker that cannot be read sends the repository the old way (review 2)
+            try:
+                cat = gitsync.category(r, root, gitsync.registry(root))
+                return cat or "knowledge" if gitsync.switched(r, root, cat) else None
+            except Exception:  # noqa: BLE001
+                return None
+        cats = {r: on_door(r) for r in repos}
+        mine = [r for r in repos if cats[r]]
+        door = [gitsync.sync_repo(r, cats[r]) for r in mine]
         gitsync.report(door, partial=True)
         repos = [r for r in repos if r not in mine]
     results = [sync_repo(r, execute, hold, pull) for r in repos]
