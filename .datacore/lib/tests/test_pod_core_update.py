@@ -146,7 +146,7 @@ def test_main_fails_when_the_push_failed(tmp_path):
 def test_the_pods_come_from_the_roster_never_from_the_code(tmp_path, monkeypatch):
     """INS-3: shipped code names no machine of ours; the pods are the roster's machines reached through another."""
     roster = tmp_path / "infrastructure.yaml"
-    roster.write_text("servers:\n  a: {access: {k8s: {via: b, deployment: a}}}\n  b: {access: {k8s: {deployment: b}}}\n"
+    roster.write_text("servers:\n  a: {access: {k8s: {via: b, deployment: a}}}\n  b: {access: {k8s: {via: b, deployment: b}}}\n"
                       "  c: {ssh_alias: c}\n")
     monkeypatch.setenv("DATACORE_ROSTER", str(roster))
     assert U.pods(roster) == ["a"]

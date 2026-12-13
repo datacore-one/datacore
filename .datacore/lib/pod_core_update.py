@@ -25,7 +25,8 @@ def pods(roster=None):
     """The pods whose core this updates: the roster's machines reached through another machine (`access.k8s.via`)."""
     from jobs.manifest import _servers, roster_path
     return [m for m, c in _servers(roster or roster_path()).items()
-            if isinstance((c.get("access") or {}).get("k8s"), dict) and c["access"]["k8s"].get("via")]
+            if isinstance((c.get("access") or {}).get("k8s"), dict) and c["access"]["k8s"].get("via") not in (None, m)]
+    # a machine reached through itself (the box's own pod) runs the core itself; it is not an embedded copy
 
 
 PROXY = ("https_proxy", "http_proxy", "no_proxy", "all_proxy")
