@@ -875,7 +875,9 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
     except Exception:  # noqa: BLE001 -- the old checks below still run
         door = False
     if etype == "item.create" and door:
-        # A space switched to delegation.py (fat-loss step 11): its filing door judges the delegation.
+        # A space switched to delegation.py (fat-loss step 11): its filing door judges the delegation, and the id
+        # is ours, never the model's (an id that is not text, or one already used, broke or hid the task).
+        payload = {**payload, "id": _new_item_id(payload)}
         if payload.get("check"):
             payload = {**payload, "check": _D.clean_check(payload["check"])}
         why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())

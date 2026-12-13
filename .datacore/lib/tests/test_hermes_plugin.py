@@ -1120,3 +1120,21 @@ def test_who_has_what_reads_a_switched_space_with_the_new_code(as_tris, tmp_path
     monkeypatch.setattr(delegation, "_roster_is_person", lambda a: a == "gregor")
     out = hp.who_has_what_handler()
     assert out.startswith("tris: 1 open") and "Summarise the week" in out, out
+
+
+def test_in_a_switched_space_the_model_never_chooses_the_task_id(as_tris, tmp_path, monkeypatch):
+    """Review, 13 December: an id like ["c1"] made the space unreadable for every reader, the runner included,
+    and an id that already exists was filed and then ignored."""
+    space = _delegation(tmp_path / "2-plur")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    import taskledger
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    for _ in range(2):
+        out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                       payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
+        assert out.startswith("appended item.create"), out
+    assert len(taskledger.state_of(space)[0]) == 2

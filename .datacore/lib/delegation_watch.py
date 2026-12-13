@@ -615,14 +615,16 @@ def _send_owner(text: str) -> bool:
     return r.returncode == 0
 
 
-def alert(found: list[dict], *, state_path=DEFAULT_STATE, send: Callable[[str], bool] | None = None) -> dict:
-    """One message for the new gaps, one for those that cleared. {alerted, cleared, unsent}."""
+def alert(found: list[dict], *, state_path=DEFAULT_STATE, send: Callable[[str], bool] | None = None,
+          read=None) -> dict:
+    """One message for the new gaps, one for those that cleared. Only a space read on this run can clear (a space
+    switched to delegation.py is no longer read here, delegation review 13 December). {alerted, cleared, unsent}."""
     send = send or _send_default
     st = _load(state_path)
     open_ = st.get("open") or {}
     now = {_key(g): g for g in found}
     new = [g for k, g in now.items() if k not in open_]
-    gone = [k for k in open_ if k not in now]
+    gone = [k for k in open_ if k not in now and (read is None or k.split("/", 1)[0] in read)]
     alerted, cleared, unsent = [], [], []
     if new:
         if send(_message(new)):
@@ -892,7 +894,7 @@ def main(argv=None) -> int:
         _save(a.artifact, {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                            "errors": errors, "gaps": found,
                            "line": briefing_line(found, errors) + " " + requests_line(folded)})
-        result = alert(found, state_path=a.state)
+        result = alert(found, state_path=a.state, read=set(folded))
         result.update({f"requests_{k}": v for k, v in report_requests(folded, pauses=pauses(a.root)).items()})
     summary = {"gaps": len(found), "errors": errors, **{k: len(v) for k, v in result.items()}}
     print(json.dumps({**summary, **result, "list": found} if a.json else summary, sort_keys=True))
@@ -907,13 +909,22 @@ def switched_side(root) -> int:
     import delegation_compare
     if not delegation.spaces(root):
         return 0
-    rc = delegation.main(["check", "--root", str(root)])
+    if not (delegation.STATE_DIR / "delegation.json").exists() and DEFAULT_STATE.exists():
+        # The switch: what the old watcher told is carried over first, or every standing gap and finished request
+        # is told again (delegation review, 13 December).
+        if delegation_compare.main(["migrate", "--old-dir", str(DEFAULT_STATE.parent)]):
+            return 1
+    rc = 0
     done = delegation.STATE_DIR / "delegation-compare" / f"{delegation.iso(time.time())[:10]}.ran"
-    if not done.exists():
+    if not done.exists():  # before the check, so the check's summary stays the log's last line
+        try:
+            rc = delegation_compare.main(["daily", "--root", str(root)])
+        except Exception as exc:  # noqa: BLE001 -- the day's comparison failed; said, and tried again tomorrow
+            print(f"delegation compare failed: {type(exc).__name__}: {exc}")
+            rc = 1
         done.parent.mkdir(parents=True, exist_ok=True)
         done.write_text("")
-        rc = delegation_compare.main(["daily", "--root", str(root)]) or rc
-    return rc
+    return delegation.main(["check", "--root", str(root)]) or rc
 
 
 if __name__ == "__main__":

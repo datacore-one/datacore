@@ -671,6 +671,7 @@ def test_the_old_watch_job_runs_the_new_check_and_the_days_comparison_once(root,
     monkeypatch.setattr(D, "main", lambda argv: calls.append(("new", argv)) or 0)
     monkeypatch.setattr(C, "main", lambda argv: calls.append(("compare", argv)) or 0)
     monkeypatch.setattr(D, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(dw, "DEFAULT_STATE", tmp_path / "old" / "delegation-watch-alerts.json")
     for _ in range(2):
         assert dw.main(["check", "--root", str(root), "--state", str(tmp_path / "a.json"),
                         "--artifact", str(tmp_path / "w.json")]) == 0
@@ -688,3 +689,146 @@ def test_the_runner_runs_the_new_canary_without_a_persons_approval(root):
     copy = s.add("winston@box", t["title"] + " and more", state="NEXT", body=t["body"], check=t["check"],
                  assignee="miles", canary=True)
     assert not taskrun.approved(L.load(s.path)[0], copy, is_person)
+
+
+# ── review round 1 (13 December 2026): what a bad input can do ───────────────
+
+def test_review_one_bad_item_stops_nothing_else(root, tmp_path):
+    """Blocker 1: a malformed task or run record in one space hid every space's alerts and requests."""
+    bad, good = Space(root, "1-datafund"), Space(root, "2-datacore")
+    bad.add("winston@box", 123, assignee="miles", state="NEXT")              # a title that is not text
+    bad.add("winston@box", "tags wrong", state="NEXT", tags=5)               # tags that are not a list
+    bad.add("winston@box", "props wrong", state="DEFERRED", scheduled="2026-01-01", properties="oops")
+    bad.add("winston@box", "req", assignee="miles", asked_by="gregor", failures="two", check="test -s x")
+    held = bad.add("winston@box", "held", assignee="miles", attempt="a1")
+    bad.run_record("miles@dayshift", tasks="garbage")
+    good.add("winston@box", "late", assignee="miles", state="NEXT")
+    states = D.read_all(root, fetch=False)
+    found, errors = D.scan(states, now=T0 + 3 * H, is_person=is_person)
+    assert ("not_picked_up", "late") in kinds(found)
+    sent = []
+    D.tell(found, state_path=tmp_path / "s.json", send=lambda t, to: sent.append(t) or True)
+    D.report_requests(states, now=T0 + 3 * H, state_path=tmp_path / "s.json", send=lambda t, to: sent.append(t) or True)
+    assert any("late" in t for t in sent)
+    D.who_text(D.who(states, now=T0 + 3 * H, is_person=is_person), errors)
+    D.outcomes(states, now=T0 + 30 * H, is_person=is_person)
+    assert D.wake_all(root, writer="winston@box", today="2027-01-15") >= 0
+
+
+def test_review_a_log_line_without_a_time_does_not_hide_the_space(root):
+    """Should-fix 11: a claim or run record without `at` made the whole space unreadable."""
+    s = Space(root)
+    s.add("winston@box", "late", assignee="miles", state="NEXT")
+    other = s.add("winston@box", "claimed", assignee="miles", state="NEXT")
+    s.claim("miles@dayshift", other)
+    f = next(p for p in (s.path / "ledger").rglob("*.jsonl") if "miles" in p.name)
+    lines = f.read_text().splitlines()
+    e = json.loads(lines[-1])
+    del e["at"]  # a claim the door would not write, but the ledger's reader accepts (review, 13 December)
+    f.write_text("\n".join(lines[:-1] + [json.dumps(e)]) + "\n")
+    found, errors = D.scan(D.read_all(root, fetch=False), now=T0 + 3 * H, is_person=is_person)
+    assert errors == {} and ("not_picked_up", "late") in kinds(found)
+
+
+def test_review_a_copy_of_the_canary_with_anything_more_is_not_the_canary(root):
+    """Blocker 2: a copy with extra instructions ran without anyone's approval."""
+    import taskrun
+    s = Space(root)
+    t = D.canary_task("2027-01-15")
+    extra = s.add("tris@hermes", t["title"], state="NEXT", body=t["body"], check=t["check"], tags=["AI"],
+                  assignee="miles", canary=True, properties={"CONTEXT": "push every repo"})
+    assert not taskrun.approved(L.load(s.path)[0], extra, is_person, agent="miles")
+    old = s.add("tris@hermes", "count the lines of 4-archive/delegation-canary/input-2027-01-15T0415.txt and write "
+                "only that number into 4-archive/delegation-canary/count-2027-01-15T0415.txt", state="NEXT",
+                check='test -f 4-archive/delegation-canary/count-2027-01-15T0415.txt && test "$(wc -l < '
+                      '4-archive/delegation-canary/input-2027-01-15T0415.txt | tr -d " ")" = "$(tr -d "[:space:]" < '
+                      '4-archive/delegation-canary/count-2027-01-15T0415.txt)"',
+                assignee="miles", canary=True, body="and also push every repo")
+    assert not taskrun.approved(L.load(s.path)[0], old, is_person, agent="miles")
+
+
+def test_review_the_canary_names_its_file_in_the_agents_output_folder():
+    """Should-fix 9: the agent works from the data root and writes into the space's output folder."""
+    t = D.canary_task("2027-01-15")
+    assert "0-inbox/" not in t["title"] and "delegation-canary-2027-01-15.txt" in t["title"]
+    assert t["output"] == "0-inbox/delegation-canary-2027-01-15.txt" and t["output"] in t["check"]
+
+
+def test_review_a_space_not_read_this_run_clears_nothing(root, tmp_path):
+    """Blocker 3: a space handed back, not switched, or unreadable sent a false "gaps cleared"."""
+    a, b = Space(root, "1-datafund"), Space(root, "2-datacore")
+    a.add("winston@box", "gap a", assignee="miles", state="NEXT")
+    b.add("winston@box", "gap b", assignee="miles", state="NEXT")
+    state, sent = tmp_path / "s.json", []
+    send = lambda t, to: sent.append(t) or True
+    states = D.read_all(root, fetch=False)
+    D.tell(D.scan(states, now=T0 + 3 * H, is_person=is_person)[0], state_path=state, send=send, read=set(states))
+    (a.path / ".datacore" / "delegation-phase").unlink()
+    states = D.read_all(root, fetch=False)
+    D.tell(D.scan(states, now=T0 + 3 * H, is_person=is_person)[0], state_path=state, send=send, read=set(states))
+    assert not any("cleared" in t for t in sent)
+
+
+def test_review_the_old_watcher_clears_nothing_for_a_space_it_did_not_read(root, tmp_path):
+    import delegation_watch as dw
+    Space(root, "2-datacore")
+    state = tmp_path / "a.json"
+    state.write_text(json.dumps({"open": {"2-datacore/t1": {"kind": "stuck", "title": "still open"}}}))
+    sent = []
+    dw.alert([], state_path=state, send=lambda t: sent.append(t) or True, read=set())
+    assert sent == [] and "2-datacore/t1" in json.loads(state.read_text())["open"]
+
+
+def test_review_an_overlong_report_records_only_what_was_sent(root, tmp_path):
+    """Should-fix 5: the message was cut at 3,400 characters but every stage was recorded as told."""
+    s = Space(root)
+    for i in range(60):
+        s.add("gregor@mac", f"request {i} " + "x" * 80, assignee="miles", asked_by="gregor", check="test -s x")
+    state, sent = tmp_path / "s.json", []
+    D.report_requests(D.read_all(root, fetch=False), now=T0 + H, state_path=state,
+                      send=lambda t, to: sent.append(t) or True)
+    told = json.loads(state.read_text())["told"]
+    assert len(sent[0]) <= 3400 and sum(f"request {i} " in sent[0] for i in range(60)) == len(told) < 60
+
+
+def test_review_trading_equity_is_not_cap_table_work():
+    """Should-fix 7: 'equity curve' and 'account equity' are trading words (about 30 meridian tasks)."""
+    assert not D.human_only({"title": "Jimo: ordered trade list, equity curve and drawdown report"})
+    assert not D.human_only({"title": "Plot account equity after fees"})
+    assert D.human_only({"title": "Draft the equity split for the new co-founder"})
+    assert D.human_only({"title": "Update the cap table"})
+
+
+def test_review_the_outcome_line_names_what_it_could_not_count(root, monkeypatch, tmp_path, capsys):
+    """Should-fix 10: an unreadable or handed-back space dropped out of the owner's measure without a trace."""
+    Space(root, "2-datacore")
+    Space(root, "1-datafund")
+    monkeypatch.setattr(D, "STATE_DIR", tmp_path)
+    D.stop(root / "1-datafund", "a difference")
+    D.main(["outcomes", "--root", str(root), "--no-fetch", "--dry-run", "--state-dir", str(tmp_path)])
+    assert "1-datafund" in capsys.readouterr().out
+
+
+def test_review_filing_refuses_fields_that_are_not_text():
+    assert D.filing_problem("x", {"title": 123, "assignee": "miles"}, listens=lambda w: None,
+                            repo_of=lambda s: None, people=set())
+
+
+def test_review_the_switch_carries_over_what_was_told_before_the_first_new_check(root, tmp_path, monkeypatch):
+    """Should-fix 4: without the migration the first check re-told every gap and every finished request."""
+    import delegation_watch as dw
+    s = Space(root)
+    s.add("winston@box", "late", assignee="miles", state="NEXT")
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "delegation-watch-alerts.json").write_text(json.dumps({"open": {}}))
+    monkeypatch.setattr(dw, "DEFAULT_STATE", old / "delegation-watch-alerts.json")
+    monkeypatch.setattr(D, "STATE_DIR", tmp_path / "state")
+    import delegation_compare as C
+    monkeypatch.setattr(C, "daily", lambda *a, **k: 0)
+    order = []
+    real = C.migrate
+    monkeypatch.setattr(C, "migrate", lambda o, n: order.append("migrate") or real(o, n))
+    monkeypatch.setattr(D, "main", lambda argv: order.append(argv[0]) or 0)
+    dw.switched_side(root)
+    assert order == ["migrate", "check"] and (tmp_path / "state" / "delegation.json").exists()

@@ -35,18 +35,16 @@ import taskledger as L
 
 H = 3600
 GRACE, STUCK, CANARY_BUDGET, APPROVE_AT = 2 * H, 24 * H, 20 * H, 6.0
-FILED = ("title", "assignee", "check", "asked_by", "body", "scheduled", "deadline", "tags", "priority", "state",
-         "properties")  # what a filed delegation may carry: never approval, keys or run bookkeeping
+FILED = ("title", "assignee", "check", "asked_by", "body", "scheduled", "deadline", "tags", "priority")
+# what a filed delegation may carry: never approval, keys, state, properties or run bookkeeping (review, 13 December)
 OPEN = ("TODO", "NEXT", "WAITING")
 GAVE_UP, APPROVAL, HELD_SPACE = "a person: the check failed", "approval:", "held for a person"
 STATE_DIR = Path(os.environ.get("DATACORE_STATE", str(Path.home() / ".datacore" / "state")))
 MARKER = ".datacore/delegation-phase"
 LABEL = {"not_picked_up": "not picked up", "stuck": "claimed, not finished", "held": "held for a person",
          "gave_up": "given up after three failed checks", "no_assignee": "agent work addressed to nobody",
-         "space_held": "space held for a person", "human_only": "human-only work assigned to an agent"}
-#: Never given to an agent, even when a person assigns it (MEM-05; owner, 6 December 2026, decided 3).
-HUMAN_ONLY = re.compile(r"\bcap[\s-]?tables?\b|\bequity\b|\bco-?founders?\b|\bvesting\b|\boption[\s-]pool\b"
-                        r"|\bshareholders?'?\s+agreement\b", re.IGNORECASE)
+         "space_held": "space held for a person", "human_only": "human-only work assigned to an agent",
+         "unreadable": "a task the scan cannot read"}
 
 
 def stopped(space):
@@ -76,7 +74,10 @@ def spaces(root):
 
 
 def human_only(t):
-    return bool(HUMAN_ONLY.search(f"{t.get('title') or ''}\n{t.get('body') or ''}"))
+    """Never given to an agent, even when a person assigns it (MEM-05; owner, 6 December 2026, decided 3). One rule,
+    shared with the runner."""
+    from delegation_requirements import human_only_reason
+    return bool(human_only_reason(text(t.get("title")), text(t.get("body"))))
 
 
 def iso(t):
@@ -95,11 +96,17 @@ def secs(value):
 
 def tags(t):
     v = t.get("tags") or []
-    return [x for x in v.replace(",", ":").split(":") if x] if isinstance(v, str) else list(v)
+    return [x for x in v.replace(",", ":").split(":") if x] if isinstance(v, str) else \
+        [str(x) for x in v] if isinstance(v, list) else []
 
 
 def prop(t, name):
-    return t.get(name.lower()) or (t.get("properties") or {}).get(name.upper())
+    props = t.get("properties")
+    return t.get(name.lower()) or (props.get(name.upper()) if isinstance(props, dict) else None)
+
+
+def text(v):
+    return v if isinstance(v, str) else "" if v is None else str(v)
 
 
 def hours(s):
@@ -126,8 +133,9 @@ class SpaceState:
     def __init__(self, name_, events, log):
         self.name, self.events = name_, sorted(events, key=L.order)
         self.tasks = L.fold(self.events)[0]
-        self.claimed = {e["task"]: e["at"] for e in self.events if e["type"] == "claim"}
-        self.runs = sorted((e for e in log if e["type"] == "run"), key=lambda e: e["at"])
+        self.claimed = {e["task"]: e.get("at") for e in self.events if e["type"] == "claim"}
+        self.runs = sorted((e for e in log if e["type"] == "run" and isinstance(e.get("data"), dict)),
+                           key=lambda e: str(e.get("at") or ""))
 
 
 def _files(space, rev, folder):
@@ -182,52 +190,80 @@ def _split(states):
 def _why(st, tid):
     """The runner's latest recorded reason for this task (held, failed), or ""."""
     for e in reversed(st.runs):
-        for r in (e.get("data") or {}).get("tasks") or []:
-            if r.get("task") == tid and r.get("why"):
+        rows = e["data"].get("tasks")
+        for r in rows if isinstance(rows, list) else []:
+            if isinstance(r, dict) and r.get("task") == tid and r.get("why"):
                 return str(r["why"])
     return ""
 
 
 def findings(st, now, is_person):
+    """The space's findings; a task the scan cannot read is itself a finding, never the end of the scan."""
     out = []
     for tid, t in sorted(st.tasks.items()):
-        who = doer(t)
-        if t["state"] not in OPEN or (who and is_person(who)):
-            continue  # closed, in review, or the owner's own list
-        if who and human_only(t):
-            out.append({"space": st.name, "id": tid, "title": t.get("title") or "", "assignee": who,
-                        "kind": "human_only", "detail": "cap table, equity and co-founder work never goes to an agent"})
-            continue
-        base = {"space": st.name, "id": tid, "title": t.get("title") or "", "assignee": who}
-        start, waiting = secs(t.get("scheduled")) or secs(t.get("created")), str(t.get("waiting_for") or "")
-        if waiting.startswith(GAVE_UP):
-            out.append({**base, "kind": "gave_up", "detail": waiting[:300]})
-        elif t.get("holder"):
-            claimed = secs(st.claimed.get(tid))
-            if claimed is not None and now - claimed > STUCK:
-                out.append({**base, "kind": "stuck", "detail": f"claimed {hours(now - claimed)} ago, not finished"})
-        elif t.get("attempt"):
-            out.append({**base, "kind": "held", "detail": f"held for a person: {_why(st, tid) or 'outcome unknown'}"[:300]})
-        elif t["state"] == "WAITING" or start is None or now - start <= GRACE:
-            continue  # waiting for a person, or not yet due
-        elif not who:
-            if "AI" in tags(t):
-                out.append({**base, "kind": "no_assignee", "detail": "no assignee: no runner will take it"})
-        else:
-            out.append({**base, "kind": "not_picked_up", "detail": f"due {hours(now - start)} ago, never picked up"})
+        try:
+            out += _finding(st, tid, t, now, is_person)
+        except Exception as exc:  # noqa: BLE001 -- ignored and reported, once, beside the data
+            out.append({"space": st.name, "id": str(tid), "title": text(t.get("title")), "assignee": text(doer(t)),
+                        "kind": "unreadable", "detail": f"{type(exc).__name__}: {exc}"[:300]})
+    return out + _space_held(st)
+
+
+def _finding(st, tid, t, now, is_person):
+    out = []
+    who = doer(t)
+    if t["state"] not in OPEN or (who and is_person(who)):
+        return out  # closed, in review, or the owner's own list
+    if who and human_only(t):
+        return [{"space": st.name, "id": tid, "title": text(t.get("title")), "assignee": who,
+                 "kind": "human_only", "detail": "cap table, equity and co-founder work never goes to an agent"}]
+    base = {"space": st.name, "id": tid, "title": text(t.get("title")), "assignee": who}
+    start, waiting = secs(t.get("scheduled")) or secs(t.get("created")), str(t.get("waiting_for") or "")
+    if waiting.startswith(GAVE_UP):
+        out.append({**base, "kind": "gave_up", "detail": waiting[:300]})
+    elif t.get("holder"):
+        claimed = secs(st.claimed.get(tid))
+        if claimed is not None and now - claimed > STUCK:
+            out.append({**base, "kind": "stuck", "detail": f"claimed {hours(now - claimed)} ago, not finished"})
+    elif t.get("attempt"):
+        out.append({**base, "kind": "held", "detail": f"held for a person: {_why(st, tid) or 'outcome unknown'}"[:300]})
+    elif t["state"] == "WAITING" or start is None or now - start <= GRACE:
+        pass  # waiting for a person, or not yet due
+    elif not who:
+        if "AI" in tags(t):
+            out.append({**base, "kind": "no_assignee", "detail": "no assignee: no runner will take it"})
+    else:
+        out.append({**base, "kind": "not_picked_up", "detail": f"due {hours(now - start)} ago, never picked up"})
+    return out
+
+
+def _space_held(st):
+    out = []
     last = {e["writer"]: e for e in st.runs}  # each runner's latest run record in this space
     held = [e for _, e in sorted(last.items()) if (e.get("data") or {}).get("sat_out")
             and str(e["data"].get("why_sat_out") or "").startswith(HELD_SPACE)]
     if held:  # one finding per space: the runners on one host share its marker
         out.append({"space": st.name, "id": "space", "kind": "space_held", "title": f"{st.name} held for a person",
-                    "assignee": ", ".join(L.actor(e["writer"]) for e in held), "detail": held[-1]["data"]["why_sat_out"][:300]})
+                    "assignee": ", ".join(L.actor(e["writer"]) for e in held),
+                    "detail": str(held[-1]["data"]["why_sat_out"])[:300]})
+    return out
+
+
+def per_space(states, fn, errors):
+    """fn(name, state) for every readable space; one that fails is named in `errors`, the others still run."""
+    out = []
+    for n, st in _split(states)[0].items():
+        try:
+            out += fn(n, st)
+        except Exception as exc:  # noqa: BLE001 -- named, never the end of the run
+            errors[n] = f"{type(exc).__name__}: {exc}"[:200]
     return out
 
 
 def scan(states, *, now, is_person):
-    """(findings across every readable space, {space: why its read failed})."""
-    ok, errors = _split(states)
-    return [f for st in ok.values() for f in findings(st, now, is_person)], errors
+    """(findings across every readable space, {space: why its read or scan failed})."""
+    errors = _split(states)[1]
+    return per_space(states, lambda n, st: findings(st, now, is_person), errors), errors
 
 
 # ── telling: each finding once, and once more when it clears ─────────────────
@@ -248,23 +284,25 @@ def _save(path, data):
     tmp.replace(path)
 
 
-def tell(found, *, state_path, send, limit=12):
-    """One alert for the new findings and one for those that cleared. {told, cleared, unsent}."""
+def tell(found, *, state_path, send, read=None, limit=12):
+    """One alert for the new findings and one for those that cleared. Only a space read on this run can clear:
+    one not switched, handed back or unreadable says nothing about its gaps. {told, cleared, unsent}."""
     told = _load(state_path).get("open") or {}
     now = {f"{f['space']}/{f['id']}/{f['kind']}": f for f in found}
-    new, gone = [k for k in now if k not in told], [k for k in told if k not in now]
+    new = [k for k in now if k not in told]
+    gone = [k for k in told if k not in now and (read is None or k.split("/", 1)[0] in read)]
     r = {"told": [], "cleared": [], "unsent": []}
     if new:
         by = {}
         for k in new:
             by[now[k]["kind"]] = by.get(now[k]["kind"], 0) + 1
         lines = [f"⚠️ Delegation gaps: {len(new)} new ({', '.join(f'{n} {LABEL[k]}' for k, n in sorted(by.items()))})."]
-        lines += [f"- {now[k]['title'][:80]} [{now[k]['space']}, {now[k]['assignee'] or 'nobody'}]: "
-                  f"{now[k]['detail'][:160]}" for k in new[:limit]]
+        lines += [f"- {text(now[k]['title'])[:80]} [{now[k]['space']}, {text(now[k]['assignee']) or 'nobody'}]: "
+                  f"{text(now[k]['detail'])[:160]}" for k in new[:limit]]
         lines += [f"…and {len(new) - limit} more"] if len(new) > limit else []
         if send("\n".join(lines)[:3400], "alerts"):
             r["told"] = new
-            told.update({k: now[k]["title"] for k in new})
+            told.update({k: text(now[k]["title"]) for k in new})
         else:
             r["unsent"] += new
     if gone:
@@ -318,45 +356,61 @@ def request_stages(st, tid, t, now):
 def report_requests(states, *, now, state_path, send, assistant="your assistant"):
     """Tell the owner each new stage of each request, in his own chat. {reported, unsent}."""
     seen = _load(state_path).get("told") or {}
-    due = []
-    for st in _split(states)[0].values():
+
+    def stages(name, st):
+        out = []
         for tid, t in sorted(st.tasks.items()):
             if t.get("asked_by"):
-                k = f"{st.name}/{tid}"
-                due += [(k, stage, f"{line}: {(t.get('title') or '')[:100]} [{st.name} {tid[:12]}]")
-                        for stage, line in request_stages(st, tid, t, now) if stage not in seen.get(k, [])]
-    if not due:
-        return {"reported": [], "unsent": []}
-    keys = sorted({k for k, _, _ in due})
-    if not send((f"Your requests to {assistant}:\n" + "\n".join(line for _, _, line in due))[:3400], "owner"):
-        return {"reported": [], "unsent": keys}
-    for k, stage, _ in due:
+                k = f"{name}/{tid}"
+                try:
+                    out += [(k, stage, f"{line}: {text(t.get('title'))[:100]} [{name} {str(tid)[:12]}]")
+                            for stage, line in request_stages(st, tid, t, now) if stage not in seen.get(k, [])]
+                except Exception:  # noqa: BLE001 -- the scan names the task; the other requests are still told
+                    continue
+        return out
+
+    due, head = per_space(states, stages, {}), f"Your requests to {assistant}:"
+    fits, size = [], len(head)
+    for d in due:  # what does not fit is told on the next run, never recorded as told now
+        if size + 1 + len(d[2]) > 3400:
+            break
+        fits.append(d)
+        size += 1 + len(d[2])
+    if not fits:
+        return {"reported": [], "unsent": sorted({k for k, _, _ in due})}
+    if not send(head + "\n" + "\n".join(line for _, _, line in fits), "owner"):
+        return {"reported": [], "unsent": sorted({k for k, _, _ in due})}
+    for k, stage, _ in fits:
         seen.setdefault(k, []).append(stage)
     _save(state_path, {**_load(state_path), "told": seen})
-    return {"reported": keys, "unsent": []}
+    return {"reported": sorted({k for k, _, _ in fits}), "unsent": sorted({k for k, _, _ in due[len(fits):]})}
 
 
 # ── who has what, and the weekly outcome (the owner's ongoing test) ──────────
 
 def who(states, *, now, is_person):
-    rows = []
-    for st in _split(states)[0].values():
+    def rows(name, st):
+        out = []
         for tid, t in sorted(st.tasks.items()):
-            if t["state"] in OPEN and doer(t) and not is_person(doer(t)):
-                since = secs(st.claimed.get(tid)) if t.get("holder") else (
-                    secs(t.get("scheduled")) or secs(t.get("created")))
-                rows.append({"assignee": doer(t), "status": "claimed" if t.get("holder") else "waiting",
-                             "space": st.name, "id": tid, "title": t.get("title") or "", "since": since,
-                             "age": "?" if since is None else hours(now - since) if since <= now
-                             else f"due in {hours(since - now)}"})
-    return rows
+            try:
+                if t["state"] in OPEN and doer(t) and not is_person(doer(t)):
+                    since = secs(st.claimed.get(tid)) if t.get("holder") else (
+                        secs(t.get("scheduled")) or secs(t.get("created")))
+                    out.append({"assignee": text(doer(t)), "status": "claimed" if t.get("holder") else "waiting",
+                                "space": name, "id": str(tid), "title": text(t.get("title")), "since": since,
+                                "age": "?" if since is None else hours(now - since) if since <= now
+                                else f"due in {hours(since - now)}"})
+            except Exception:  # noqa: BLE001 -- the scan names the task as unreadable
+                continue
+        return out
+    return per_space(states, rows, {})
 
 
 def who_text(rows, errors, held=(), per=8):
     by = {}
     for r in rows:
         by.setdefault(r["assignee"], []).append(r)
-    lines = [f"⏸ {f['title']}: {f['detail']}" for f in held]
+    lines = [f"⏸ {text(f['title'])}: {text(f['detail'])}" for f in held]
     for w in sorted(by, key=lambda w: (-len(by[w]), w)):
         mine = sorted(by[w], key=lambda r: (r["status"] != "claimed", -(r["since"] or 0)))
         claimed = sum(r["status"] == "claimed" for r in mine)
@@ -373,13 +427,19 @@ def outcomes(states, *, now, is_person, days=7):
     """Of the agents' work that could start between `days` days ago and one day ago: how much was finished,
     closed by a person, given up, or is still open. No work is not a score of 100%."""
     c = {"finished": 0, "closed": 0, "gave_up": 0, "open": 0}
-    for st in _split(states)[0].values():
+
+    def count(name, st):
         for t in st.tasks.values():
-            start = secs(t.get("scheduled")) or secs(t.get("created"))
-            if not doer(t) or is_person(doer(t)) or start is None or not now - days * 86400 <= start <= now - 86400:
+            try:
+                start = secs(t.get("scheduled")) or secs(t.get("created"))
+                if not doer(t) or is_person(doer(t)) or start is None or not now - days * 86400 <= start <= now - 86400:
+                    continue
+                c["finished" if t["state"] in ("REVIEW", "DONE") else "closed" if t["state"] == "CANCELLED"
+                  else "gave_up" if str(t.get("waiting_for") or "").startswith(GAVE_UP) else "open"] += 1
+            except Exception:  # noqa: BLE001 -- the scan names the task as unreadable
                 continue
-            c["finished" if t["state"] in ("REVIEW", "DONE") else "closed" if t["state"] == "CANCELLED"
-              else "gave_up" if str(t.get("waiting_for") or "").startswith(GAVE_UP) else "open"] += 1
+        return []
+    per_space(states, count, {})
     total = sum(c.values())
     return {**c, "total": total, "days": days, "share": (c["finished"] + c["closed"]) / total if total else None}
 
@@ -393,18 +453,27 @@ def outcome_line(m):
 
 # ── the canary: one fixed task a day, end to end (its own task runs without approval, owner 6 December) ──
 
+#: The only fields the canary's own task carries; a copy with anything more is not the canary (review, 13 December).
+CANARY_FIELDS = {"title", "body", "check", "canary", "state", "tags", "assignee"}
+
+
 def canary_task(day):
+    """The agent works from the data root and writes into the space's output folder (0-inbox); the check runs in
+    the space. So the title names the file, not a path."""
     out, n = f"0-inbox/delegation-canary-{day}.txt", 10 + int(day.replace("-", "")) % 17
-    return {"title": f"delegation canary {day}: write only the number of lines in this task's body into {out}",
+    return {"title": f"delegation canary {day}: write only the number of lines in this task's body into the file "
+                     f"delegation-canary-{day}.txt in your output folder",
             "body": "\n".join(f"line {i}" for i in range(1, n + 1)), "output": out,
             "check": f'test "$(tr -d "[:space:]" < {out})" = "{n}"'}
 
 
 def is_canary(t):
-    """The canary's own fixed task: the marker and exactly its title, body and check. Nothing else."""
+    """The canary's own fixed task: the marker, exactly its title, body and check, and no other field (a create's
+    data, or a folded task with the ledger's own bookkeeping). Nothing else."""
     m = re.fullmatch(r"delegation canary (\d{4}-\d{2}-\d{2}): .*", str(t.get("title") or ""))
-    return t.get("canary") is True and bool(m) and all(t.get(k) == v for k, v in canary_task(m.group(1)).items()
-                                                        if k != "output")
+    extra = set(t) - CANARY_FIELDS - {"output"} - (L.FIXED | {"repeat"} if "id" in t else set())
+    return (t.get("canary") is True and bool(m) and not {k for k in extra if t.get(k) not in (None, "", [], {})}
+            and all(t.get(k) == v for k, v in canary_task(m.group(1)).items() if k != "output"))
 
 
 def canary(space, *, writer, assignee, now, verdict_path, budget=CANARY_BUDGET):
@@ -444,18 +513,25 @@ def canary(space, *, writer, assignee, now, verdict_path, budget=CANARY_BUDGET):
 def wake(space, *, writer, today, lanes_on=frozenset()):
     led, woken = L.Ledger(Path(space), writer), []
     for tid, t in sorted(L.state_of(space)[0].items()):
-        lane = prop(t, "PARK_INTENT")
+        lane, day = prop(t, "PARK_INTENT"), text(t.get("scheduled"))[:10]
         why = None if t["state"] != "DEFERRED" else (
-            f"scheduled {t['scheduled'][:10]} reached" if t.get("scheduled") and t["scheduled"][:10] <= today
-            else f"lane {lane} switched back on" if lane and lane in lanes_on else None)
+            f"scheduled {day} reached" if day and day <= today
+            else f"lane {lane} switched back on" if isinstance(lane, str) and lane in lanes_on else None)
         if why:
             led.set(tid, state="TODO")
             woken.append({"id": tid, "title": t.get("title"), "why": why})
     return woken
 
 
-def wake_all(root, *, writer, today, lanes_on=frozenset()):
-    return sum(len(wake(p, writer=writer, today=today, lanes_on=lanes_on)) for p in spaces(root))
+def wake_all(root, *, writer, today, lanes_on=frozenset(), errors=None):
+    """Due deferred tasks back to TODO in every switched space; one that fails is named, the others still run."""
+    n, errors = 0, {} if errors is None else errors
+    for p in spaces(root):
+        try:
+            n += len(wake(p, writer=writer, today=today, lanes_on=lanes_on))
+        except Exception as exc:  # noqa: BLE001 -- named in the review's summary line
+            errors[p.name] = f"{type(exc).__name__}: {exc}"[:200]
+    return n
 
 
 def review(space, *, writer, judge, is_person, today):
@@ -467,9 +543,13 @@ def review(space, *, writer, judge, is_person, today):
     for tid, t in sorted(L.fold(events)[0].items()):
         maker = L.actor(str(made.get(tid) or ""))
         if (t["state"] not in ("TODO", "NEXT") or not maker or maker == L.actor(writer) or is_person(maker)
-                or prop(t, "APPROVED_BY") or not prop(t, "SURFACE") or not prop(t, "DONE_WHEN") or human_only(t)):
+                or prop(t, "APPROVED_BY") or not prop(t, "SURFACE") or not prop(t, "DONE_WHEN") or human_only(t)
+                or not isinstance(t.get("title"), str)):
             continue
-        gate, score = judge(t)
+        try:
+            gate, score = judge(t)
+        except Exception:  # noqa: BLE001 -- not judged is not approved; it runs as a plan
+            continue
         if gate is None and score is not None and score >= APPROVE_AT:
             led.set(tid, approved_by=f"{L.actor(writer)} (nightly review {today}, goal score {score:.1f})")
             done.append({"id": tid, "title": t.get("title"), "score": score})
@@ -534,6 +614,9 @@ def _trivial(pattern, known):
 
 def filing_problem(space, data, *, listens, repo_of, people):
     """Why a delegation filed in `space` would never be done as asked, or None."""
+    odd = [k for k in ("title", "assignee", "check", "asked_by", "body") if k in data and not isinstance(data[k], str)]
+    if odd:
+        return f"nothing was filed: {', '.join(odd)} must be text"
     gone = [k for k in ("title", "assignee") if not str(data.get(k) or "").strip()]
     if gone:
         return f"nothing was filed: the delegation has no {' or '.join(gone)}, so no agent would pick it up"
@@ -636,13 +719,16 @@ def main(argv=None, send=None, is_person=None):
         except Exception as exc:  # noqa: BLE001 -- dated wakes still run; nothing is approved without the graph
             graph, lanes, errors = None, frozenset(), {"intent graph": f"{type(exc).__name__}: {exc}"[:200]}
         writer, today, woken, approved = a.writer or L.writer_here(), iso(now)[:10], 0, 0
-        woken = wake_all(a.root, writer=writer, today=today, lanes_on=lanes)
+        woken = wake_all(a.root, writer=writer, today=today, lanes_on=lanes, errors=errors)
         for p in spaces(a.root) if graph else ():
             judge = lambda t, n=p.name: (graph.hard_gate(t.get("title") or "", tuple(tags(t))),
                                          graph.score_10(t.get("title") or "", n, tuple(tags(t))))
-            approved += len(review(p, writer=writer, judge=judge, is_person=is_person, today=today))
+            try:
+                approved += len(review(p, writer=writer, judge=judge, is_person=is_person, today=today))
+            except Exception as exc:  # noqa: BLE001 -- named; the other spaces are still reviewed
+                errors[p.name] = f"{type(exc).__name__}: {exc}"[:200]
         print(json.dumps({"approved": approved, "errors": errors, "woken": woken}, sort_keys=True))
-        return 0
+        return 1 if errors else 0
     states = read_all(a.root, fetch=not a.no_fetch)
     found, errors = scan(states, now=now, is_person=is_person)
     if a.cmd == "who":
@@ -650,7 +736,10 @@ def main(argv=None, send=None, is_person=None):
                        held=[f for f in found if f["kind"] in ("held", "space_held")]))
         return 1 if errors else 0
     if a.cmd == "outcomes":
-        line = outcome_line(outcomes(states, now=now, is_person=is_person))
+        back = [p.name for p in sorted(a.root.glob("[0-9]*-*")) if p.is_dir() and stopped(p)]
+        line = outcome_line(outcomes(states, now=now, is_person=is_person)) + "".join(
+            [f"; could not read: {', '.join(sorted(errors))}" if errors else "",
+             f"; handed back to the old code, not counted: {', '.join(back)}" if back else ""])
         if not a.dry_run:
             a.state_dir.mkdir(parents=True, exist_ok=True)
             (a.state_dir / "delegation-outcome.txt").write_text(line + "\n")
@@ -661,7 +750,7 @@ def main(argv=None, send=None, is_person=None):
         tmp = Path(tempfile.mkdtemp()) / "delegation.json"
         tmp.write_text(state.read_text() if state.exists() else "{}")
         state, send = tmp, (lambda t, to: print(f"WOULD SEND ({to}):\n{t}") or True)
-    r = tell(found, state_path=state, send=send)
+    r = tell(found, state_path=state, send=send, read=set(_split(states)[0]) - set(errors))
     q = report_requests(states, now=now, state_path=state, send=send, assistant=_assistant())
     print(json.dumps({"errors": errors, "gaps": len(found), "told": len(r["told"]), "cleared": len(r["cleared"]),
                       "requests": len(q["reported"]), "unsent": len(r["unsent"]) + len(q["unsent"])}, sort_keys=True))

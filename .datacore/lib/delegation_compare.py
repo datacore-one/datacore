@@ -21,14 +21,13 @@ from pathlib import Path
 import delegation as D
 import taskledger as L
 
-STATE = D.STATE_DIR
 #: Explained difference classes, each with where its explanation is recorded.
 REGISTRY = {
     "waiting_is_the_owners_list": "old names a WAITING task 'addressed to nobody'; a task waiting for a person is "
                                   "the owner's list (step-5 report, 6 December: bug in the old code)",
     "within_the_grace": "old names AI work with no assignee at once; the rebuild waits the 2-hour grace (SPEC)",
-    "new_kind": "a kind the old code cannot see: a held task or space, human-only work (READERS edge cases; "
-                "CONFORMANCE; decided 3)",
+    "new_kind": "a kind the old code cannot see: a held task or space, human-only work, a task the scan cannot "
+                "read (READERS edge cases; CONFORMANCE; decided 3; review of 13 December)",
     "who_lists_agent_work_only": "old who-has-what lists nobody's and people's tasks (step-5 report: bug in the old "
                                  "code)",
 }
@@ -90,7 +89,7 @@ def _class_findings(diff, side, st):
         return "waiting_is_the_owners_list"
     if side == "old" and kind == "no_assignee" and (D.secs(t.get("created")) or 0) > _now - D.GRACE:
         return "within_the_grace"
-    if side == "new" and kind in ("held", "space_held", "human_only"):
+    if side == "new" and kind in ("held", "space_held", "human_only", "unreadable"):
         return "new_kind"
     if side == "old" and kind == "not_picked_up" and t.get("attempt"):
         return "new_kind"  # the rebuild names it `held`
@@ -167,9 +166,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=("migrate", "daily"))
     ap.add_argument("--root", type=Path, default=Path.home() / "Data")
-    ap.add_argument("--old-dir", type=Path, default=STATE)
-    ap.add_argument("--new", type=Path, default=STATE / "delegation.json")
-    ap.add_argument("--out-dir", type=Path, default=STATE / "delegation-compare")
+    ap.add_argument("--old-dir", type=Path, default=D.STATE_DIR)
+    ap.add_argument("--new", type=Path, default=D.STATE_DIR / "delegation.json")
+    ap.add_argument("--out-dir", type=Path, default=D.STATE_DIR / "delegation-compare")
     ap.add_argument("--no-stop", action="store_true", help="report only; hand nothing back")
     a = ap.parse_args(argv)
     if a.cmd == "migrate":
