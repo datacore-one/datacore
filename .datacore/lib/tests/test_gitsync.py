@@ -687,15 +687,16 @@ def test_decided_A1_A2_a_code_edit_is_reported_to_the_agent_and_never_committed_
 
 
 def test_decided_B1_an_org_side_that_cannot_be_merged_is_dropped_and_the_agent_is_told_where_it_is(tmp_path):
+    # An inbox file where this machine only added entries follows requirement 4 (owner, 13 December) instead.
     entry = lambda i: f"* TODO {i}\n  :PROPERTIES:\n  :ID: {i}\n  :END:\n"
-    origin, a = make_origin(tmp_path, files={"org/inbox.org": entry("x")})
-    push_change(origin, tmp_path, "org/inbox.org", entry("x") + entry("dup") + entry("dup"))  # cannot load
-    write(a, "org/inbox.org", entry("x") + entry("mine"))
+    origin, a = make_origin(tmp_path, files={"org/projects.org": entry("x")})
+    push_change(origin, tmp_path, "org/projects.org", entry("x") + entry("dup") + entry("dup"))  # cannot load
+    write(a, "org/projects.org", entry("x") + entry("mine"))
     theirs = git(origin, "rev-parse", "--short", "main")
     r = sync.sync_repo(a, SPACE, file_task=lambda *x: None)
     assert r["state"] == "synced", r
-    assert git(origin, "show", "main:org/inbox.org") + "\n" == entry("x") + entry("mine")
-    note = next(n for n in r["notes"] if n.startswith("org/inbox.org"))
+    assert git(origin, "show", "main:org/projects.org") + "\n" == entry("x") + entry("mine")
+    note = next(n for n in r["notes"] if n.startswith("org/projects.org"))
     assert "dropped" in note and theirs in note and "follow-up" in note, note
 
 

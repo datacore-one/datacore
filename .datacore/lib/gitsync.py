@@ -19,12 +19,11 @@ ATTEMPTS = 3                        # a lost push race is retried this often
 LOSS_FILES, LOSS_LINES, LOSS_KEEP = 10, 50, 0.2
 LEDGER = re.compile(r"^ledger/[^/]+\.jsonl$")
 WHOLE_LINES = re.compile(r"^(ledger/[^/]+|log/.+)\.jsonl$")
-LIB = Path(os.environ.get("DATACORE_LIB", Path.home() / "Data" / ".datacore" / "lib"))
 NET = {"GIT_SSH_COMMAND": "ssh -o ConnectTimeout=5 -o BatchMode=yes", "GIT_TERMINAL_PROMPT": "0",
        "GIT_LITERAL_PATHSPECS": "1"}  # a file named [a].md is that file, not a pattern
 CALM = {"synced", "current", "busy"}  # every other state is reported, once
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
-HERE = Path(os.path.abspath(__file__)).parent
+LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
 MARKER = Path(".datacore") / "sync-phase"  # says `gitsync` in a space, or in the root for code repositories
 _HELD = threading.local()
 
@@ -62,9 +61,7 @@ def held(repo):
 def lock(repo, wait=120.0):
     """The repository's sync lock, shared by every checkout and worktree of it on this machine. Every syncer
     takes it, and the overnight run holds it while a task runs (requirement 3). Re-entrant in one thread."""
-    path, files = lock_file(repo), getattr(_HELD, "files", None)
-    if files is None:
-        files = _HELD.files = set()
+    path, files = lock_file(repo), _HELD.__dict__.setdefault("files", set())
     if path in files:
         yield
         return
@@ -176,14 +173,20 @@ def stage(repo, path):
     """Stage one path. A ledger or log file: only its whole lines, and only when it grew; the file stays."""
     if not WHOLE_LINES.match(path):
         return "" if git(repo, "add", "--", path).returncode == 0 else "could not be staged"
-    data = (Path(repo) / path).read_bytes()
-    whole = data[: data.rfind(b"\n") + 1]
-    old = git(repo, "show", f"HEAD:{path}", data=b"").stdout if has_head(repo) else b""
-    if not whole.startswith(old or b""):
+    sha = grown(repo, path, "HEAD")
+    if not sha:
         return "an existing line was changed"
-    sha = git(repo, "hash-object", "-w", "--stdin", data=whole).stdout.decode().strip()
     git(repo, "update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")  # always: the index may be stale
     return ""
+
+
+def grown(repo, path, against):
+    """The stored object of `path`'s whole lines here, or '' when they do not extend `against`'s copy."""
+    data = (Path(repo) / path).read_bytes()
+    whole = data[: data.rfind(b"\n") + 1]
+    if not whole.startswith(git(repo, "show", f"{against}:{path}", data=b"").stdout):
+        return ""
+    return git(repo, "hash-object", "-w", "--stdin", data=whole).stdout.decode().strip()
 
 
 def unstage(repo, paths):
@@ -274,30 +277,19 @@ def settle(repo, path, file_task):
     return f"{path}: conflict settled ({how})"
 
 
-ENTRY = re.compile(r"^\*\* ", re.M)
-
-
-def entries(text):
-    """(text before the first entry, the entries); an entry starts at a line beginning `** `."""
-    starts = [m.start() for m in ENTRY.finditer(text)]
-    return (text[: starts[0]] if starts else text), [text[a:b] for a, b in zip(starts, starts[1:] + [len(text)])]
-
-
-def entry_key(entry):
-    m = re.search(r"^\s*:ID:\s*(\S+)", entry, re.M)
-    return m.group(1) if m else entry
-
-
 def inbox_merge(base, ours, theirs):
     """When this machine only added inbox entries, the published inbox plus those entries; else None (owner,
-    13 December: a processed entry, removed on the other side, never comes back)."""
-    pre_b, b = entries(base)
-    pre_o, o = entries(ours)
-    if pre_o != pre_b or any(e not in o for e in b):
+    13 December: a processed entry, removed on the other side, never comes back). Entries are split and keyed
+    on :ID: by the org merge's own splitter."""
+    sys.path.append(str(LIB))
+    from org_union_merge import split
+    (pre_b, b), (pre_o, o) = split(base), split(ours)
+    if pre_o != pre_b or not {blk for _, blk in b} <= {blk for _, blk in o}:
         return None
-    published = {entry_key(e) for e in entries(theirs)[1]}
-    added = [e if e.endswith("\n") else e + "\n" for e in o if e not in b and entry_key(e) not in published]
-    return theirs + ("" if not theirs or theirs.endswith("\n") else "\n") + "".join(added)
+    published = {i or blk for i, blk in split(theirs)[1]}
+    added = [blk if blk.endswith("\n") else blk + "\n" for i, blk in o if blk not in {x for _, x in b}
+             and (i or blk) not in published]
+    return theirs + ("\n" if theirs and not theirs.endswith("\n") else "") + "".join(added)
 
 
 def merge(repo, branch, file_task, resolve_ledger):
@@ -522,7 +514,7 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
         loss = incoming_loss(repo, branch)
         if loss:  # requirement 5: the hold says which command clears it
             return result(repo, "blocked", f"incoming loss held for a person: {loss}; after checking, take it with: "
-                          f"git -C {repo} merge origin/{branch} && python3 {HERE / 'gitsync.py'} run --repo "
+                          f"git -C {repo} merge origin/{branch} && python3 {LIB / 'gitsync.py'} run --repo "
                           f"{Path(repo).name}", notes)
         if git(repo, "merge-base", "--is-ancestor", f"origin/{branch}", "HEAD").returncode:
             new, more = merged_commit(repo, f"origin/{branch}", file_task, resolve_ledger, branch)
@@ -555,11 +547,8 @@ def push_ledger(repo, branch):
             f = Path(repo) / path
             if not WHOLE_LINES.match(path) or f.is_symlink() or not f.is_file():
                 continue
-            data = f.read_bytes()
-            whole = data[: data.rfind(b"\n") + 1]
-            theirs = blob(repo, f"{target}:{path}") if git(repo, "cat-file", "-e", f"{target}:{path}").returncode == 0 else b""
-            if len(whole) > len(theirs) and whole.startswith(theirs):
-                sha = git(repo, "hash-object", "-w", "--stdin", data=whole).stdout.decode().strip()
+            sha = grown(repo, path, target)
+            if sha and sha != out(repo, "rev-parse", "-q", "--verify", f"{target}:{path}"):
                 rows.append(f"100644 {sha}\t{path}\0")
         if not rows:
             return []
@@ -569,13 +558,9 @@ def push_ledger(repo, branch):
             git(repo, "update-index", "-z", "--index-info", data="".join(rows).encode(), env=idx)
             tree = git(repo, "write-tree", env=idx).stdout.strip()
         commit = out(repo, "commit-tree", tree, "-p", target, "-m", "sync: the task ledger, while the rest is held")
-        if commit and push_ref(repo, commit, branch).returncode == 0:
+        if commit and git(repo, "push", "-q", "origin", f"{commit}:refs/heads/{branch}").returncode == 0:
             return [f"the task ledger was pushed alone ({len(rows)} file(s)); the rest stays here until it clears"]
     return ["the task ledger could not be pushed alone either"]
-
-
-def push_ref(repo, commit, branch):
-    return git(repo, "push", "-q", "origin", f"{commit}:refs/heads/{branch}")
 
 
 def compiles(repo, target):
@@ -718,82 +703,45 @@ def repositories(root, also=()):
             if not p.is_symlink() and p.is_dir() and (p / ".git").exists()]
 
 
-def alert_command():
-    """This machine's alert route: $DATACORE_ALERT_COMMAND, else `command:` in ~/.datacore/alerts.yaml (the
-    route job_verify and promise_nightly use). It reads the alert text on stdin."""
-    cmd = os.environ.get("DATACORE_ALERT_COMMAND", "").strip()
-    if cmd:
-        return cmd
-    try:
-        import yaml
-        where = os.environ.get("DATACORE_ALERTS_FILE") or Path.home() / ".datacore" / "alerts.yaml"
-        cfg = yaml.safe_load(Path(where).read_text()) or {}
-        return str(cfg.get("command") or "").strip() if isinstance(cfg, dict) else ""
-    except (OSError, ValueError, ImportError):
-        return ""
-
-
 def send_alert(text):
-    cmd = alert_command()
-    if not cmd:
-        return False
-    try:
-        return subprocess.run(["bash", "-c", cmd], input=text, capture_output=True, text=True, timeout=60).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def needs_person(line):
-    """A refusal (requirements 1 and 5) or a file the commit hook refused (requirement 6)."""
-    return line.startswith(("BLOCKED ", "REFUSED ")) or "refused by the commit hook" in line
-
-
-def line_repo(line):
-    return line.split(" ", 1)[-1].split(":", 1)[0]
-
-
-def alert(lines, state_dir, now, others=()):
-    """Alert the first time, and again each day while it lasts; an alert that could not be sent is tried again
-    on the next run. A line that cleared is forgotten, so its return is a first time again."""
-    f = state_dir / "sync-alerted.json"
-    try:
-        last = json.loads(f.read_text())
-    except (OSError, ValueError):
-        last = {}
-    last = {k: v for k, v in last.items() if k in lines or k in others} if isinstance(last, dict) else {}
-    due = [l for l in lines if l not in last or now - datetime.fromisoformat(last[l]) >= ALERT_AGAIN]
-    if due and send_alert(f"Sync on {socket.gethostname().split('.')[0]} needs a person:\n" + "\n".join(due)):
-        last.update({l: now.isoformat() for l in due})
-    f.write_text(json.dumps(last, indent=1, sort_keys=True))
+    """Through this machine's alert route, the one the job check uses ($DATACORE_ALERT_COMMAND, else
+    `command:` in ~/.datacore/alerts.yaml)."""
+    sys.path.append(str(LIB))  # last, so a copy elsewhere never shadows the live helper
+    from job_verify import _send_command
+    return _send_command(text)
 
 
 def report(results, state_dir=None, now=None, partial=False):
-    """Each new line once; refusals alerted; one status line for the job verifier, written atomically. A
-    partial report (a door that synced some repositories only) keeps what it knows of the others."""
-    now = now or datetime.now(timezone.utc)
-    state_dir = Path(state_dir or globals()["state_dir"]())
+    """Each new line printed once. A refusal or a file the hook refused is alerted the first time and again each
+    day it lasts, until it clears; an alert not sent is tried on the next run (requirements 1, 5, 6). One status
+    line for the job verifier, written atomically. A partial report (a door that synced some repositories
+    only) keeps what it knows of the others."""
+    now, state_dir = now or datetime.now(timezone.utc), Path(state_dir or globals()["state_dir"]())
     state_dir.mkdir(parents=True, exist_ok=True)
-    seen_file = state_dir / "sync-reported.json"
+    f = state_dir / "sync-reported.json"  # each line reported, with the time it was last alerted
     try:
-        seen = set(json.loads(seen_file.read_text()))
-    except (OSError, ValueError):
-        seen = set()
+        old = dict(json.loads(f.read_text()))
+    except (OSError, ValueError, TypeError):
+        old = {}
     lines = [f"{r['state'].upper()} {r['name']}: {r['why']}" for r in results if r["state"] not in CALM]
     lines += [f"NOTE {r['name']}: {n}" for r in results for n in r["notes"]]
-    for line in lines:
-        if line not in seen:
-            print(line)
     here = {r["name"] for r in results}
-    others = sorted(l for l in seen if partial and line_repo(l) not in here)
-    seen_file.write_text(json.dumps(sorted(set(lines) | set(others))))
-    (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(set(lines) | set(others))))
-    alert(sorted(l for l in set(lines) if needs_person(l)), state_dir, now, others)
+    seen = {l: t for l, t in old.items() if partial and l.split(" ", 1)[-1].split(":", 1)[0] not in here}
+    seen.update({l: old.get(l) for l in lines})
+    for line in lines:
+        if line not in old:
+            print(line)
+    due = [l for l in lines if (l.startswith(("BLOCKED ", "REFUSED ")) or "refused by the commit hook" in l)
+           and (not seen[l] or now - datetime.fromisoformat(seen[l]) >= ALERT_AGAIN)]
+    if due and send_alert(f"Sync on {socket.gethostname().split('.')[0]} needs a person:\n" + "\n".join(due)):
+        seen.update(dict.fromkeys(due, now.isoformat()))
+    f.write_text(json.dumps(seen, indent=1, sort_keys=True))
+    (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(seen)))  # for this machine's agent
     if partial:
         return
     counts = {s: sum(r["state"] == s for r in results) for s in sorted({r["state"] for r in results})}
     blocked = [r["name"] for r in results if r["state"] == "blocked"]
-    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = f"{'FAIL' if blocked else 'OK'} sync {stamp} repos={len(results)} " + \
+    text = f"{'FAIL' if blocked else 'OK'} sync {now.strftime('%Y-%m-%dT%H:%M:%SZ')} repos={len(results)} " + \
         " ".join(f"{k}={v}" for k, v in counts.items()) + (f" blocked: {', '.join(blocked)}" if blocked else "")
     tmp = state_dir / "sync-status.txt.tmp"
     tmp.write_text(text + "\n")
@@ -826,8 +774,7 @@ def state_dir():
     return Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state")
 
 
-def off_here():
-    """This machine's own off switch, written when its daily comparison finds an unexplained difference."""
+def off_here():  # this machine's own off switch, written when its daily comparison finds an unexplained difference
     return state_dir() / "gitsync-off"
 
 
@@ -835,8 +782,7 @@ def switched(repo, root=None, cat=None):
     """True when `repo` syncs through this door on this machine: a space (or an agent's own repository) by its
     own marker, a code repository by the root's; never while this machine's off switch exists. The one place
     the switch is read."""
-    repo = Path(repo)
-    root = Path(root or os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
+    repo, root = Path(repo), Path(root or os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
     cat = cat or (category(repo, root, registry(root)) if (repo / ".git").exists() else None)
     owner = root if cat == "code" or repo == root else repo
     try:

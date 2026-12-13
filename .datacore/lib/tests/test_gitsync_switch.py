@@ -149,4 +149,4 @@ def test_a_partial_report_keeps_the_other_repositories_alert_record(tmp_path, mo
     gitsync.report([b("one")], st, partial=True)  # a door syncing one space only
     gitsync.report([b("one"), b("two")], st)
     assert (tmp_path / "alerts.txt").read_text().count("two:") == 1, "two was not forgotten by a partial report"
-    assert json.loads((st / "sync-alerted.json").read_text()).keys() >= {"BLOCKED two: on branch x, not main"}
+    assert json.loads((st / "sync-reported.json").read_text()).keys() >= {"BLOCKED two: on branch x, not main"}
