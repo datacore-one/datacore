@@ -115,9 +115,3 @@ def test_composed_context_keeps_the_private_layer(upgraded):
     composed = (inst.data / "CLAUDE.md").read_text()
     assert "UPSTREAM-RELEASE-MARKER" in composed, "composed context missed the release"
     assert "FIXTURE-PRIVATE-MARKER" in composed, "composed context dropped the private layer"
-
-
-def test_history_still_verifies(upgraded):
-    inst, _, _ = upgraded
-    v = inst.run("python3 .datacore/lib/ledger_cli.py verify --space 0-personal")
-    assert v.returncode == 0, v.stdout + v.stderr

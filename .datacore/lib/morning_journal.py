@@ -51,14 +51,15 @@ def _candidates() -> list[str]:
 def _can_import_ledger(py: str) -> bool:
     try:
         return subprocess.run(
-            [py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger.log"],
+            [py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger_transport, yaml"],
             capture_output=True, timeout=60).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def ledger_python() -> str | None:
-    """The first interpreter that can import the ledger the sync runs on."""
+    """The first interpreter that can import the transport the sync runs on (and PyYAML,
+    which it reads the repository registry with)."""
     return next((py for py in _candidates() if _can_import_ledger(py)), None)
 
 
@@ -147,14 +148,14 @@ def main() -> int:
         print(f"{today}: already opened — nothing to do")
         return 0
 
-    # The sync runs under an interpreter that can import the ledger, not
-    # sys.executable: launchd's /usr/bin/python3 is 3.9 and the ledger needs
-    # 3.10+. Until 2026-09-27 the sync crashed there every morning, its exit
-    # code was ignored, and the job then blamed nightshift for a journal this
-    # Mac had simply never pulled.
+    # The sync runs under an interpreter that can import the transport, not
+    # sys.executable: launchd's /usr/bin/python3 is 3.9 without PyYAML. Until
+    # 2026-09-27 the sync crashed there every morning, its exit code was ignored,
+    # and the job then blamed nightshift for a journal this Mac had simply never
+    # pulled.
     py = ledger_python()
     if py is None:
-        sync = subprocess.CompletedProcess([], 1, "", "no interpreter here can import the ledger")
+        sync = subprocess.CompletedProcess([], 1, "", "no interpreter here can import the transport")
     else:
         sync = subprocess.run(
             [py, str(LIB / "ledger_transport.py"), "sync", "--repo", "0-personal", "--quiet"],

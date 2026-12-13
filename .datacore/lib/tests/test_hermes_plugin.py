@@ -18,10 +18,7 @@ sys.path.insert(0, str(LIB))
 sys.path.insert(0, str(LIB / "hermes_plugin"))
 
 import hermes_plugin as hp  # noqa: E402
-# Loaded once, for real, before any fixture swaps ledger.events/.log for
-# stand-ins: delegation_watch imports ledger.genesis at module level (since
-# 2026-11-21), which needs the real modules. The fixtures' later
-# `import delegation_watch` then reuses this copy.
+# Loaded once, so the fixtures' later `import delegation_watch` reuses this copy.
 import delegation_watch  # noqa: E402,F401
 
 PRINCIPALS = {"winston": "winston", "bridge": "winston", "tris": "tris",
@@ -50,6 +47,31 @@ def as_tris(monkeypatch):
 WRITE = ("python3 -c \"from ledger.log import EventLog; "
          "EventLog(space_dir=Path('~/Data/2-plur'), actor='winston', sign=False)"
          ".append('item.create', payload)\"")
+
+
+def _switched(space):
+    """A space on the task ledger (its marker says `taskledger`); returns the space folder."""
+    (space / ".datacore").mkdir(parents=True, exist_ok=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    return space
+
+
+class _Filed:
+    """The delegations filed in a space's task ledger, oldest first, as (type, payload) pairs."""
+
+    def __init__(self, space):
+        self.space = space
+
+    def _rows(self):
+        import taskledger
+        made = sorted((e for e in taskledger.load(self.space)[0] if e["type"] == "create"), key=taskledger.order)
+        return [("item.create", {**(e.get("data") or {}), "id": e["task"], "writer": e["writer"]}) for e in made]
+
+    def __getitem__(self, i):
+        return self._rows()[i]
+
+    def __len__(self):
+        return len(self._rows())
 
 
 def test_the_incident_call_is_refused_and_the_message_says_what_to_do(as_tris):
@@ -371,41 +393,39 @@ def test_datacore_lib_env_wins_and_a_host_without_datacore_stays_inert(tmp_path,
 def test_the_ledger_tool_takes_no_actor_and_uses_our_own(as_tris, tmp_path, monkeypatch):
     """The incident was a shell string whose actor was a quoted literal. The
     tool has no actor argument at all: it comes from the registry."""
-    import types
-    space = tmp_path / "2-plur" / ".datacore"
-    space.mkdir(parents=True)
-    (space.parent / "org").mkdir()  # a discoverable legacy space, before marker migration
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir()  # a discoverable legacy space, before marker migration
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-
-    seen = {}
-
-    class FakeLog:
-        def __init__(self, space_dir, actor):
-            seen["space_dir"], seen["actor"] = space_dir, actor
-        def append(self, etype, payload):
-            seen["type"], seen["payload"] = etype, payload
-            return types.SimpleNamespace(seq=7, hash="abc123def456")
-
-    monkeypatch.setitem(sys.modules, "ledger.events",
-                        types.SimpleNamespace(EVENT_TYPES=frozenset({"item.create", "item.update"})))
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(EventLog=FakeLog))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda log, kind, payload: log.append(kind, payload)))
+    filed = _Filed(space)
 
     out = hp.ledger_append_handler(space="2-plur", type="item.create",
                                    payload={"id": "org-1", "title": "x"},
                                    actor="winston")          # ignored: no such parameter
     assert out.startswith("appended item.create"), out
-    assert seen["actor"] == "tris"
-    assert seen["type"] == "item.create" and seen["payload"]["id"] == "org-1"
-    assert "appended item.create to 2-plur as tris" in out and "seq=7" in out
+    assert filed[0][1]["writer"].startswith("tris@")
+    assert filed[0][1]["id"] == "org-1"
+    assert "appended item.create to 2-plur as tris@" in out and "n=1" in out
 
     assert "not a declared event type" in hp.ledger_append_handler(
         space="2-plur", type="item.invented", payload={"id": "x"})
+    assert "only a delegation" in hp.ledger_append_handler(
+        space="2-plur", type="item.update", payload={"id": "x"})
     assert "payload must be a non-empty object" in hp.ledger_append_handler(
         space="2-plur", type="item.create", payload={})
     assert "is not a space under" in hp.ledger_append_handler(
         space="9-nope", type="item.create", payload={"id": "x"})
+    assert len(filed) == 1
+
+
+def test_a_space_not_on_the_task_ledger_is_refused(as_tris, tmp_path, monkeypatch):
+    """No runner picks up a delegation in a space that is not on the task ledger: refused, nothing written."""
+    space = tmp_path / "2-plur"
+    (space / ".datacore" / "events").mkdir(parents=True)
+    (space / "org").mkdir()
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    out = hp.ledger_append_handler(space="2-plur", type="item.create", payload={"id": "org-1", "title": "x"})
+    assert out.startswith("Refused") and "not on the task ledger" in out, out
+    assert not (space / "ledger").exists()
 
 
 def test_the_ledger_tool_refuses_without_a_declared_principal(monkeypatch):
@@ -418,18 +438,13 @@ def test_the_ledger_tool_refuses_without_a_declared_principal(monkeypatch):
 @pytest.mark.parametrize("relative", ["research", "team/clients/example"])
 def test_ledger_tool_resolves_marked_spaces_without_local_ordinals(as_tris, tmp_path, monkeypatch, relative):
     import types
-    space = tmp_path / relative
-    (space / ".datacore").mkdir(parents=True)
+    space = _switched(tmp_path / relative)
     (space / ".datacore/config.yaml").write_text("space:\n  name: example\n  type: team\n")
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    seen = []
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(
-        EventLog=lambda **kwargs: seen.append(kwargs)))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda *args: types.SimpleNamespace(seq=1, hash="a" * 64)))
     out = hp.ledger_append_handler(space=relative, type="item.create", payload={"id": "example"})
     assert out.startswith("appended item.create"), out
-    assert seen == [{"space_dir": space, "actor": "tris"}]
+    filed = _Filed(space)
+    assert len(filed) == 1 and filed[0][1]["writer"].startswith("tris@")
 
 
 @pytest.mark.parametrize("target", ["metadata-only", "../outside", "research/../research", "alias", "research//", "research/."])
@@ -438,17 +453,14 @@ def test_ledger_tool_refuses_undiscovered_paths_and_aliases(as_tris, tmp_path, m
     root = tmp_path / "data"
     root.mkdir()
     (root / "metadata-only/.datacore").mkdir(parents=True)
-    space = root / "research"
-    (space / ".datacore").mkdir(parents=True)
+    space = _switched(root / "research")
     (space / ".datacore/config.yaml").write_text("space:\n  name: example\n  type: team\n")
+    _switched(root / "metadata-only")
     (root / "alias").symlink_to(space, target_is_directory=True)
     monkeypatch.setenv("DATACORE_ROOT", str(root))
-    seen = []
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(
-        EventLog=lambda **kwargs: seen.append(kwargs)))
     out = hp.ledger_append_handler(space=target, type="item.create", payload={"id": "example"})
     assert out.startswith("Refused:"), out
-    assert seen == []
+    assert not (space / "ledger").exists() and not (root / "metadata-only" / "ledger").exists()
 
 
 def test_ledger_tool_preserves_malformed_space_metadata(as_tris, tmp_path, monkeypatch):
@@ -559,20 +571,14 @@ def test_missing_policy_lib_refuses_call(as_tris, monkeypatch):
 def test_the_ledger_tool_refuses_a_delegation_where_the_agent_does_not_listen(as_tris, tmp_path, monkeypatch):
     """Winston path step 4 (2026-11-05): Winston files only where the agent listens."""
     import types
-    (tmp_path / "8-firm" / ".datacore").mkdir(parents=True)
-    (tmp_path / "8-firm" / "org").mkdir()
+    space = _switched(tmp_path / "8-firm")
+    (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    wrote = []
-    monkeypatch.setitem(sys.modules, "ledger.events",
-                        types.SimpleNamespace(EVENT_TYPES=frozenset({"item.create"})))
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(EventLog=lambda **k: None))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda log, kind, payload: wrote.append(payload)))
     monkeypatch.setitem(sys.modules, "delegation_watch", types.SimpleNamespace(
         listening_problem=lambda space_dir, payload: "data does not listen in the-firm-space"))
     out = hp.ledger_append_handler(space="8-firm", type="item.create",
                                    payload={"id": "p1", "title": "post", "assignee": "data"})
-    assert out.startswith("Refused:") and "does not listen" in out and not wrote
+    assert out.startswith("Refused:") and "does not listen" in out and not _Filed(space)
 
 
 def test_who_has_what_is_a_read_tool_over_every_space(as_tris, monkeypatch):
@@ -594,23 +600,10 @@ def test_who_has_what_is_a_read_tool_over_every_space(as_tris, monkeypatch):
 def test_filing_for_a_paused_agent_files_it_and_says_they_cannot_start(as_tris, tmp_path, monkeypatch):
     """Issue #296: Winston told the owner "Tris has it" while Tris's claiming was
     paused for lack of credit. The item is still filed; the reply says so."""
-    import types
-    space = tmp_path / "2-plur" / ".datacore"
-    space.mkdir(parents=True)
-    (space.parent / "org").mkdir()
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-
-    class FakeLog:
-        def __init__(self, space_dir, actor):
-            pass
-        def append(self, etype, payload):
-            return types.SimpleNamespace(seq=7, hash="abc123def456")
-
-    monkeypatch.setitem(sys.modules, "ledger.events",
-                        types.SimpleNamespace(EVENT_TYPES=frozenset({"item.create"})))
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(EventLog=FakeLog))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda log, kind, payload: log.append(kind, payload)))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)  # no real sync in tests
     import delegation_watch as dw
     monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
     monkeypatch.setattr(dw, "pauses", lambda root, **kw: {
@@ -629,25 +622,11 @@ def test_filing_for_a_paused_agent_files_it_and_says_they_cannot_start(as_tris, 
 
 def test_an_owner_request_with_a_weak_check_is_refused_before_anything_is_written(as_tris, tmp_path, monkeypatch):
     """Issue #298: the check filed on 2026-11-06 passed for any note on the topic."""
-    import types
-    space = tmp_path / "2-plur" / ".datacore"
-    space.mkdir(parents=True)
-    (space.parent / "org").mkdir()
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    written = []
-
-    class FakeLog:
-        def __init__(self, space_dir, actor):
-            pass
-        def append(self, etype, payload):
-            written.append(payload)
-            return types.SimpleNamespace(seq=7, hash="abc123def456")
-
-    monkeypatch.setitem(sys.modules, "ledger.events",
-                        types.SimpleNamespace(EVENT_TYPES=frozenset({"item.create"})))
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(EventLog=FakeLog))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda log, kind, payload: log.append(kind, payload)))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)  # no real sync in tests
+    filed = _Filed(space)
     import delegation_watch as dw
     monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
     monkeypatch.setattr(dw, "pauses", lambda root, **kw: {})
@@ -656,12 +635,12 @@ def test_an_owner_request_with_a_weak_check_is_refused_before_anything_is_writte
             "asked_by": "gregor"}
     out = hp.ledger_append_handler(space="2-plur", type="item.create",
                                    payload={**base, "check": "test -s f.md && grep -qi tris f.md"})
-    assert out.startswith("Refused:") and not written, out
+    assert out.startswith("Refused:") and not filed, out
 
     ok = hp.ledger_append_handler(space="2-plur", type="item.create", payload={
         **base, "check": "test -s f.md &amp;&amp; grep -qi journal f.md &amp;&amp; grep -qi 'item.complete' f.md"})
-    assert ok.startswith("appended item.create") and len(written) == 1, ok
-    assert "&amp;" not in written[0]["check"] and "&& grep" in written[0]["check"]
+    assert ok.startswith("appended item.create") and len(filed) == 1, ok
+    assert "&amp;" not in filed[0][1]["check"] and "&& grep" in filed[0][1]["check"]
 
 
 # ── Issue #300: Winston files the owner's request before anything else ──────
@@ -786,25 +765,10 @@ def test_the_load_check_fails_on_a_second_copy_and_a_missing_hook(tmp_path):
 
 @pytest.fixture()
 def filing(as_tris, tmp_path, monkeypatch):
-    import types
-    space = tmp_path / "2-datacore" / ".datacore"
-    space.mkdir(parents=True)
-    (space.parent / "org").mkdir()
+    space = _switched(tmp_path / "2-datacore")
+    (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    written = []
-
-    class FakeLog:
-        def __init__(self, space_dir, actor):
-            pass
-        def append(self, etype, payload):
-            written.append((etype, payload))
-            return types.SimpleNamespace(seq=7, hash="abc123def456")
-
-    monkeypatch.setitem(sys.modules, "ledger.events",
-                        types.SimpleNamespace(EVENT_TYPES=frozenset({"item.create", "item.update"})))
-    monkeypatch.setitem(sys.modules, "ledger.log", types.SimpleNamespace(EventLog=FakeLog))
-    monkeypatch.setitem(sys.modules, "ledger.policy", types.SimpleNamespace(
-        guarded_append=lambda log, kind, payload: log.append(kind, payload)))
+    written = _Filed(space)
     import delegation_watch as dw
     monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
     monkeypatch.setattr(dw, "pauses", lambda root, **kw: {})

@@ -114,79 +114,40 @@ def trapped_repos(host: str, root: str, data_dir: Path) -> list[dict]:
 
 
 def ledger_forks(repo: Path) -> list[str]:
-    """Ledger files in `repo` whose chain, signature or rewind check fails.
+    """Problems the task ledger's one check finds in `repo` (DIP-0034).
 
-    A merge must never create these. `(actor, seq)` identifies exactly one
-    event forever (DIP-0046), so two events sharing it is a fork — and a
-    relay that pushes one propagates it to every machine. This tool did
-    exactly that on 2026-08-30: merging a host's stale genesis.jsonl put 9
-    forked events on origin, and v2-verify (which only runs on winston,
-    twice a day) was the only thing that noticed.
-
-    So the guard lives HERE, at the moment of creation, not only in a
-    checker somewhere else on a schedule.
+    A merge must never create these: a relay that pushes a broken or forked
+    ledger file propagates it to every machine. This tool did exactly that on
+    2026-08-30 (a host's stale log merged and pushed), and a checker that ran
+    twice a day elsewhere was the only thing that noticed. So the guard lives
+    HERE, at the moment of creation. A repository without the task ledger has
+    nothing to check. The old event logs are frozen history; the write gate
+    refuses any change to them.
     """
-    # The one verifier (ledger.verify, Phase 2 V2): task logs AND the per-space
-    # telemetry logs (decision 3; both are published by a relay), judged as the
-    # CLI and the health check judge them. A problem this machine cannot judge
-    # (a writer whose verify key it lacks) is "could not be established",
-    # never "failed" (V5) -- the relay still holds back either way.
     import taskledger
-    if taskledger.switched(repo):  # phase E: the task ledger's one check, beside the frozen old logs below
-        new = [f"task ledger: {p}" for p in taskledger.check(repo)]
-        return new + _old_ledger_forks(repo)
-    return _old_ledger_forks(repo)
-
-
-def _old_ledger_forks(repo: Path) -> list[str]:
-    from ledger.log import TELEMETRY_DIR
-    from ledger.verify import _rewind_problems, verdict_of, verify_log
-    bad = []
-    events = Path(repo) / '.datacore' / 'events'
-    if not events.is_dir():
-        return bad
-    telemetry = Path(repo) / '.datacore' / TELEMETRY_DIR
-    logs = [(f, f.name) for f in sorted(events.glob('*.jsonl'))]
-    if telemetry.is_dir():
-        logs += [(f, f'{TELEMETRY_DIR}/{f.name}') for f in sorted(telemetry.glob('*.jsonl'))]
-    for f, shown in logs:
-        try:
-            if f.is_symlink():
-                raise ValueError('symbolic ledger path')
-            verdict = verdict_of(verify_log(f, incremental=True).problems + _rewind_problems(f))
-            if verdict == 'broken':
-                bad.append(f'{shown}: ledger integrity verification failed')
-            elif verdict == 'unknown':
-                bad.append(f'{shown}: ledger integrity could not be established')
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            bad.append(f'{shown}: ledger integrity could not be established')
-    return bad
+    if not taskledger.switched(repo):
+        return []
+    return [f"task ledger: {p}" for p in taskledger.check(repo)]
 
 
 def publication_forks(repo: Path, commit: str, ref: str) -> list[str]:
-    """Would making `commit` the new tip of `ref` fork or rewind a ledger log?
+    """Would making `commit` the new tip of `ref` rewind a task-ledger file?
 
-    NEVER PUSH A FORK is a property of what a push PUBLISHES, so this reads the
-    commit's tree, not the working tree, and compares it with `ref` (the
-    remote-tracking ref the push will advance) using fork.py's own predicate:
-    an `(actor, seq)` on both sides with different hashes is a fork. Two more
-    ways a push can break every other machine's copy are named too:
-
-      rewind   an event `ref` holds is missing from the commit -- a truncated
-               or deleted log, which a fork check ignores ("one side ahead")
-      chain    the commit's copy fails verify_chain where `ref`'s copy did not
-
-    Why the chain check alone (`ledger_forks`) is not enough: a three-way merge
-    takes one side's copy WHOLE when the other side never touched the file. A
-    host that rewound its log and re-appended arrives as a perfectly valid
-    chain -- it is only a fork relative to origin, which no single copy can
-    see (fork.py's module docstring). GitFleet.lean `merge_rewrite_is_not_union`.
+    NEVER PUSH A REWIND is a property of what a push PUBLISHES, so this reads
+    the commit's tree, not the working tree, and compares it with `ref` (the
+    remote-tracking ref the push will advance): every ledger and log file `ref`
+    holds must still be there in `commit`, each line unchanged (files only
+    grow). Why the check of one copy (`ledger_forks`) is not enough: a
+    three-way merge takes one side's copy WHOLE when the other side never
+    touched the file, so a host that rewound its file arrives as a perfectly
+    valid copy that only loses lines relative to origin.
+    GitFleet.lean `merge_rewrite_is_not_union`.
 
     [] means safe to publish. A missing `ref` compares nothing (a first push).
     """
     import taskledger
     grown = []
-    if taskledger.switched(repo) and ref:  # phase E: task ledger and log files only grow between ref and commit
+    if taskledger.switched(repo) and ref:
         before, after = taskledger.tree(repo, ref), taskledger.tree(repo, commit)
         for name, old in before.items():
             if not name.startswith((taskledger.DIR + "/", "log/")):
@@ -194,63 +155,7 @@ def publication_forks(repo: Path, commit: str, ref: str) -> list[str]:
             new = after.get(name)
             if new is None or not new.startswith(taskledger.complete(old)):
                 grown.append(f"rewind {name}: an existing line was changed or removed")
-    return grown + _old_publication_forks(repo, commit, ref)
-
-
-def _old_publication_forks(repo: Path, commit: str, ref: str) -> list[str]:
-    import tempfile
-    from ledger import fork
-    from ledger.verify import verify_chain
-
-    repo = Path(repo)
-    prefix = '.datacore/events/'
-
-    def names(rev: str) -> set[str] | None:
-        rc, out = fork._git(repo, 'ls-tree', '-r', '--name-only', rev, '--', prefix)
-        if rc:
-            return None
-        return {n for n in out.splitlines()
-                if n.startswith(prefix) and n.endswith('.jsonl') and '/' not in n[len(prefix):]}
-
-    def blob(rev: str, rel: str) -> str | None:
-        rc, out = fork._git(repo, 'show', f'{rev}:{rel}')
-        return out if rc == 0 else None
-
-    def chain_ok(rel: str, text: str) -> bool:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / Path(rel).name
-            path.write_text(text)
-            return not verify_chain(path)
-
-    ours_names = names(commit)
-    if ours_names is None:
-        return ['ledger logs of the publication commit could not be listed']
-    rc, _ = fork._git(repo, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}')
-    theirs_names = (names(ref) or set()) if rc == 0 else set()
-
-    bad = []
-    for rel in sorted(ours_names | theirs_names):
-        name = rel[len(prefix):]
-        ours_text = blob(commit, rel) if rel in ours_names else ''
-        theirs_text = blob(ref, rel) if rel in theirs_names else None
-        if ours_text is None:
-            bad.append(f'{name}: publication copy unreadable')
-            continue
-        if ours_text == theirs_text:
-            continue                       # nothing this push would change
-        ours = fork._index(ours_text)
-        if theirs_text is not None:
-            theirs = fork._index(theirs_text)
-            collisions = [k for k in ours.keys() & theirs.keys() if ours[k] != theirs[k]]
-            lost = theirs.keys() - ours.keys()
-            if collisions:
-                bad.append(f'{name}: {len(collisions)} (actor, seq) differ from {ref} — a fork')
-            if lost:
-                bad.append(f'{name}: {len(lost)} event(s) on {ref} missing — a rewind')
-        if ours_text and not chain_ok(rel, ours_text) and (
-                theirs_text is None or chain_ok(rel, theirs_text)):
-            bad.append(f'{name}: chain fails verification')
-    return bad
+    return grown
 
 
 def _park(repo: Path, host: str, branch: str, pre: str) -> str:
@@ -435,8 +340,7 @@ def main() -> int:
     ap.add_argument('--check', action='store_true',
                     help='report trapped work everywhere, change nothing')
     ap.add_argument('--forks', action='store_true',
-                    help='check THIS machine for forked ledger logs '
-                         '(two events sharing one actor+seq) and exit')
+                    help="run the task ledger's check on THIS machine's spaces and exit")
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--data-dir', default=str(Path.home() / 'Data'))
     a = ap.parse_args()
@@ -451,7 +355,7 @@ def main() -> int:
             for line in found:
                 print(f"{space.name}/{line}")
             total += len(found)
-        print(f"\n{total} ledger file(s) with forked (actor,seq)")
+        print(f"\n{total} task-ledger problem(s)")
         return 1 if total else 0
 
     hosts = [a.host] if a.host else list(HOSTS)

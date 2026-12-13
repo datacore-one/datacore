@@ -416,7 +416,7 @@ This handles the common case: user says `/continue megaphone` but the task exist
 
 **Fallback search order:**
 1. Search `:continuation:` tagged tasks (exact match) ← already done in 2a
-2. **Search ALL tasks** matching the search term, ledger first: `python3 .datacore/lib/ledger_cli.py items --space [space]` for every space (open items are those whose `status` is not `dismissed`), then each `[space]/org/inbox.org` (title, properties, body)
+2. **Search ALL tasks** matching the search term, ledger first: `python3 .datacore/lib/taskledger.py --space [space] state` for every space (open tasks are those whose `state` is not `DONE` or `CANCELLED`), then each `[space]/org/inbox.org` (title, properties, body)
 3. If matches found → display them and offer to load context (same as 2a but note "no :continuation: tag")
 4. If still no matches → fall back to system analysis below
 

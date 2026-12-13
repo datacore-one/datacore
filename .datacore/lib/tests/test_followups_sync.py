@@ -121,13 +121,11 @@ def test_q2_the_hook_denies_on_an_undeclared_host(undeclared):
 
 def test_q2_a_refusal_is_not_recorded_under_the_hostname(undeclared, tmp_path, monkeypatch):
     space = tmp_path / 'space'
-    (space / '.datacore' / 'events').mkdir(parents=True)
-    made = []
-    import ledger.log as ledger_log
-    monkeypatch.setattr(ledger_log, 'EventLog', lambda s, actor: made.append(actor))
+    (space / '.datacore').mkdir(parents=True)
+    (space / '.datacore' / 'ledger-phase').write_text('taskledger\n')
     d = tp.Decision(False, {'payment'}, 'no', 'never')
     assert tp.record_refusal(d, principal='miles', tool_name='Bash', space_dir=space) is False
-    assert made == [], 'a log was opened under a guessed actor'
+    assert not (space / 'log').exists(), 'a log was opened under a guessed actor'
 
 
 # ── Q4: the Bash description is prose, not a call ──────────────────────────

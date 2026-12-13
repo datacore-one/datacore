@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Which facts exist here but not on the remote — the drain metric (DIP-0046 A1).
 
-Every actor's log is an append-only chain whose events carry a monotonic `seq`.
-Comparing the local head seq against the remote's answers, per actor, "how many
-facts has this machine written that nobody else can see?"
+Every writer's task-ledger file (`<space>/ledger/<writer>.jsonl`) and log file
+(`<space>/log/<writer>/<YYYY-MM>.jsonl`, DIP-0034) is an append-only chain whose
+lines carry a monotonic `n`. Comparing the local head `n` against the remote's
+answers, per file, "how many facts has this machine written that nobody else
+can see?"
 
 That number is the one this installation kept failing to know. 610 commits sat
 on a parked branch for two months; 645 more accumulated across 74 unmerged
@@ -23,7 +25,7 @@ What it deliberately does NOT do:
   - It does not fetch. A detector that mutates refs changes the thing it
     measures, and a stale fetch understates a gap rather than inventing one.
     Freshness is the caller's job (`--fetch` if you want it).
-  - It does not verify the chain. `ledger_cli.py verify` owns that. Conflating
+  - It does not verify the chain. `taskledger.py check` owns that. Conflating
     "unpushed" with "corrupt" would make one alarm mean two things.
   - It does not treat a missing remote file as zero. A log the remote has never
     seen is a gap of its entire length, which is the loudest case, not the
@@ -98,8 +100,11 @@ def _offline(err: str) -> bool:
     return True
 
 
-def head_seq(text: str) -> int | None:
-    """Highest `seq` in a JSONL log, or None if the log has no readable events.
+def head_seq(text: str, key: str = "seq") -> int | None:
+    """Highest `key` in a JSONL log, or None if the log has no readable events.
+
+    `key` is `n` for a task-ledger or log file; `seq` (the default) reads the
+    frozen old event logs, which actor_presence still inspects.
 
     THE HIGHEST, NOT THE LAST. This used to scan from the end and stop at the
     first parseable line. On a log whose last complete line is not its highest
@@ -121,7 +126,7 @@ def head_seq(text: str) -> int | None:
             ev = json.loads(line)
         except ValueError:
             continue          # torn or corrupt line: skip it
-        seq = ev.get("seq") if isinstance(ev, dict) else None
+        seq = ev.get(key) if isinstance(ev, dict) else None
         if isinstance(seq, int) and not isinstance(seq, bool) and (best is None or seq > best):
             best = seq
     return best
@@ -161,12 +166,13 @@ def _awake_minutes(since_ms: float, now_ms: float, sleep_log: str | None = None)
         return (now_ms - since_ms) / 60000.0
 
 
-def unpublished_ages_min(text: str, remote_seq: int | None, now_ms: float,
+def unpublished_ages_min(text: str, remote_n: int | None, now_ms: float,
                          sleep_log: str | None = None) -> list[float]:
-    """Ages in minutes of the local events the remote has not got yet.
+    """Ages in minutes of the local lines the remote has not got yet (each line's `at`).
 
     Counted in the machine's AWAKE time -- see _awake_minutes.
     """
+    from datetime import datetime
     ages = []
     for line in text.splitlines():
         line = line.strip()
@@ -176,19 +182,27 @@ def unpublished_ages_min(text: str, remote_seq: int | None, now_ms: float,
             e = json.loads(line)
         except ValueError:
             continue
-        seq = e.get("seq")
-        if not isinstance(seq, int) or (remote_seq is not None and seq <= remote_seq):
+        n = e.get("n") if isinstance(e, dict) else None
+        if not isinstance(n, int) or (remote_n is not None and n <= remote_n):
             continue
         try:
-            ms = float(str(e.get("hlc", "0")).split(".")[0])
-        except ValueError:
+            ms = datetime.fromisoformat(str(e.get("at"))).timestamp() * 1000.0
+        except (TypeError, ValueError):
             continue
         ages.append(max(0.0, _awake_minutes(ms, now_ms, sleep_log)))
     return ages
 
+
+def ledger_files(space: Path) -> list[tuple[Path, str]]:
+    """The space's append-only files and the name each is reported under: every
+    writer's ledger file, and every monthly file of the log beside it."""
+    files = [(p, p.stem) for p in sorted((space / "ledger").glob("*.jsonl"))]
+    files += [(p, f"{p.parent.name} log {p.stem}") for p in sorted((space / "log").glob("*/*.jsonl"))]
+    return files
+
 def scan_space(space: Path, *, fetch: bool = False, grace_min: float = 90.0,
                now_ms: float | None = None, sleep_log: str | None = None) -> list[dict]:
-    """One row per actor log in this space.
+    """One row per ledger or log file in this space (`actor` names the file).
 
     `sleep_log` is pmset output, injected by tests. Without it the grace is
     measured against THIS machine's real sleep history, so a test pinning a
@@ -197,8 +211,8 @@ def scan_space(space: Path, *, fetch: bool = False, grace_min: float = 90.0,
     sleep accounting arrived. Passing "" means "never slept", which is what an
     always-on host looks like and what those tests mean.
     """
-    events_dir = space / ".datacore" / "events"
-    if not events_dir.is_dir():
+    files = ledger_files(space)
+    if not files:
         return []
     # A FAILED FETCH IS NOT A CLEAN FETCH. The return code used to be discarded,
     # so when the remote was unreachable this fell back to the stale
@@ -226,11 +240,10 @@ def scan_space(space: Path, *, fetch: bool = False, grace_min: float = 90.0,
 
     db = default_branch(space)
     rows = []
-    for log in sorted(events_dir.glob("*.jsonl")):
-        actor = log.stem
+    for log, actor in files:
         rel = log.relative_to(space).as_posix()
         text = log.read_text(errors="replace")
-        local = head_seq(text)
+        local = head_seq(text, "n")
 
         # A LOCAL LOG WITH CONTENT BUT NO READABLE EVENT CANNOT BE COUNTED. It
         # used to fall through as local=None and print "ok ... published" with
@@ -267,12 +280,12 @@ def scan_space(space: Path, *, fetch: bool = False, grace_min: float = 90.0,
                 continue
             remote = None
         else:
-            remote = head_seq(out)
+            remote = head_seq(out, "n")
 
         if local is None:
             gap = 0                              # empty log: nothing written here
         elif remote is None:
-            gap = local + 1                      # nothing published at all
+            gap = local                          # nothing published at all (n counts from 1)
         else:
             gap = max(0, local - remote)
         # PUBLISHING IS HOURLY, DETECTION IS HOURLY, AND THEY ARE FIVE MINUTES
@@ -297,10 +310,11 @@ def scan_space(space: Path, *, fetch: bool = False, grace_min: float = 90.0,
 def _why_unpublished(space: Path) -> str:
     """Why this space is not publishing -- not merely that it is not.
 
-    A gap is a symptom. The cause is almost always upstream of the ledger:
-    ledger_publish_safe deliberately HOLDS rather than push when the outgoing
-    history contains commits a human wrote, because pushing someone's unreviewed
-    work automatically is not a thing an agent should do. That gate is right.
+    A gap is a symptom. The cause is almost always upstream of the ledger: the
+    hourly task-ledger cycle deliberately HOLDS rather than push when the
+    outgoing history contains work beside the ledger (taskledger.safe_to_sync),
+    because pushing someone's unreviewed work automatically is not a thing an
+    agent should do. That gate is right.
 
     What was missing is that it holds SILENTLY. On 2026-09-20 a single human
     commit in 2-datacore -- four days old -- had blocked every ledger publish
@@ -386,14 +400,14 @@ def main() -> int:
             if r["error"]:
                 print(f"  ERROR {r['space']}/{r['actor']}: {r['error']}")
             elif r["gap"]:
-                print(f"  GAP   {r['space']}/{r['actor']}: local seq {r['local_seq']}, "
+                print(f"  GAP   {r['space']}/{r['actor']}: local line {r['local_seq']}, "
                       f"remote {r['remote_seq']} — {r['gap']} unpublished")
                 if r.get("why"):
                     print(f"        why: {r['why']}")
             elif r["local_seq"] is None:
-                print(f"  ok    {r['space']}/{r['actor']}: no local events, nothing to publish")
+                print(f"  ok    {r['space']}/{r['actor']}: no local lines, nothing to publish")
             else:
-                print(f"  ok    {r['space']}/{r['actor']}: seq {r['local_seq']} published")
+                print(f"  ok    {r['space']}/{r['actor']}: line {r['local_seq']} published")
         # Report positively: a count nobody can mistake for "the detector ran and
         # found nothing" versus "the detector did not run" (DIP-0046 §8).
         pend = sum(r.get("pending") or 0 for r in rows)

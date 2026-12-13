@@ -612,7 +612,7 @@ def _keep_conflict(repo: Path, result: dict, r: subprocess.CompletedProcess) -> 
     try:
         from ledger_transport import resolve_in_progress, file_conflict_tasks
         detail = ((r.stdout or '') + (r.stderr or '')).strip()
-        ok, _, _, kept = resolve_in_progress(repo, detail, keep_both=True)
+        ok, _, kept = resolve_in_progress(repo, detail, keep_both=True)
         if not ok:
             return False
         file_conflict_tasks(repo, kept)
@@ -881,11 +881,10 @@ def _land(repo: Path, result: dict, execute: bool, default: str) -> dict:
     except ValueError:
         result['status'] = 'committed; publication identity invalid'
         return result
-    # NEVER PUSH A FORK — the same rule git_relay enforces, applied to what
+    # NEVER PUSH A REWIND — the same rule git_relay enforces, applied to what
     # this push publishes: the whole of HEAD, not just this sweep's files.
-    # A log rewound and re-appended on this disk, or a forked merge left on
-    # the branch by anything else, is a valid-looking chain that replaces
-    # (actor, seq) events every other machine already holds.
+    # A task-ledger file rewound on this disk, or a merge that took a rewound
+    # copy, drops lines every other machine already holds.
     from git_relay import publication_forks
     forks = publication_forks(repo, captured.stdout.strip(), f'origin/{default}')
     if forks:

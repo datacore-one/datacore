@@ -9,8 +9,7 @@ What these tests hold:
 
   * the switch defaults to the CURRENT behaviour (push at once), so merging
     the code changes nothing until a host opts in;
-  * with the scheduled mode on, an agent's append() commits but does not push;
-  * the slot job publishes what was deferred;
+  * the slot job publishes what was committed and not yet pushed;
   * the owner's sessions and an explicit `urgent=True` still push at once;
   * the slot table gives every host its own minutes, every 30 minutes, and a
     table whose windows overlap is refused.
@@ -74,8 +73,12 @@ def _published(space: Path) -> bool:
     return head == remote
 
 
-def _event(space: Path, actor: str, n: str = "one", **kw) -> lt.Result:
-    return lt.append(space, actor, "item.create", {"id": n, "title": "Synthetic"}, **kw)
+def _deferred_commit(space: Path, n: str = "one") -> None:
+    """Work committed here and not pushed: what a deferred agent leaves for its slot."""
+    (space / f"{n}.md").write_text(f"{n}\n")
+    git(space, "add", "--", f"{n}.md")
+    git(space, "commit", "-qm", f"agent work {n}", "--", f"{n}.md")
+    assert not _published(space)
 
 
 # ── the switch ─────────────────────────────────────────────────────────────
@@ -84,9 +87,6 @@ def test_default_mode_is_push_at_once(space):
     """Merging this changes nothing: no switch set, an agent still pushes."""
     assert lt.push_mode() == "immediate"
     assert lt.push_policy("worker") == "now"
-    res = _event(space, "worker")
-    assert res.ok and res.reason == "appended and published"
-    assert _published(space)
 
 
 def test_mode_is_read_from_the_identity_file(space, tmp_path):
@@ -102,22 +102,9 @@ def test_an_unknown_mode_falls_back_to_push_at_once(space, monkeypatch):
 
 # ── scheduled mode ─────────────────────────────────────────────────────────
 
-def test_agent_append_commits_but_does_not_push(space, monkeypatch):
-    monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    before = git(space, "rev-parse", "HEAD").stdout.strip()
-    res = _event(space, "worker")
-    assert res.ok, res.reason
-    assert res.context["pushed"] is False
-    assert "deferred" in res.reason
-    assert git(space, "rev-parse", "HEAD").stdout.strip() != before   # committed
-    assert git(space, "log", "-1", "--format=%s").stdout.strip() == "ledger: item.create by worker"
-    assert not _published(space)                                       # not pushed
-
-
 def test_the_slot_job_publishes_what_was_deferred(space, monkeypatch, tmp_path):
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    assert _event(space, "worker").ok
-    assert not _published(space)
+    _deferred_commit(space)
     rc = lt.publish_slot(tmp_path, "box", now=datetime(2026, 10, 18, 9, 31))
     assert rc == 0
     assert _published(space)
@@ -125,7 +112,7 @@ def test_the_slot_job_publishes_what_was_deferred(space, monkeypatch, tmp_path):
 
 def test_the_slot_job_does_nothing_outside_its_slot(space, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    assert _event(space, "worker").ok
+    _deferred_commit(space)
     monkeypatch.setattr(lt, "sync_all", lambda *a, **k: pytest.fail("synced outside the slot"))
     rc = lt.publish_slot(tmp_path, "box", now=datetime(2026, 10, 18, 9, 12))
     assert rc == 0
@@ -135,7 +122,7 @@ def test_the_slot_job_does_nothing_outside_its_slot(space, monkeypatch, tmp_path
 
 def test_force_publishes_outside_the_slot(space, monkeypatch, tmp_path):
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    assert _event(space, "worker").ok
+    _deferred_commit(space)
     assert lt.publish_slot(tmp_path, "box", now=datetime(2026, 10, 18, 9, 12), force=True) == 0
     assert _published(space)
 
@@ -147,31 +134,18 @@ def test_an_unknown_host_is_refused(space, tmp_path, capsys):
 def test_owner_session_still_pushes_at_once(space, monkeypatch):
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
     assert lt.push_policy("laptop") == "now"
-    res = _event(space, "laptop")
-    assert res.ok and res.reason == "appended and published"
-    assert _published(space)
 
 
 def test_urgent_agent_event_pushes_at_once(space, monkeypatch):
     """The briefing and anything the owner is waiting on never wait for a slot."""
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
     assert lt.push_policy("worker", urgent=True) == "now"
-    res = _event(space, "worker", urgent=True)
-    assert res.ok and res.reason == "appended and published"
-    assert _published(space)
 
 
 def test_an_unregistered_writer_pushes_at_once(space, monkeypatch):
     """Deferral is opted into per agent; a writer nobody declared is not held."""
     monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
     assert lt.push_policy("stranger") == "now"
-
-
-def test_explicit_push_false_is_still_deferred(space):
-    """The existing caller contract holds in either mode."""
-    res = _event(space, "laptop", push=False)
-    assert res.ok and res.context["pushed"] is False
-    assert not _published(space)
 
 
 # ── the slot table ─────────────────────────────────────────────────────────

@@ -54,7 +54,7 @@ def _registry_dir(*, root: str | None = None, home: Path | None = None,
       3. ~/Data, the documented default data root.
     Falling through to the first candidate keeps the old behaviour (and the
     old error message) when nothing has a registry at all, which is a fresh
-    install and must stay usable -- see claim_gate._registry_is_configured.
+    install and must stay usable.
     """
     candidates = []
     declared = root if root is not None else os.environ.get("DATACORE_ROOT")
@@ -276,9 +276,9 @@ def allowed_emails(actor: str, path: Path | None = None) -> set[str]:
 def addressed_to(actor: str, assignee: str | None, path: Path | None = None) -> bool:
     """May `actor` take work addressed to `assignee`?
 
-    ONE RULE, THREE CALLERS. `ledger/policy.py` (the gate), `ledger_claim.py`
-    (the dispatcher) and nightshift's `ledger_hooks.assigned_elsewhere` each
-    asked this question, and the dispatcher asked it differently: it compared
+    ONE RULE. The old ledger's gate (`ledger/policy.py`), its dispatcher
+    (`ledger_claim.py`, both deleted 6 December 2026) and nightshift's
+    `ledger_hooks.assigned_elsewhere` each asked this question, and the dispatcher asked it differently: it compared
     the assignee to the actor as a STRING. The two answers diverge exactly
     where a principal has more than one writer name, which is the normal case
     here -- `miles` writes as `miles` and as `nightshift`, `winston` as
@@ -353,8 +353,8 @@ def dispatchable_by(actor: str, assignee: str | None, path: Path | None = None) 
       * an unregistered name             -> string equality, as before.
 
     Two distinct writers therefore never both pass for one assignee
-    (Lean: `Dispatch.exact_no_race`). The gate (`ledger/policy.py`) still uses
-    `addressed_to`; this narrows only who the dispatcher OFFERS work to.
+    (Lean: `Dispatch.exact_no_race`). `addressed_to` stays the wider rule;
+    this narrows only who the dispatcher OFFERS work to.
     """
     if not assignee:
         return True

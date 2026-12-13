@@ -12,12 +12,11 @@ publishing on 2026-09-27. Where $HOME/Data held neither script the gate was
 skipped without a word.
 
 The hooks now resolve their scripts from their own checkout (the directory
-the hook file lives in), a missing gate fails naming the file, and a ledger
-space is still gated.
+the hook file lives in), a missing gate fails naming the file, and a space's
+frozen old event ledger is still gated (DIP-0034: nothing changes it).
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -28,9 +27,6 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
-
-from ledger.events import compute_hash  # noqa: E402
-from ledger.log import EventLog  # noqa: E402
 
 GITHOOKS = LIB.parent / "githooks"
 
@@ -88,22 +84,21 @@ def test_commit_and_push_succeed_in_a_repo_without_core_scripts(tmp_path, stale_
 
 def _ledger_space(tmp_path: Path, stale_data: bool):
     repo, env = _agent_host(tmp_path, GITHOOKS, stale_data)
-    EventLog(repo, "miles").append("item.create", {"id": "t1", "title": "one", "state": "NEXT"})
+    log = repo / ".datacore" / "events" / "miles.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text('{"seq": 0, "actor": "miles", "type": "item.create", "payload": {"id": "t1"}}\n')
     _git(repo, env, "add", ".datacore/events/miles.jsonl")
-    assert _git(repo, env, "commit", "-q", "-m", "base").returncode == 0
+    # The frozen history as it was before the freeze: committed with hooks off.
+    assert _git(repo, env, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "base").returncode == 0
     assert _git(repo, env, "push", "-q", "origin", "main").returncode == 0
     return repo, env
 
 
 def _forge(repo: Path) -> None:
-    """A hand-written event line: not the canonical bytes EventLog writes."""
+    """A line added to the frozen old event ledger."""
     path = repo / ".datacore" / "events" / "miles.jsonl"
-    last = json.loads(path.read_text().splitlines()[-1])
-    body = {"seq": last["seq"] + 1, "hlc": last["hlc"], "actor": "miles", "type": "item.create",
-            "payload": {"id": "t2"}, "prev": last["hash"]}
-    h = compute_hash(body)
     with path.open("a") as f:
-        f.write(json.dumps({**body, "hash": h, "sig": h}) + "\n")
+        f.write('{"seq": 1, "actor": "miles", "type": "item.create", "payload": {"id": "t2"}}\n')
 
 
 @pytest.mark.parametrize("stale_data", [True, False], ids=["stale-home-Data", "no-home-Data"])

@@ -704,7 +704,7 @@ decision (Operations, Product, Engineering, Growth, Research, Communications) th
 this step used to express by *placing* the heading — the decision is the same, it is
 just recorded as data instead of as a file offset.
 
-> **An ordinary task is not authorization to execute.** The local structured adapter records captures in the ledger. The core `ledger_claim.py` dispatcher skips Org-backed items; Nightshift separately reads eligible `:AI:` work from the task views. If the intent is "an agent should do this tonight", use the explicit §6b delegation flow with execution criteria. Say which destination was chosen in the §10 report; do not duplicate an item across both executor routes.
+> **An ordinary task is not authorization to execute.** The local structured adapter records captures in the task ledger. The overnight runner (`taskrun.py`, run by `nightshift run`) takes only open tasks tagged `AI`, assigned to an agent and held by nobody (DIP-0034 section 4). If the intent is "an agent should do this tonight", use the explicit §6b delegation flow with execution criteria. Say which destination was chosen in the §10 report; do not duplicate an item across both executor routes.
 >
 > **This is also why inbox-only matters for the switch.** Under Phase 1, `next_actions.org` is a projection of the ledger and refuses direct writes; `inbox.org` stays the capture surface it is today. Routing every write through inbox.org means the flip changes where entries *land*, never whether this command works — and the `TARGET_*` properties are exactly what a ledger-first `/process-inbox` needs to emit an `item.create` without re-deriving intent.
 

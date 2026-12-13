@@ -157,56 +157,6 @@ def test_nothing_pruned_leaves_the_file_untouched(tmp_path):
 # --- briefing.actions: concurrent materialize --------------------------------
 
 
-@pytest.fixture
-def _unsigned(monkeypatch, briefing_principals):
-    monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
-
-
-def test_concurrent_materialize_appends_one_create(tmp_path, monkeypatch, _unsigned):
-    import briefing.actions as actions
-    from ledger.log import read_events
-
-    space = tmp_path / "space"
-    space.mkdir()
-    real_fold = actions.fold
-    first_folded, second_done = threading.Event(), threading.Event()
-    calls = []
-
-    def slow_fold(events):
-        state = real_fold(events)
-        calls.append(1)
-        if len(calls) == 1:           # the first caller holds its stale snapshot
-            first_folded.set()
-            second_done.wait(1.0)
-        return state
-
-    monkeypatch.setattr(actions, "fold", slow_fold)
-    results = {}
-
-    def run(name):
-        results[name] = actions.materialize([{"text": "Buy milk"}], space, "worker")
-        if name == "b":
-            second_done.set()
-
-    a = threading.Thread(target=run, args=("a",))
-    a.start()
-    assert first_folded.wait(5)
-    b = threading.Thread(target=run, args=("b",))
-    b.start()
-    a.join(10)
-    b.join(10)
-    creates = [e for e in read_events(space) if e.type == "item.create"]
-    assert len(creates) == 1
-    assert sorted(len(r.created) for r in results.values()) == [0, 1]
-
-
-def test_rephrasing_beyond_case_and_whitespace_is_a_new_id():
-    """The honest scope of the dedupe key (docstring corrected)."""
-    from briefing.actions import item_id
-    assert item_id("  Buy   MILK\n") == item_id("buy milk")
-    assert item_id("Buy milk") != item_id("Buy the milk")
-
-
 # --- agent_stream_store -------------------------------------------------------
 
 

@@ -5,8 +5,9 @@ real remote, no ssh: the relay's host is a second clone, reached by rewriting
 the `host:path` URL the relay would hand to ssh into a plain filesystem path.
 
 The system property under test is "NEVER PUSH A FORK": whatever path publishes
-a commit, every per-writer ledger log that origin already holds must be an
-event-prefix of the log in the published commit.
+a commit, every per-writer ledger file that origin already holds must be a
+prefix of the file in the published commit. Every space runs on the task ledger
+(DIP-0034), so the files are `ledger/<writer>.jsonl` and "a prefix" is line by line.
 """
 from __future__ import annotations
 
@@ -24,10 +25,11 @@ if str(LIB) not in sys.path:
 
 import git_fleet_sync as fs  # noqa: E402
 import git_relay  # noqa: E402
-from ledger import fork  # noqa: E402
-from ledger.log import EventLog  # noqa: E402
+import taskledger  # noqa: E402
 
 HOST = 'HOSTX'
+WRITER = 'w@host'
+LOG = f'ledger/{WRITER}.jsonl'
 
 
 def git(cwd: Path, *args: str, check: bool = True) -> str:
@@ -50,22 +52,22 @@ def _clone(origin: Path, dest: Path) -> Path:
     return dest
 
 
-def _log_lines(repo: Path, actor: str = 'w') -> list[str]:
-    return (repo / '.datacore' / 'events' / f'{actor}.jsonl').read_text().splitlines()
+def _log_lines(repo: Path) -> list[str]:
+    return (repo / LOG).read_text().splitlines()
 
 
-def _write_log(repo: Path, lines: list[str], actor: str = 'w') -> None:
-    (repo / '.datacore' / 'events' / f'{actor}.jsonl').write_text('\n'.join(lines) + '\n')
+def _write_log(repo: Path, lines: list[str]) -> None:
+    (repo / LOG).write_text('\n'.join(lines) + '\n')
 
 
 def _alt_chain(tmp: Path, keep: list[str], n_new: int, tag: str) -> list[str]:
-    """A VALID chain that shares `keep` and then diverges: a genuine fork."""
+    """A VALID file that shares `keep` and then diverges: a genuine fork."""
     alt = tmp / f'alt-{tag}'
-    (alt / '.datacore' / 'events').mkdir(parents=True)
+    (alt / 'ledger').mkdir(parents=True)
     _write_log(alt, keep)
-    log = EventLog(alt, 'w')
+    led = taskledger.Ledger(alt, WRITER)
     for i in range(n_new):
-        log.append('item.create', {'id': f'{tag}{i}', 'title': tag})
+        led.add(f'{tag}{i}')
     return _log_lines(alt)
 
 
@@ -79,9 +81,11 @@ def fleet(tmp_path):
     _configure(seed)
     git(seed, 'remote', 'add', 'origin', str(origin))
     (seed / '.gitignore').write_text('.datacore/state/\n')
-    log = EventLog(seed, 'w')
+    (seed / '.datacore').mkdir()
+    (seed / taskledger.MARKER).write_text('taskledger\n')
+    led = taskledger.Ledger(seed, WRITER)
     for i in range(4):
-        log.append('item.create', {'id': f'e{i}', 'title': 'base'})
+        led.add(f'base {i}')
     git(seed, 'add', '-A')
     git(seed, 'commit', '-q', '-m', 'base ledger')
     git(seed, 'push', '-q', 'origin', 'main')
@@ -94,13 +98,13 @@ def fleet(tmp_path):
 
 
 def _origin_log(fleet) -> str:
-    return git(fleet['origin'], 'show', 'main:.datacore/events/w.jsonl')
+    return git(fleet['origin'], 'show', f'main:{LOG}')
 
 
 def _no_fork_on_origin(fleet, before: str) -> bool:
-    """Origin's log after = an event-prefix extension of origin's log before."""
-    old, new = fork._index(before), fork._index(_origin_log(fleet))
-    return all(new.get(k) == h for k, h in old.items())
+    """Origin's file after = a line-prefix extension of origin's file before."""
+    old, new = before.splitlines(), _origin_log(fleet).splitlines()
+    return new[:len(old)] == old
 
 
 def _relay(fleet, monkeypatch):
@@ -123,10 +127,10 @@ def _relay(fleet, monkeypatch):
 # ── (1) NEVER PUSH A FORK ────────────────────────────────────────────────────
 
 def test_relay_does_not_publish_a_host_rewrite(fleet, monkeypatch):
-    """GitFleet.lean `merge_rewrite_is_not_union`: the host rewound its log
-    and re-appended seq 2,3 differently. Local never touched the file, so a
-    three-way merge takes the host's copy WHOLE -- a valid chain, so the
-    chain check passes -- and origin's (w,2),(w,3) would be replaced."""
+    """GitFleet.lean `merge_rewrite_is_not_union`: the host rewound its file
+    and re-appended lines 3,4 differently. Local never touched the file, so a
+    three-way merge takes the host's copy WHOLE -- a valid file, so the
+    check passes -- and origin's lines 3,4 would be replaced."""
     host = fleet['host']
     lines = _log_lines(host)
     _write_log(host, _alt_chain(fleet['tmp'], lines[:2], 2, 'x'))
@@ -148,12 +152,11 @@ def test_relay_refusal_does_not_leave_the_merge_for_the_next_push(fleet, monkeyp
     host, local = fleet['host'], fleet['local']
     lines = _log_lines(host)
     tampered = json.loads(lines[1])
-    tampered['payload']['title'] = 'edited in place'
-    lines[1] = json.dumps(tampered, sort_keys=True, separators=(',', ':'))
+    tampered['data']['title'] = 'edited in place'
+    lines[1] = taskledger.dump(tampered)
     _write_log(host, lines)
     git(host, 'commit', '-qam', 'host edited history')
-    log = EventLog(local, 'w')                        # local appends seq 4
-    log.append('item.create', {'id': 'e4', 'title': 'local'})
+    taskledger.Ledger(local, WRITER).add('local')     # local appends line 5
     git(local, 'commit', '-qam', 'local append')
     git(local, 'push', '-q', 'origin', 'main')
     before = _origin_log(fleet)
@@ -169,12 +172,12 @@ def test_relay_refusal_does_not_leave_the_merge_for_the_next_push(fleet, monkeyp
     res = fs.sync_repo(local, execute=True)
     assert res['status'].startswith('PUSHED'), res
     assert _no_fork_on_origin(fleet, before)
-    assert fork._index(_origin_log(fleet)) == fork._index(before)
+    assert _origin_log(fleet).splitlines()[:4] == before.splitlines()[:4]
 
 
 def test_fleet_sync_refuses_to_publish_a_rewritten_log(fleet):
-    """git_fleet_sync commits working-tree ledger logs and pushes HEAD with no
-    fork check: a host whose log was rewound and re-appended publishes it."""
+    """git_fleet_sync commits working-tree ledger files and pushed HEAD with no
+    fork check: a host whose file was rewound and re-appended published it."""
     local = fleet['local']
     before = _origin_log(fleet)
     _write_log(local, _alt_chain(fleet['tmp'], _log_lines(local)[:2], 3, 'y'))
@@ -190,10 +193,10 @@ def test_fleet_sync_refuses_to_publish_a_rewritten_log(fleet):
 
 def test_fleet_sync_still_publishes_an_honest_append(fleet):
     local = fleet['local']
-    EventLog(local, 'w').append('item.create', {'id': 'e4', 'title': 'more'})
+    taskledger.Ledger(local, WRITER).add('more')
     res = fs.sync_repo(local, execute=True)
     assert res['status'].startswith('PUSHED'), res
-    assert len(fork._index(_origin_log(fleet))) == 5
+    assert len(_origin_log(fleet).splitlines()) == 5
 
 
 def test_publication_check_names_a_dropped_tail_as_a_rewind(fleet):
@@ -247,53 +250,6 @@ def test_in_progress_detects_every_layout(tmp_path):
 
 
 # ── (3) state_loop_rollout writes under the declared actor ──────────────────
-
-def _legacy_space(root: Path) -> Path:
-    space = root / '0-space'
-    (space / 'org').mkdir(parents=True)
-    EventLog(space, 'seed').append('item.create', {'id': 'a', 'title': 't', 'state': 'WORKING'})
-    return space
-
-
-def test_rollout_appends_as_this_actor_not_the_hostname(tmp_path, monkeypatch):
-    """Two hosts sharing a short hostname (two cloud VMs both called `ubuntu`)
-    but declaring different actors. Filed under the hostname, both append
-    `ubuntu.jsonl` seq 0 with different hashes: a fork the moment they merge."""
-    import socket
-    import state_loop_rollout as roll
-    from ledger.log import read_events
-    monkeypatch.setattr(socket, 'gethostname', lambda: 'ubuntu.cloud.internal')
-    written = {}
-    for actor in ('alpha', 'beta'):
-        monkeypatch.setenv('DATACORE_ACTOR', actor)
-        space = _legacy_space(tmp_path / actor)
-        roll.migrate_ledger(space, execute=True)
-        written[actor] = {(e.actor, e.seq): e.hash for e in read_events(space)
-                          if e.actor != 'seed'}
-    assert set(written['alpha']) == {('alpha', 0)}, written
-    assert set(written['beta']) == {('beta', 0)}, written
-    shared = written['alpha'].keys() & written['beta'].keys()
-    assert not shared, 'two hosts must never write the same (actor, seq)'
-
-
-def test_rollout_commit_refuses_to_push_a_ledger_fork(fleet, monkeypatch, capsys):
-    """--commit pushes HEAD after `pull`; it now applies the same publication
-    check as git_relay and git_fleet_sync."""
-    import state_loop_rollout as roll
-    local = fleet['local']
-    (local / 'org').mkdir()
-    (local / 'org' / 'next.org').write_text('* WORKING thing\n')
-    _write_log(local, _alt_chain(fleet['tmp'], _log_lines(local)[:2], 3, 'z'))
-    git(local, 'add', '-A')
-    git(local, 'commit', '-qm', 'local rewrite + legacy org file')
-    before = _origin_log(fleet)
-    (local / 'org' / 'next.org').write_text('* WORKING thing again\n')
-    monkeypatch.setattr(sys, 'argv', ['state_loop_rollout.py', '--data-dir',
-                                      str(fleet['data']), '--commit'])
-    roll.main()
-    out = capsys.readouterr().out
-    assert _no_fork_on_origin(fleet, before), out
-    assert 'REFUSED' in out
 
 
 # ── (4) cron_install reconcile ──────────────────────────────────────────────

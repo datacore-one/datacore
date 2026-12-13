@@ -2,13 +2,13 @@
 import pytest
 
 from org_space import ledger_space_for_file, validate_org_write_path
-import org_workspace_adapter as adapter
 
 
 def source(root, name='1-fixture'):
     space = root / name
     (space / 'org').mkdir(parents=True)
-    (space / '.datacore/events').mkdir(parents=True)
+    (space / '.datacore').mkdir(parents=True)
+    (space / '.datacore/ledger-phase').write_text('taskledger\n')
     path = space / 'org/tasks.org'
     path.write_text('* TODO fixture\n')
     return space, path
@@ -25,17 +25,18 @@ def test_own_space_and_whole_installation_alias(tmp_path):
 
 
 @pytest.mark.parametrize('kind', ['missing', 'outside', 'no-own-ledger', 'cross-file', 'cross-org'])
-def test_invalid_source_cannot_emit_into_another_space(tmp_path, kind):
+def test_invalid_source_resolves_to_no_space(tmp_path, kind):
     space, path = source(tmp_path)
     other, other_path = source(tmp_path, '2-other')
-    (tmp_path / '.datacore/events').mkdir(parents=True)
+    (tmp_path / '.datacore').mkdir(parents=True)
+    (tmp_path / '.datacore/ledger-phase').write_text('taskledger\n')
     if kind == 'missing':
         path.unlink()
     elif kind == 'outside':
         path = space / 'elsewhere.org'
         path.write_text('* TODO fixture\n')
     elif kind == 'no-own-ledger':
-        (space / '.datacore/events').rmdir()
+        (space / '.datacore/ledger-phase').unlink()
     elif kind == 'cross-file':
         path.unlink()
         path.symlink_to(other_path)
@@ -43,7 +44,11 @@ def test_invalid_source_cannot_emit_into_another_space(tmp_path, kind):
         path.unlink()
         (space / 'org').rmdir()
         (space / 'org').symlink_to(other / 'org', target_is_directory=True)
-    before = sorted(tmp_path.rglob('*.jsonl'))
     assert ledger_space_for_file(path) is None
-    assert adapter._ledger_emit(path, 'item.create', {'id': 'fixture', 'title': 'fixture'}) is None
-    assert sorted(tmp_path.rglob('*.jsonl')) == before
+
+
+def test_an_old_event_folder_alone_is_no_ledger_space(tmp_path):
+    space, path = source(tmp_path)
+    (space / '.datacore/ledger-phase').unlink()
+    (space / '.datacore/events').mkdir()
+    assert ledger_space_for_file(path) is None

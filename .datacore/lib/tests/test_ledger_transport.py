@@ -94,13 +94,6 @@ def test_explicit_sync_root_reaches_each_knowledge_repo(tmp_path, monkeypatch):
     assert observed == [root / '9-fixture']
 
 
-def test_invalid_event_returns_failure_without_echoing_payload(repo_pair):
-    import ledger_transport as lt
-    result = lt.append(repo_pair, 'fixture', 'invalid-event-type', {'secret': 'synthetic-private-value'})
-    assert not result.ok
-    assert 'synthetic-private-value' not in repr(result)
-
-
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args],
                           capture_output=True, text=True)
@@ -259,8 +252,8 @@ def test_seq_gap_reports_unverifiable_when_fetch_fails(tmp_path: Path, monkeypat
     import seq_gap
 
     space = tmp_path / "1-thing"
-    (space / ".datacore" / "events").mkdir(parents=True)
-    (space / ".datacore" / "events" / "mac.jsonl").write_text('{"seq":7}\n')
+    (space / "ledger").mkdir(parents=True)
+    (space / "ledger" / "mac@host.jsonl").write_text('{"n":7}\n')
 
     # Fetch fails; every other git call would otherwise succeed.
     calls = {"fetch": 0}
@@ -357,87 +350,6 @@ def test_converge_reports_when_it_merged_but_could_not_publish(repo_pair: Path, 
     assert "not published" in res.reason
 
 
-def test_projection_never_lands_inside_org(tmp_path: Path):
-    """The ID-churn root cause: a projection beside the file it projects.
-
-    The projection reproduces every :ID: by design. Written into org/ it made
-    every id a duplicate to any tool that loads more than one org file from
-    that directory — 605 duplicate-ID warnings measured on 0-personal — and
-    `dedup_ids()` regenerates duplicates on load. A save persists it, autosave
-    commits it, and 1,204 ids change across eight spaces.
-
-    It was also tracked in git in all nine spaces, so the condition replicated
-    to every machine.
-    """
-    import sys as _sys
-    _sys.path.insert(0, str(LIB))
-    from ledger.shadow import compare
-
-    space = tmp_path / "1-thing"
-    (space / "org").mkdir(parents=True)
-    (space / ".datacore" / "events").mkdir(parents=True)
-    (space / "org" / "next_actions.org").write_text(
-        "* Focus\n** TODO A task\n   :PROPERTIES:\n   :ID: org-x-1\n   :END:\n")
-
-    compare(space)
-
-    stray = list((space / "org").glob("*.projected.org"))
-    assert not stray, f"projection must not be written into org/: {stray}"
-    written = list((space / ".datacore" / "state" / "projections").glob("*.projected.org"))
-    assert written, "projection should be written under .datacore/state/projections/"
-
-
-def test_f2_gate_opens_after_consecutive_clean_days(tmp_path, monkeypatch):
-    """The F2 counter must actually reach the threshold and open the gate.
-
-    Waiting five days on a counter nobody proved can open is how a migration
-    stalls silently. This drives the streak logic through five consecutive
-    clean days, a gap, and a dirty day, asserting each transition.
-    """
-    import importlib, json as _json
-    from datetime import date, timedelta
-    import sys as _sys
-    _sys.path.insert(0, str(LIB))
-    import shadow_check as sc
-    importlib.reload(sc)
-
-    status = tmp_path / "shadow-status.json"
-    monkeypatch.setattr(sc, "STATUS", status)
-    need = sc.PHASE1_CLEAN_DAYS
-
-    def advance(day: date, all_clean: bool) -> int:
-        prev = _json.loads(status.read_text()) if status.exists() else {}
-        streak = int(prev.get("consecutive_clean_days") or 0)
-        prev_date = prev.get("date")
-        if prev_date != day.isoformat():
-            if not all_clean:
-                streak = 0
-            else:
-                ok = False
-                if prev_date:
-                    try:
-                        ok = (day - date.fromisoformat(prev_date)).days == 1
-                    except ValueError:
-                        ok = False
-                streak = streak + 1 if ok else 1
-        elif not all_clean:
-            streak = 0
-        status.write_text(_json.dumps({"date": day.isoformat(),
-                                       "consecutive_clean_days": streak}))
-        return streak
-
-    start = date(2026, 9, 1)
-    for i in range(need):
-        s = advance(start + timedelta(days=i), True)
-        assert s == i + 1, f"day {i+1} should read {i+1}, got {s}"
-    assert s >= need, "gate must open after the required consecutive clean days"
-
-    # A skipped day breaks the chain even though the next run is clean.
-    assert advance(start + timedelta(days=need + 2), True) == 1
-    # A dirty day zeroes it outright.
-    assert advance(start + timedelta(days=need + 3), False) == 0
-
-
 def test_orphan_gitlink_is_still_protected(repo_pair: Path, tmp_path: Path):
     """A gitlink with NO .gitmodules entry must not be autosaved either.
 
@@ -475,34 +387,6 @@ def test_orphan_gitlink_is_still_protected(repo_pair: Path, tmp_path: Path):
 
     assert git(repo_pair, "rev-parse", "HEAD:orphan").stdout.strip() == before, \
         "an orphan gitlink pointer must not be autosaved"
-
-
-def test_converge_folds_a_writers_own_ref_into_main(repo_pair: Path, tmp_path: Path):
-    """A satellite writer publishes on refs/heads/ledger/<actor>; the next
-    converge on any host merges it into main. Data's claims sat on ledger/data
-    from 2026-08-11 with nothing folding them back."""
-    import ledger_transport as lt
-    origin = tmp_path / "origin.git"
-    other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
-    git(other, "config", "user.email", "d@d"); git(other, "config", "user.name", "data")
-    git(other, "config", "core.hooksPath", str(other / ".git" / "hooks"))
-    # A real chain: since L9 the converge's push refuses to publish a log
-    # that fails verify_chain, which the old one-line stub did.
-    from ledger.log import EventLog
-    EventLog(other, "data", sign=False).append("item.claim", {"id": "x"})
-    (other / ".gitignore").write_text(".datacore/state/\n")
-    git(other, "add", "-A"); git(other, "commit", "-qm", "ledger: data claim")
-    git(other, "push", "-q", "origin", "HEAD:refs/heads/ledger/data")
-    r = lt.converge(repo_pair)
-    assert r.ok, r
-    assert "origin/ledger/data" in r.context.get("ledger_refs", [])
-    assert (repo_pair / ".datacore" / "events" / "data.jsonl").exists()
-    # and it was published: origin/main now contains the writer's commit
-    assert git(repo_pair, "rev-list", "--count", "origin/main..origin/ledger/data").stdout.strip() == "0"
-
-
-# ── datacore#28 / #31 / #39: the retired `./sync`, and what replaced it ─────
 
 
 def _second_clone(repo_pair: Path, tmp_path: Path) -> Path:
@@ -575,17 +459,6 @@ def test_direct_converge_cannot_autosave_or_publish_code(repo_pair, monkeypatch)
     assert not result.ok
 
 
-@pytest.mark.parametrize('category', ['code', '', 'unknown'])
-def test_fact_publication_refuses_code_or_unknown_categories(repo_pair, monkeypatch, category):
-    import ledger_transport as lt
-    monkeypatch.setattr(lt, 'classify', lambda *a, **k: lt.Result(True, category, {'entry': {'category': category}}))
-    head = git(repo_pair, 'rev-parse', 'HEAD').stdout.strip()
-    result = lt.append(repo_pair, 'fixture', 'item.create', {'id': 'one', 'title': 'Synthetic'})
-    assert not result.ok
-    assert not (repo_pair / '.datacore/events/fixture.jsonl').exists()
-    assert git(repo_pair, 'rev-parse', 'HEAD').stdout.strip() == head
-
-
 def test_sync_outcomes_fast_forwards_a_clean_code_repo(repo_pair: Path, tmp_path: Path, monkeypatch):
     import ledger_transport as lt
     monkeypatch.setattr(lt, "_registry", lambda root: {"work": {"category": "code"}})
@@ -616,109 +489,6 @@ def test_status_lines_touch_nothing(repo_pair: Path, tmp_path: Path, monkeypatch
     assert len(lines) == 1 and lines[0].startswith("work:") and "dirty=1" in lines[0]
     assert git(repo_pair, "status", "--porcelain").stdout.strip()   # still dirty, untouched
 
-
-def _chain(*values: str, actor: str = "nightshift") -> str:
-    from ledger.events import Event, body_dict, compute_hash, to_line
-    rows, previous = [], "GENESIS"
-    for seq, value in enumerate(values):
-        body = body_dict(seq, f"{seq + 1000:013d}:000000:{actor}", actor, "item.create", {"id": value}, previous)
-        previous = compute_hash(body)
-        rows.append(to_line(Event(**body, hash=previous, sig="")))
-    return "\n".join(rows) + "\n"
-
-
-def _publish_writer_ref(repo_pair: Path, tmp_path: Path, log: str, text: str) -> None:
-    """Another checkout commits `text` as `log` on refs/heads/ledger/nightshift."""
-    origin, other = tmp_path / "origin.git", tmp_path / "ref-writer"
-    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
-    git(other, "config", "user.email", "n@n"); git(other, "config", "user.name", "nightshift")
-    git(other, "config", "core.hooksPath", str(other / ".git" / "hooks"))
-    (other / log).write_text(text)
-    git(other, "commit", "-qam", "ledger: nightshift claim")
-    git(other, "push", "-q", "origin", "HEAD:refs/heads/ledger/nightshift")
-
-
-@pytest.mark.parametrize("style", ["merge", "diff3", "zdiff3"])
-def test_a_writer_ref_that_is_a_prefix_of_main_is_not_a_conflict(repo_pair: Path, tmp_path: Path, style: str):
-    """Measured 2026-09-17 on nightshift, 5-plur: the claim path published
-    nightshift.jsonl at 556 events on ledger/nightshift while main carried the
-    same log at 561. Same writer, one history, one copy an exact prefix of the
-    other -- and converge reported "merge conflict on a ledger ref -- human
-    needed", which stopped the overnight run at its first step. Both sides
-    appended after a common base, so git calls it a conflict; it is not one."""
-    import ledger_transport as lt
-    log = ".datacore/events/nightshift.jsonl"
-    (repo_pair / log).parent.mkdir(parents=True)
-    (repo_pair / log).write_text(_chain("a", "b"))
-    git(repo_pair, "add", "-A"); git(repo_pair, "commit", "-qm", "base")
-    git(repo_pair, "push", "-q", "origin", "HEAD:refs/heads/main")
-    _publish_writer_ref(repo_pair, tmp_path, log, _chain("a", "b", "c", "d"))
-    (repo_pair / log).write_text(_chain("a", "b", "c", "d", "e", "f"))
-    git(repo_pair, "commit", "-qam", "main advances the same log")
-    git(repo_pair, "config", "merge.conflictStyle", style)
-
-    r = lt.converge(repo_pair)
-
-    assert r.ok, r
-    assert "origin/ledger/nightshift" in r.context.get("ledger_refs", [])
-    assert (repo_pair / log).read_text() == _chain("a", "b", "c", "d", "e", "f")
-    assert git(repo_pair, "rev-list", "--count", "HEAD..origin/ledger/nightshift").stdout.strip() == "0"
-    assert git(repo_pair, "status", "--porcelain").stdout.strip() == ""
-
-
-def test_a_forked_writer_log_on_a_ledger_ref_still_stops_for_a_human(repo_pair: Path, tmp_path: Path):
-    """The boundary: two different continuations of one writer's log are a
-    fork. Nothing may choose between them, and nothing may be left half-merged."""
-    import ledger_transport as lt
-    log = ".datacore/events/nightshift.jsonl"
-    (repo_pair / log).parent.mkdir(parents=True)
-    (repo_pair / log).write_text(_chain("a", "b"))
-    git(repo_pair, "add", "-A"); git(repo_pair, "commit", "-qm", "base")
-    git(repo_pair, "push", "-q", "origin", "HEAD:refs/heads/main")
-    _publish_writer_ref(repo_pair, tmp_path, log, _chain("a", "b", "theirs"))
-    (repo_pair / log).write_text(_chain("a", "b", "ours"))
-    git(repo_pair, "commit", "-qam", "ours")
-    head = git(repo_pair, "rev-parse", "HEAD").stdout
-
-    r = lt.converge(repo_pair)
-
-    assert not r.ok and "ledger ref" in r.reason
-    assert git(repo_pair, "rev-parse", "HEAD").stdout == head
-    assert (repo_pair / log).read_text() == _chain("a", "b", "ours")
-    assert not (repo_pair / ".git" / "MERGE_HEAD").exists()
-
-
-def test_a_prefix_log_beside_a_real_conflict_is_not_half_resolved(repo_pair: Path, tmp_path: Path):
-    """A resolvable ledger file does not license committing a merge that also
-    conflicts somewhere no lossless rule covers."""
-    import ledger_transport as lt
-    log = ".datacore/events/nightshift.jsonl"
-    (repo_pair / log).parent.mkdir(parents=True)
-    (repo_pair / log).write_text(_chain("a"))
-    (repo_pair / "notes.md").write_text("base\n")
-    git(repo_pair, "add", "-A"); git(repo_pair, "commit", "-qm", "base")
-    git(repo_pair, "push", "-q", "origin", "HEAD:refs/heads/main")
-    origin, other = tmp_path / "origin.git", tmp_path / "ref-writer"
-    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
-    git(other, "config", "user.email", "n@n"); git(other, "config", "user.name", "nightshift")
-    git(other, "config", "core.hooksPath", str(other / ".git" / "hooks"))
-    (other / log).write_text(_chain("a", "b"))
-    (other / "notes.md").write_text("theirs\n")
-    git(other, "commit", "-qam", "ref"); git(other, "push", "-q", "origin", "HEAD:refs/heads/ledger/nightshift")
-    (repo_pair / log).write_text(_chain("a", "b", "c"))
-    (repo_pair / "notes.md").write_text("ours\n")
-    git(repo_pair, "commit", "-qam", "ours")
-    head = git(repo_pair, "rev-parse", "HEAD").stdout
-
-    r = lt.converge(repo_pair)
-
-    assert not r.ok
-    assert git(repo_pair, "rev-parse", "HEAD").stdout == head
-    assert (repo_pair / "notes.md").read_text() == "ours\n"
-    assert not (repo_pair / ".git" / "MERGE_HEAD").exists()
-
-
-# ── the push half of the transport gets the same classification ─────────────
 
 SHA = "a" * 40
 
@@ -807,40 +577,40 @@ def test_a_denied_push_is_blocked_not_offline(monkeypatch, tmp_path):
     assert lt.sync_repo(tmp_path, quiet=True) == "blocked"
 
 
-# ── gaps() answers "is my work anywhere but this disk?" ─────────────────────
+# ── the old event ledger is frozen: a conflict there is never merged ───────
 
 
-def _rows(monkeypatch, rows):
+def test_a_conflict_in_the_frozen_old_ledger_stops_for_a_human_and_nothing_is_half_merged(
+        repo_pair: Path, tmp_path: Path):
+    """Every space runs on the task ledger (DIP-0034); `.datacore/events/` is frozen
+    history. Two copies that disagree there are a mistake for a person, never a
+    file to union-merge, and the ordinary conflict beside it is not committed
+    half-done either."""
     import ledger_transport as lt
-    import sys as _sys
-    from pathlib import Path as _P
-    _sys.path.insert(0, str(_P(lt.__file__).resolve().parent / "detectors"))
-    import seq_gap
-    monkeypatch.setattr(seq_gap, "scan_space", lambda space: rows)
-    return lt
+    log = ".datacore/events/nightshift.jsonl"
+    (repo_pair / log).parent.mkdir(parents=True)
+    (repo_pair / log).write_text('{"seq": 0}\n')
+    (repo_pair / "notes.md").write_text("base\n")
+    git(repo_pair, "add", "-A"); git(repo_pair, "commit", "-qm", "base")
+    git(repo_pair, "push", "-q", "origin", "HEAD:refs/heads/main")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True)
+    git(other, "config", "user.email", "o@o"); git(other, "config", "user.name", "o")
+    git(other, "config", "core.hooksPath", str(other / ".git" / "hooks"))  # a scratch clone: no fleet hooks
+    (other / log).write_text('{"seq": 0}\n{"seq": 1, "theirs": true}\n')
+    (other / "notes.md").write_text("theirs\n")
+    git(other, "commit", "-qam", "theirs"); git(other, "push", "-q", "origin", "HEAD:main")
+    (repo_pair / log).write_text('{"seq": 0}\n{"seq": 1, "ours": true}\n')
+    (repo_pair / "notes.md").write_text("ours\n")
+    git(repo_pair, "commit", "-qam", "ours")
+    head = git(repo_pair, "rev-parse", "HEAD").stdout
 
+    r = lt.converge(repo_pair)
 
-def test_events_that_exist_only_here_are_not_called_published(monkeypatch, tmp_path):
-    """append()'s own safety net says "seq-gap will keep reporting it until it
-    is [published]". It did not: gaps() counted only `gap`, the alerting number
-    that waits out a 90-minute grace, so three events sitting on one disk came
-    back as "all published"."""
-    lt = _rows(monkeypatch, [{"actor": "mac", "local_seq": 4, "remote_seq": 1, "gap": 0, "pending": 3}])
-    result = lt.gaps(tmp_path)
-    assert not result.ok
-    assert "3 event(s) not yet published" in result.reason and "grace" in result.reason
-
-
-def test_a_log_past_the_grace_still_reports_as_unpublished(monkeypatch, tmp_path):
-    lt = _rows(monkeypatch, [{"actor": "mac", "local_seq": 4, "remote_seq": 1, "gap": 3, "pending": 3}])
-    result = lt.gaps(tmp_path)
-    assert not result.ok and result.reason == "1 log(s) unpublished"
-
-
-def test_everything_published_still_says_so(monkeypatch, tmp_path):
-    lt = _rows(monkeypatch, [{"actor": "mac", "local_seq": 4, "remote_seq": 4, "gap": 0, "pending": 0}])
-    result = lt.gaps(tmp_path)
-    assert result.ok and result.reason == "all published"
+    assert not r.ok and "human" in r.reason, r
+    assert git(repo_pair, "rev-parse", "HEAD").stdout == head
+    assert (repo_pair / "notes.md").read_text() == "ours\n"
+    assert not (repo_pair / ".git" / "MERGE_HEAD").exists()
 
 
 def test_converge_does_not_publish_deletion_of_tracked_file(repo_pair: Path):
@@ -873,47 +643,6 @@ def test_converge_does_not_publish_deletion_of_tracked_file(repo_pair: Path):
     assert res.context.get("held_back") or not res.ok or "deletion" in res.reason.lower(), (
         f"deletion was neither held back nor flagged: {res}"
     )
-
-
-def test_foreign_writer_log_is_held_back_while_space_converges(repo_pair: Path, tmp_path: Path, monkeypatch):
-    """SYN-8 / audit #220: a foreign-principal writer log must not stall the
-    whole space.  Converge should unstage the log, hold it back, merge origin's
-    new commit, and push the good local edit — all in one pass."""
-    import ledger_transport as lt
-
-    # Plant an unpulled commit on origin via a second clone.
-    other = _second_clone(repo_pair, tmp_path)
-    (other / "origin_note.md").write_text("from origin\n")
-    git(other, "add", "-A"); git(other, "commit", "-qm", "origin commit")
-    git(other, "push", "-q", "origin", "main")
-
-    # A good local edit and a foreign writer log both dirty the working tree.
-    log_path = ".datacore/events/winston.jsonl"
-    (repo_pair / log_path).parent.mkdir(parents=True, exist_ok=True)
-    (repo_pair / log_path).write_text('{"event":"foreign"}\n')
-    (repo_pair / "good_note.md").write_text("good local work\n")
-
-    # Simulate: foreign_writer_logs says the log belongs to a different principal.
-    monkeypatch.setattr(lt, "foreign_writer_logs",
-                        lambda space: [(log_path, "winston", "winston-principal")])
-
-    res = lt.converge(repo_pair)
-
-    # The foreign log is held back, so res.ok is False — but the space went through.
-    assert res.context.get("went_through"), res
-    assert log_path in res.context.get("held_back", []), res
-    assert "foreign writer log" in res.reason
-
-    # The good local edit reached origin.
-    git(repo_pair, "fetch", "-q", "origin")
-    assert git(repo_pair, "cat-file", "-e", "origin/main:good_note.md").returncode == 0
-
-    # Origin's new commit reached this machine.
-    assert (repo_pair / "origin_note.md").exists()
-
-    # The foreign log is still in the working tree (not committed, not deleted).
-    assert (repo_pair / log_path).exists()
-    assert git(repo_pair, "ls-files", "--", log_path).stdout.strip() == ""
 
 
 def test_a_generated_file_origin_untracked_is_untracked_here_too(repo_pair: Path, tmp_path: Path):

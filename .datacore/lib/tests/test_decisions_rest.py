@@ -40,17 +40,19 @@ import context_merge  # noqa: E402
 # ------------------------------------------------------------------ D2 id_churn
 
 def _ic_space(tmp_path, monkeypatch, open_ids, org_ids, baseline=None):
-    """A root with one space whose ledger folds to `open_ids` and whose org holds
-    `org_ids`. The fold is faked: this is about the detector's arithmetic."""
+    """A root with one space whose task ledger holds `open_ids` open and whose list holds `org_ids`."""
+    import taskledger
     root = tmp_path / "root"
     sp = root / "0-a"
     (sp / "org").mkdir(parents=True)
+    (sp / ".datacore").mkdir()
+    (sp / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    led = taskledger.Ledger(sp, "tester@host")
+    for i in open_ids:
+        led.append("create", i, {"title": "t", "state": "TODO"})
+    led.append("create", "closed-1", {"title": "done long ago", "state": "DONE"})   # closed: never an orphan
     (sp / "org" / "next_actions.org").write_text(
         "".join(f"* TODO t\n:PROPERTIES:\n:ID: {i}\n:END:\n" for i in org_ids))
-    import ledger.fold, ledger.log  # noqa: E401
-    items = {i: types.SimpleNamespace(status="created") for i in open_ids}
-    monkeypatch.setattr(ledger.fold, "fold", lambda evs: types.SimpleNamespace(items=items))
-    monkeypatch.setattr(ledger.log, "read_events", lambda space: [])
     home = tmp_path / "home"
     if baseline is not None:
         p = home / ".datacore" / "state" / "id-churn.baseline.json"

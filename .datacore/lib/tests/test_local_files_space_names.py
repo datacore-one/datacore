@@ -47,31 +47,6 @@ def test_same_space_honours_the_configured_name(tmp_path):
 
 # ── ledger_invariants: the accepted-findings baseline ─────────────────────────
 
-def _finding(space_folder: str):
-    import ledger_invariants as inv
-    return inv.Finding("hashes", space_folder, "tris seq 5: payload hash mismatch")
-
-
-def test_baseline_bare_name_matches_a_differently_numbered_folder(tmp_path):
-    import ledger_invariants as inv
-    _space(tmp_path, "3-plur")
-    entry = [{"invariant": "hashes", "space": "plur", "detail_startswith": "tris seq 5"}]
-    assert inv._accepted(_finding("3-plur"), entry, tmp_path)
-
-
-def test_baseline_legacy_numbered_value_matches_another_hosts_folder(tmp_path):
-    import ledger_invariants as inv
-    _space(tmp_path, "3-plur")
-    entry = [{"invariant": "hashes", "space": "5-plur", "detail_startswith": "tris seq 5"}]
-    assert inv._accepted(_finding("3-plur"), entry, tmp_path)
-
-
-def test_baseline_still_rejects_another_space(tmp_path):
-    import ledger_invariants as inv
-    _space(tmp_path, "3-plur")
-    entry = [{"invariant": "hashes", "space": "datacore", "detail_startswith": "tris seq 5"}]
-    assert not inv._accepted(_finding("3-plur"), entry, tmp_path)
-
 
 # ── gh_reconcile: the space -> repo mapping ───────────────────────────────────
 

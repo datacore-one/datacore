@@ -60,54 +60,31 @@ def _hermetic_git_config(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_ledger_keys(tmp_path_factory, monkeypatch):
-    """No test may read or write this installation's signing keys or proven keys.
+def _isolated_identity(tmp_path_factory, monkeypatch):
+    """No test, and no process a test starts, writes as this host's declared actor.
 
-    `ledger.keys` resolves its key directory, its local registry and
-    principals.yaml from DATACORE_ROOT at import -- the REAL ~/Data. So a test
-    that signed with the default registry wrote its keys into the host's real
-    `.datacore/keys/`: one host's registry carried `actor1`, `fixture`,
-    `hosta`, `hostb`, `testactor`, `worker`, `writer` beside its genuine
-    writers. And every signature check read the host's real principals.yaml,
-    which is why a test signing as a real agent name began failing the moment
-    proven keys were given precedence: the real key outranked the test's. A test that needs principals sets DATACORE_ROOT on the module
-    itself, as the ones that exercise distribution already do.
+    A host declares its actor in identity.env. Tests and their child processes would
+    inherit it and write real records where they expect the default; they get an empty
+    identity instead. A test that needs an actor sets it itself.
     """
-    try:
-        from ledger import keys
-    except Exception:  # noqa: BLE001 -- suites that never import the ledger are unaffected
-        return
-    root = tmp_path_factory.mktemp("dc-keys-root")
-    # Processes a test starts (ledger_cli.py and the like) read this; the patches
-    # below reach only this process.
-    monkeypatch.setenv("DATACORE_KEYS_DIR", str(root / ".datacore" / "keys"))
-    # A host declares its actor and its signing in identity.env (dayshift signs).
-    # Tests and the processes they start would inherit both and sign where they
-    # expect the default; they get an empty identity instead. A test that needs
-    # an actor or signing sets it itself.
-    ident = root / "identity.env"
+    ident = tmp_path_factory.mktemp("dc-identity") / "identity.env"
     ident.write_text("")
     monkeypatch.setenv("DATACORE_IDENTITY_FILE", str(ident))
-    monkeypatch.delenv("DATACORE_LEDGER_SIGN", raising=False)
-    monkeypatch.setattr(keys, "DATACORE_ROOT", root)
-    monkeypatch.setattr(keys, "DEFAULT_KEYS_DIR", root / ".datacore" / "keys")
-    monkeypatch.setattr(keys, "DEFAULT_REGISTRY_PATH", root / ".datacore" / "keys" / "registry.yaml")
 
 
 @pytest.fixture(autouse=True)
 def _fenced_ledger(monkeypatch):
-    """No test, and no process a test starts, writes into this installation's
-    ledger: EventLog refuses any write under DATACORE_LEDGER_WRITE_FENCE.
+    """No test, and no process a test starts, writes into a real ledger: taskledger
+    refuses any write under DATACORE_LEDGER_WRITE_FENCE. The variable is inherited, so
+    the fence holds in child processes, where the patches beside this one do not reach.
 
-    The patches beside this one reach only this process; a child process
-    (ledger_cli.py, org_workspace_adapter.py, job_verify's task filing) inherits
-    the real DATACORE_ROOT and used to write real events signed with the test's
-    throwaway key -- 1,170 of them in four real logs by 2026-11-15, none
-    verifiable by any key in the fleet. The variable is inherited, so the fence
-    holds across the process boundary.
+    It names this checkout and ~/Data: code run from a worktree still finds the real
+    spaces through the home folder.
     """
+    import os
     from pathlib import Path
-    monkeypatch.setenv("DATACORE_LEDGER_WRITE_FENCE", str(Path(__file__).resolve().parents[1]))
+    roots = (Path(__file__).resolve().parents[1], Path.home() / "Data")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITE_FENCE", os.pathsep.join(map(str, roots)))
 
 
 @pytest.fixture(autouse=True)

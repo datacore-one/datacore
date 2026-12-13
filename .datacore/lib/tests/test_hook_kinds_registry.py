@@ -42,15 +42,13 @@ def test_registry_has_no_kind_that_nothing_runs():
     assert not kinds & {"post_install", "nightshift_queue", "nightshift_complete"}
 
 
-def test_registry_records_lifecycle_and_ledger_event_families():
+def test_registry_records_the_lifecycle_family():
+    """The ledger-event subscriber family went with the old ledger's subscriber runner (6 December 2026)."""
     reg = _registry()
     life = reg.get("lifecycle") or {}
     assert life.get("run_by") == ".datacore/lib/hooks.py"
     assert {"pre_execution", "post_execution", "validation", "error"} <= set(life.get("kinds") or [])
-    subs = reg.get("ledger_events") or []
-    assert subs, "ledger_events declares no subscriber"
-    for s in subs:
-        assert {"name", "types", "call", "declared_by"} <= set(s), s
+    assert "ledger_events" not in reg
 
 
 def _fixture_module(tmp_path: Path, hooks: dict) -> Path:

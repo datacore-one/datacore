@@ -122,19 +122,3 @@ def test_the_overnight_run_proceeds_when_there_is_room(monkeypatch, host, tmp_pa
     run = _run_module()
     monkeypatch.setattr(shutil, "disk_usage", lambda p: ROOMY)
     assert run._disk_preflight(tmp_path) is None
-
-
-def test_a_projection_failure_on_a_full_disk_names_the_disk(monkeypatch, host, tmp_path):
-    run = _run_module()
-    monkeypatch.setattr(shutil, "disk_usage", lambda p: FULL)
-    exc = OSError(errno.ENOSPC, "No space left on device")
-    msg = run._projection_failure(exc, tmp_path)
-    assert f"disk full on {host}" in msg, msg
-    assert "RuntimeError" not in msg
-
-
-def test_a_projection_failure_with_room_still_names_its_class(monkeypatch, host, tmp_path):
-    run = _run_module()
-    monkeypatch.setattr(shutil, "disk_usage", lambda p: ROOMY)
-    msg = run._projection_failure(RuntimeError("x"), tmp_path)
-    assert "RuntimeError" in msg and "disk full" not in msg

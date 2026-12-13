@@ -68,27 +68,6 @@ def _good(job: dict, art: dict) -> bool:
             and job.get("on_fail") in OWNER_REACHING)
 
 
-def test_every_checkpoint_writer_is_checked_on_the_file_its_failure_is_written_to():
-    files = _checkpoint_result_files()
-    writers = [j for j in _jobs() if "ledger_daily.sh" in str(j.get("cmd") or "")
-               or "ledger_checkpoint.py" in str(j.get("cmd") or "")]
-    assert writers, "fixture: no manifest job runs the checkpoint writer"
-    problems = []
-    for machine in sorted({j.get("machine") for j in writers}):
-        mine = [j for j in writers if j.get("machine") == machine]
-        hits = [(j, a) for j in mine for a in (j.get("artifacts") or [])
-                if Path(str(a.get("path") or "")).name in files]
-        if not any(_good(j, a) for j, a in hits):
-            read = sorted({Path(str(a.get("path"))).name for j in mine
-                           for a in (j.get("artifacts") or [])})
-            problems.append(
-                f"{machine}: jobs {[j['name'] for j in mine]} write the ledger checkpoint "
-                f"(result in {sorted(files)}) but their contracts read only {read}"
-                + (f"; the checks on the result file fall short: {[(j['name'], a) for j, a in hits]}"
-                   if hits else ""))
-    assert not problems, "a failed checkpoint would stay green:\n  " + "\n  ".join(problems)
-
-
 def test_every_backup_job_is_checked_daily_on_its_own_log_and_alerts_the_owner():
     backups = [j for j in _jobs() if "cos_backup.sh" in str(j.get("cmd") or "")]
     assert backups, "fixture: no manifest job runs cos_backup.sh"

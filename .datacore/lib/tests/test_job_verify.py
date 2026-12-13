@@ -22,7 +22,14 @@ import yaml
 
 import config_plane
 import job_verify
-from ledger.log import read_events
+import taskledger
+
+
+def read_events(space):
+    """The space's task-ledger log entries as type, actor, payload."""
+    from types import SimpleNamespace
+    return [SimpleNamespace(type=e["type"], actor=taskledger.actor(e["writer"]), payload=e["data"])
+            for e in taskledger.log_entries(space)]
 
 CLI = Path(__file__).parent.parent / "job_verify.py"
 
@@ -34,8 +41,10 @@ def _write_manifest(tmp_path: Path, jobs: list[dict]) -> Path:
 
 
 def _space(tmp_path: Path) -> Path:
+    """A space on the task ledger: verdicts go to its log (log/<writer>/)."""
     space = tmp_path / "space"
-    space.mkdir()
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
     return space
 
 
@@ -354,7 +363,22 @@ def test_unexpected_exception_in_one_job_does_not_abort_the_run(tmp_path, monkey
 # --- --no-emit ---------------------------------------------------------------
 
 
-def test_no_emit_creates_no_events_dir(tmp_path, monkeypatch, capsys):
+def test_a_space_not_on_the_task_ledger_gets_no_verdict_lines(tmp_path, monkeypatch, capsys):
+    artifact = tmp_path / "backup.log"
+    artifact.write_text("done")
+    manifest = _write_manifest(tmp_path, [_job("backup-notes", "mac", str(artifact))])
+    space = tmp_path / "plain"
+    space.mkdir()
+    monkeypatch.setenv("DATACORE_ACTOR", "test-actor")
+
+    code = _run_main(["--machine", "mac", "--manifest", str(manifest), "--space", str(space)])
+
+    assert code == 0
+    assert capsys.readouterr().out.strip() == "OK 1 jobs 1 artifacts"
+    assert not (space / "log").exists()
+
+
+def test_no_emit_creates_no_log(tmp_path, monkeypatch, capsys):
     artifact = tmp_path / "backup.log"
     artifact.write_text("done")
     manifest = _write_manifest(tmp_path, [_job("backup-notes", "mac", str(artifact))])
@@ -367,7 +391,7 @@ def test_no_emit_creates_no_events_dir(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr()
     assert code == 0
     assert out.out.strip() == "OK 1 jobs 1 artifacts"
-    assert not (space / ".datacore" / "events").exists()
+    assert not (space / "log").exists()
 
 
 def test_no_emit_on_failure_still_reports_but_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -382,7 +406,7 @@ def test_no_emit_on_failure_still_reports_but_writes_nothing(tmp_path, monkeypat
     out = capsys.readouterr()
     assert code == 1
     assert "backup-notes" in out.err
-    assert not (space / ".datacore" / "events").exists()
+    assert not (space / "log").exists()
 
 
 # --- machine filtering ---------------------------------------------------
@@ -429,7 +453,7 @@ def test_zero_jobs_for_machine_exits_0_no_events_dir(tmp_path, monkeypatch, caps
     assert code == 0
     assert out.out.strip() == "OK 0 jobs 0 artifacts"
     assert out.err == ""
-    assert not (space / ".datacore" / "events").exists()
+    assert not (space / "log").exists()
 
 
 # --- ManifestError -----------------------------------------------------------
@@ -449,7 +473,7 @@ def test_manifest_error_exits_1_clean_no_traceback(tmp_path, monkeypatch, capsys
     assert out.out == ""
     assert "Traceback" not in out.err
     assert "error" in out.err.lower()
-    assert not (space / ".datacore" / "events").exists()
+    assert not (space / "log").exists()
 
 
 # --- --doctor ------------------------------------------------------------
@@ -554,7 +578,7 @@ def test_doctor_flag_ignores_no_emit_alert_and_space(tmp_path, monkeypatch, caps
 
     out = capsys.readouterr()
     assert code == 0
-    assert not (space / ".datacore" / "events").exists()
+    assert not (space / "log").exists()
 
 
 # --- --doctor: error labeling + DATACORE_CANONICAL_ENV (Task 3.3 fix round) --

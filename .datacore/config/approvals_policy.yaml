@@ -1,6 +1,6 @@
 # Approvals policy (public, no secrets) -- Task 5.1: policy gate + co-sign.
 #
-# Read by ledger.policy.load_policy(). Governs which side-effecting
+# Read by approvals_policy.load_policy(). Governs which side-effecting
 # task.create events require a human-recorded `approval.grant` event before
 # they may be appended at all (see ledger/policy.py: guarded_append).
 #
@@ -21,7 +21,7 @@
 #                      explicitly (it stays usable without requiring a
 #                      grant, since it's still absent from cosign_effects).
 #
-# This file ships with the defaults ledger.policy already falls back to
+# This file ships with the defaults approvals_policy already falls back to
 # when no policy file is present -- it exists so the policy is explicit and
 # editable, not to change the out-of-the-box behavior.
 version: 1

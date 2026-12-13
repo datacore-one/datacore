@@ -151,23 +151,17 @@ def test_an_escalation_is_not_handed_back_to_miles(tmp_path, monkeypatch):
 
 
 def test_recheck_closes_repaired_ledger_item_and_leaves_failing_item_open(tmp_path, monkeypatch):
-    """recheck() dismisses the ledger item of a finding it no longer sees at 03:30,
-    and leaves the item of a still-failing finding open (class B, audit 2026-10-17)."""
-    from ledger.fold import fold
-    from ledger.log import EventLog, read_events
+    """recheck() closes (DONE) the repair task of a finding it no longer sees at 03:30, and leaves the task of
+    a still-failing finding open (class B, audit 2026-10-17)."""
+    import taskledger
 
-    # set up a minimal space with two repair items
     space = tmp_path / "2-datacore"
-    (space / ".datacore" / "events").mkdir(parents=True)
-    writer = EventLog(space, "morning-repair")
-    writer.append("item.create", {
-        "id": "repair-cadence-foo-20261001", "title": "Repair: cadence foo",
-        "assignee": "miles", "route": "dev", "morning_repair": True,
-        "body": "Done means 03:30 no longer finds it.", "requested_by": "morning-repair"})
-    writer.append("item.create", {
-        "id": "repair-unit-bar-20261001", "title": "Repair: unit bar failed",
-        "assignee": "miles", "route": "dev", "morning_repair": True,
-        "body": "Done means 03:30 no longer finds it.", "requested_by": "morning-repair"})
+    (space / ".datacore").mkdir(parents=True)
+    (space / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "winston@box")
+    led = taskledger.Ledger(space, "morning-repair@box")
+    foo = led.add("Repair: cadence foo", key="repair:cadence-foo", assignee="miles", fault="cadence-foo")
+    bar = led.add("Repair: unit bar failed", key="repair:unit-bar", assignee="miles", fault="unit-bar")
 
     monkeypatch.setattr(M, "ROOT", tmp_path)
     monkeypatch.setattr(M, "STATE", tmp_path / "state")
@@ -180,9 +174,9 @@ def test_recheck_closes_repaired_ledger_item_and_leaves_failing_item_open(tmp_pa
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / f"{day}.json").write_text(json.dumps({"findings": [
         {"id": "cadence-foo", "kind": "cadence", "title": "cadence foo is red",
-         "item": "repair-cadence-foo-20261001"},
+         "item": foo},
         {"id": "unit-bar", "kind": "unit", "title": "unit bar failed",
-         "item": "repair-unit-bar-20261001"},
+         "item": bar},
     ]}))
 
     # at 03:30: cadence-foo is gone; unit-bar still failing
@@ -192,9 +186,7 @@ def test_recheck_closes_repaired_ledger_item_and_leaves_failing_item_open(tmp_pa
 
     M.recheck()
 
-    state = fold(read_events(space))
-    assert state.items["repair-cadence-foo-20261001"].status == "dismissed", \
-        "repaired finding's item must be dismissed at 03:30"
-    assert state.items["repair-cadence-foo-20261001"].closed_kind == "done"
-    assert state.items["repair-unit-bar-20261001"].status != "dismissed", \
-        "still-failing finding's item must remain open"
+    state = taskledger.state_of(space)[0]
+    assert state[foo]["state"] == "DONE", "the repaired finding's task must be closed at 03:30"
+    assert "re-check" in state[foo]["closed_reason"]
+    assert state[bar]["state"] == "TODO", "the still-failing finding's task must remain open"

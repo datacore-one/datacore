@@ -80,25 +80,23 @@ def scan_space(space: Path, noise_floor: bool = False) -> dict | None:
     orphaned = 0
     orphan_ids: set[str] = set()
     if org_ids:
-        # FOLD, don't scan raw creates. Reading item.create alone counts items
-        # that were later completed or dismissed — which SHOULD be absent from
-        # org, that being what closing a task means. Measured on 7-megaphone:
-        # 6 "churned" ids, all six dismissed, 28% of the space and so over the
-        # noise floor. A detector that fires on finished work teaches the
-        # operator to ignore it, which costs more than it can ever save.
+        # OPEN tasks only. Counting every task the ledger ever held counts work
+        # that was later closed -- which SHOULD be absent from the list, that
+        # being what closing a task means. Measured on 7-megaphone: 6 "churned"
+        # ids, all six closed, 28% of the space. A detector that fires on
+        # finished work teaches the operator to ignore it, which costs more
+        # than it can ever save.
         import sys as _sys
         _sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         try:
-            from ledger.fold import fold
-            from ledger.log import read_events
-            from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-            st = authoritative_state(space)
-            led = {i for i, it in st.items.items()
-                   if it.status in ("created", "claimed", "granted")}
-        except Exception:      # noqa: BLE001 — a fold failure is not churn
+            import taskledger
+            led = set()
+            if taskledger.switched(space):
+                led = {i for i, t in taskledger.state_of(space)[0].items()
+                       if t.get("state") and t["state"] not in taskledger.FINAL}
+        except Exception:      # noqa: BLE001 — a ledger read failure is not churn
             return None
-        # Ledger ids with no org task. The fold above already drops completed
-        # and dismissed items, so what is left is an open item org has lost.
+        # Ledger ids with no org task: an open task the list has lost.
         orphan_ids = led - org_ids
         orphaned = len(orphan_ids)
         if noise_floor and led and orphaned / len(led) < NOISE_FLOOR:

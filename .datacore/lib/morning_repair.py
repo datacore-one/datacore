@@ -350,38 +350,24 @@ def _repairer() -> str | None:
 OPEN_STATES = ("created", "claimed")
 
 
-def fault_of(iid: str, payload: dict) -> str:
-    """The fault a repair item is for: its `fault`, or its legacy dated id."""
-    import re
-    if payload.get("fault"):
-        return str(payload["fault"])
-    return re.sub(r"-\d{8}$", "", iid[len("repair-"):] if iid.startswith("repair-") else iid)
-
-
 def _repair_items() -> dict:
-    """{fault: [(item id, status), ...]} for the sweep's own items in the repair
-    space. Unreadable ledger -> {}: the sweep then files as before, never crashes."""
+    """{fault: [(task id, status), ...]} for the sweep's own tasks in the repair space: the task ledger keys
+    them repair:<fault>. Unreadable ledger, or a space not on the task ledger -> {}: the sweep then files as
+    before, never crashes."""
     try:
         from jobs.autofix import _space
         import taskledger
         space = _space(ROOT)
-        if taskledger.switched(space):  # the task ledger: the sweep's items carry the key repair:<fault>
-            out: dict = {}
-            for t in taskledger.state_of(space)[0].values():
-                if str(t.get("key") or "").startswith("repair:"):
-                    status = "created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") else "closed"
-                    out.setdefault(t["key"][len("repair:"):], []).append((t["id"], status))
-            return out
-        from ledger.hub import authoritative_state
-        state = authoritative_state(space)
+        if not taskledger.switched(space):
+            return {}
+        out: dict = {}
+        for t in taskledger.state_of(space)[0].values():
+            if str(t.get("key") or "").startswith("repair:"):
+                status = "created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") else "closed"
+                out.setdefault(t["key"][len("repair:"):], []).append((t["id"], status))
+        return out
     except Exception:  # noqa: BLE001
         return {}
-    out: dict = {}
-    for iid, it in state.items.items():
-        p = it.payload or {}
-        if p.get("morning_repair"):
-            out.setdefault(fault_of(iid, p), []).append((iid, it.status))
-    return out
 
 
 def _open_items(existing: dict, fid: str) -> list[str]:
@@ -393,18 +379,12 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     duty it is (CAD-6), everything else to the chief of operations. Returns the item
     id, or ''."""
     from actor_identity import this_actor
-    from ledger.log import EventLog
-    from ledger.policy import guarded_append
     from jobs.autofix import _space
     existing = _repair_items() if existing is None else existing
     already = _open_items(existing, f["id"])
     if already:
         f["reused"] = True          # one fault, one open item: no second task
         return already[-1]
-    used = {i for i, _ in existing.get(f["id"], [])}
-    iid = f"repair-{f['id']}"
-    if iid in used:                 # its earlier item closed; the fault came back
-        iid = f"repair-{f['id']}-{day.replace('-', '')}"
     f["assignee"] = f.get("owner") or _repairer()
     if not f["assignee"]:
         f["delegation_error"] = "no principal has the role 'chief of operations' in principals.yaml"
@@ -425,24 +405,18 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     # leaving it permanently claimed (audit 2026-10-17: 103 stuck verifies).
     check = f"! python3 .datacore/lib/morning_repair.py findings 2>/dev/null | grep -q '^{f['id']} '"
     import taskledger
-    if taskledger.switched(space):  # one repair per fault, under its key; a declined one is not refiled
-        try:
-            tid, _added = taskledger.Ledger(space, taskledger.writer_here()).ensure(
-                f"Repair: {f['title']}", key=f"repair:{f['id']}", state="TODO", tags=["AI"], assignee=f["assignee"],
-                body=body, check=check, route="dev", requested_by=this_actor(), fault=f["id"], **extra)
-        except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
-            f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
-            return ""
-        return tid
+    if not taskledger.switched(space):
+        f["delegation_error"] = f"{space.name} does not run on the task ledger; nowhere to file the repair"
+        return ""
+    # One repair per fault, under its key; a declined one is not refiled.
     try:
-        guarded_append(EventLog(space, this_actor()), "item.create",
-                       {"id": iid, "title": f"Repair: {f['title']}", "assignee": f["assignee"], "route": "dev",
-                        "body": body, "requested_by": this_actor(), "morning_repair": True,
-                        "fault": f["id"], "check": check, **extra})
+        tid, _added = taskledger.Ledger(space, taskledger.writer_here()).ensure(
+            f"Repair: {f['title']}", key=f"repair:{f['id']}", state="TODO", tags=["AI"], assignee=f["assignee"],
+            body=body, check=check, route="dev", requested_by=this_actor(), fault=f["id"], **extra)
     except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
         f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
         return ""
-    return iid
+    return tid
 
 
 def _alert_group(text: str) -> None:
@@ -566,19 +540,17 @@ def _needs(f: dict) -> str:
 
 
 def _dead_lettered(iid: str) -> bool:
-    """The repair item was given up on (three failed attempts), per the ledger."""
+    """The repair task was given up on: the runner hands a task to a person after three failed checks."""
     try:
         from jobs.autofix import _space
         import taskledger
         space = _space(ROOT)
-        if taskledger.switched(space):  # the runner hands a task to a person after three failed checks
-            t = taskledger.state_of(space)[0].get(iid) or {}
-            return t.get("state") == "WAITING" and "check failed" in str(t.get("waiting_for") or "")
-        from ledger.hub import authoritative_state  # hub spaces: admission + policy (Codex re-audit, finding 2)
-        item = authoritative_state(space).items.get(iid)
+        if not taskledger.switched(space):
+            return False
+        t = taskledger.state_of(space)[0].get(iid) or {}
+        return t.get("state") == "WAITING" and "check failed" in str(t.get("waiting_for") or "")
     except Exception:  # noqa: BLE001 -- unreadable: the 24-hour rule still catches it tomorrow
         return False
-    return bool(item) and item.status == "dismissed" and item.closed_kind == "dropped"
 
 
 def _in_repair_since_yesterday(fid: str, day: str) -> bool:
@@ -701,25 +673,24 @@ def recheck() -> int:
 
 
 def close_cleared(repaired: list[dict]) -> list[str]:
-    """A repair closes itself when its re-check passes: each open item of a fault
-    the 03:30 re-check no longer finds is dismissed as done, with the reason. The
-    box writes as Winston, who precedes the repairer in the arbitration order;
-    a refusal is printed, never raised. item.reopen undoes a close."""
+    """A repair closes itself when its re-check passes: each open task of a fault
+    the 03:30 re-check no longer finds is set DONE in the task ledger, with the
+    reason. A refusal is printed, never raised; `reopen=true` undoes a close."""
     ids = {f["id"] for f in repaired if f.get("kind") != "self"}
     if not ids:
         return []
     existing = _repair_items()
-    from actor_identity import this_actor
-    from ledger.log import EventLog
-    from ledger.policy import guarded_append
+    import taskledger
     from jobs.autofix import _space
     closed = []
     for fid in sorted(ids):
         for iid in _open_items(existing, fid):
             try:
-                guarded_append(EventLog(_space(ROOT), this_actor()), "item.dismiss",
-                               {"id": iid, "kind": "done",
-                                "reason": "cleared: the 03:30 re-check no longer finds this fault"})
+                space = _space(ROOT)
+                taskledger.Ledger(space, taskledger.writer_here()).set(
+                    iid, state="DONE", closed_reason="cleared: the 03:30 re-check no longer finds this fault")
+                if taskledger.state_of(space)[0].get(iid, {}).get("state") != "DONE":
+                    raise RuntimeError("the task ledger did not close it (DONE on own work is ignored)")
                 closed.append(iid)
             except Exception as exc:  # noqa: BLE001 -- report, never crash the re-check
                 print(f"morning_repair recheck: could not close {iid}: {type(exc).__name__}: {exc}")

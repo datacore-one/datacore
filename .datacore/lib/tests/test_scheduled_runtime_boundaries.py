@@ -51,8 +51,6 @@ raise SystemExit(0)
 
 
 @pytest.mark.parametrize('script,first', [
-    ('ledger_ingest_hourly.sh', 'ledger_ingest_org.py'),
-    ('ledger_daily.sh', 'shadow_check.py'),
     ('v2_verify_run.sh', 'v2_verify.py'),
     ('session_learning_daily.sh', 'session_archive.py'),
     ('config_drift_run.sh', 'config_drift.py'),
@@ -65,14 +63,6 @@ def test_schedule_uses_installed_code_not_data_checkout(tmp_path, script, first)
     assert (tmp_path / 'state').stat().st_mode & 0o077 == 0
 
 
-@pytest.mark.parametrize('failure', ['ledger_checkpoint.py write', 'ledger_checkpoint.py verify'])
-def test_daily_backup_failure_cannot_report_success(tmp_path, failure):
-    proc, calls = run_job(tmp_path, 'ledger_daily.sh', fail=failure)
-    assert proc.returncode != 0
-    if failure.endswith('write'):
-        assert ['ledger_checkpoint.py', 'verify'] not in calls, 'must not verify an older backup as this run'
-
-
 def test_failed_archive_cannot_be_acknowledged_by_learning_sweep(tmp_path):
     proc, calls = run_job(tmp_path, 'session_learning_daily.sh',
                            fail='session_archive.py --backfill 2 --status pending')
@@ -80,7 +70,7 @@ def test_failed_archive_cannot_be_acknowledged_by_learning_sweep(tmp_path):
     assert not any(call[0] == 'session_learning_sweep.py' for call in calls)
 
 
-@pytest.mark.parametrize('script', ['ledger_daily.sh', 'ledger_ingest_hourly.sh',
+@pytest.mark.parametrize('script', [
                                   'v2_verify_run.sh', 'session_learning_daily.sh',
                                   'config_drift_run.sh', 'ledger_phase1_cycle.sh'])
 def test_explicit_unavailable_runtime_is_not_silently_replaced(tmp_path, script):
@@ -91,8 +81,6 @@ def test_explicit_unavailable_runtime_is_not_silently_replaced(tmp_path, script)
 
 
 @pytest.mark.parametrize('script,failure', [
-    ('ledger_daily.sh', 'shadow_check.py'),
-    ('ledger_ingest_hourly.sh', 'ledger_ingest_org.py'),
     ('session_learning_daily.sh', 'session_learning_sweep.py --backlog'),
     ('session_learning_daily.sh', 'session_learning_sweep.py --status'),
     ('v2_verify_run.sh', 'v2_verify.py'),

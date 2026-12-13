@@ -14,11 +14,10 @@ Three buckets, dry-run by default:
             (canonical order: next_actions > inbox > nightshift > archive)
             gets a fresh ID; if it is an open exact-heading duplicate it is
             also CANCELLED as a routing copy.
-            Never touches an id that appears in a GENERATED next_actions.org
-            (a Phase 1 space, DIP-0046): the ledger put it there, and the
-            inbox.org / generated next_actions.org pair shares ids by design
-            (owner decision G4, 2026-09-23). Reassigning either side makes
-            the projection refuse the space.
+            Never touches an id that appears in a next_actions.org printed
+            from the task ledger (DIP-0034): the ledger put it there, and the
+            inbox.org / printed next_actions.org pair shares ids by design
+            (owner decision G4, 2026-09-23).
 
   digests   Perishable digest tasks: nightshift daily digests (all but the
             newest closed as superseded) and stale "Daily News Digest"
@@ -65,7 +64,7 @@ def canon_rank(path):
 
 
 def _generated(f):
-    """True when `f` is a Phase 1 space's generated org/next_actions.org.
+    """True when `f` is an org/next_actions.org printed from the task ledger (a read-only list).
 
     An unreadable or invalid phase marker counts as generated: when the
     source-of-truth mode cannot be established, the id is left alone.
@@ -75,7 +74,7 @@ def _generated(f):
         return False
     from ledger_project_org import phase
     try:
-        return phase(path.parent.parent) == 1
+        return phase(path.parent.parent) == 2
     except (OSError, ValueError):
         return True
 
@@ -121,6 +120,8 @@ def plan_zombies(tasks):
     for t in tasks:
         if t['archive'] or t['state'] not in CLOSABLE or len(t['norm']) < 20:
             continue
+        if t['generated']:
+            continue  # a printed list changes only through the task tools
         if Path(t['file']).name == 'habits.org':
             continue  # recurring-habit definitions — never auto-close
         if t['scheduled'] and (TODAY - t['scheduled']).days <= 30:
@@ -164,7 +165,7 @@ def plan_dup_ids(tasks):
         if len(files) < 2:
             continue
         if any(c.get('generated') for c in copies):
-            continue  # G4: the ledger owns this id; the projection needs it
+            continue  # G4: the ledger owns this id; the print needs it
         copies.sort(key=lambda c: canon_rank(c['file']))
         canonical, rest = copies[0], copies[1:]
         for c in rest:

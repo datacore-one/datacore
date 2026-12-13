@@ -259,20 +259,19 @@ def r6_rebuildable(cos: Path, day: str) -> tuple[bool, str]:
 
 def principal_rows(root: Path, now: float | None = None, hours: float = 26.0) -> list[dict]:
     """One row per agent principal (product description: a scoreboard row per
-    principal). Its health is what its own machine's verifier attested to the
-    ledger (job_verify -> metric.attest job.verify) within the window: how many
+    principal). Its health is what its own machine's verifier recorded in a
+    space's task-ledger log (job_verify -> metric.attest job.verify) within the window: how many
     contracts passed, how many failed, how long ago. A principal nobody has
     heard from is a row that says so, not a missing row."""
     from actor_identity import principals
-    from job_attestations import latest_jobs
-    from ledger.log import CorruptLogError
+    from job_attestations import InvalidEvidence, latest_jobs
     now = time.time() if now is None else now
     registry = root / ".datacore" / "registry" / "principals.yaml"
     ps = principals(registry)
     error = False
     try:
         latest = latest_jobs(root, now, registry=registry)
-    except (OSError, CorruptLogError):
+    except (OSError, InvalidEvidence):
         latest, error = {}, True
     rows = []
     for name, p in ps.items():

@@ -9,7 +9,6 @@ def test_profile_is_portable_and_has_only_explicit_service_writers(tmp_path):
     assert len(doc['schedules']) == 3
     assert {j['environment']['DATACORE_ACTOR'] for j in doc['schedules']} == {'assistant', 'worker'}
     assert all(j['environment']['DATACORE_ROOT'] == str(root) for j in doc['schedules'])
-    assert all(j['environment']['DATACORE_LEDGER_SIGN'] == '0' for j in doc['schedules'])
     assert "'" in doc['schedules'][-1]['command']
     assert not (root / '.datacore/config/server.local.yaml').exists(), 'plan must not write configuration'
 
@@ -53,3 +52,17 @@ def test_apply_registers_writers_is_repeatable_and_preserves_operator_edits(tmp_
     with pytest.raises(ValueError, match='differs'):
         apply(doc)
     assert schedule.read_text() == 'schedules: []\n'
+
+
+def test_a_new_space_must_run_on_the_task_ledger(tmp_path):
+    from server_setup import prerequisites
+    marker = tmp_path / '0-personal/.datacore/ledger-phase'
+    marker.parent.mkdir(parents=True)
+    (tmp_path / '0-personal/org').mkdir()
+    def ok():
+        return next(c['ok'] for c in prerequisites(tmp_path) if 'task ledger' in c['check'])
+    assert not ok()
+    marker.write_text('1\n')  # the old ledger
+    assert not ok()
+    marker.write_text('taskledger\n')
+    assert ok()

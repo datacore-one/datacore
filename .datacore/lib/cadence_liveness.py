@@ -107,7 +107,7 @@ def sunset_reviews(root: Path, today: date | None = None) -> tuple[list[tuple[st
 #: file refused on 2026-09-05 -- now they are listed, not hidden.
 #:
 #: This decides only what a MISSING registration means (red for an executing
-#: principal, grey otherwise). Every principal is judged from the same signed
+#: principal, grey otherwise). Every principal is judged from the same kind of
 #: records; none from cadence-log.yaml (CAD-3, CAD-4).
 def _executing() -> set[str]:
     if str(LIB) not in sys.path:
@@ -130,44 +130,18 @@ def _members(space: Path) -> set[str] | None:
     return {OWNER_ALIASES.get(str(m).lower(), str(m).lower()) for m in doc.get("members") or []}
 
 
-def _sig_ok(e) -> bool:
-    """A real signature by the actor's registered key -- not merely a non-empty field.
-
-    On 2026-09-25 an agent hand-wrote two cadence.run "ok" records in 6-meridian
-    with `sig` set to a copy of the event's own hash. Presence was all this judge
-    checked; only the missing artifact sha kept them from counting.
-    """
-    from ledger.events import body_dict, canonical_bytes
-    from ledger.keys import verify as verify_sig
-    try:
-        body = body_dict(e.seq, e.hlc, e.actor, e.type, e.payload, e.prev, hub=getattr(e, "hub", "") or "",
-                         domain=getattr(e, "domain", "") or "")
-        return bool(e.sig) and verify_sig(e.actor, canonical_bytes(body), e.sig)
-    except Exception:  # noqa: BLE001 -- an unverifiable record is not a signed one
-        return False
-
-
 def _attests(space: Path, actor: str, metric: str) -> list[tuple[datetime, dict]]:
-    """(time, payload) of an actor's signed metric.attest events of one metric, oldest first."""
-    from ledger.events import from_line
-    p = space / ".datacore" / "events" / f"{actor}.jsonl"
-    out = []
+    """(time, payload) of an actor's metric.attest records of one metric in the space's task-ledger log, oldest
+    first. Only the actor's own writers (`<actor>@<machine>`) count: the log is per writer, chained, and nobody
+    writes another's file. The old ledger's signed history (.datacore/events, frozen since the switch) is no
+    longer read: its signatures cannot be checked without the old ledger, deleted on 6 December 2026."""
     import taskledger
-    if taskledger.switched(space):  # phase E: the frozen signed history below, plus the actor's log entries
-        for entry in taskledger.log_entries(space):
-            data = entry.get("data") or {}
-            if (entry.get("type") == "metric.attest" and data.get("metric") == metric
-                    and taskledger.actor(entry["writer"]) == actor):
-                out.append((datetime.fromisoformat(entry["at"]).astimezone(timezone.utc), data))
-    if not p.exists():
-        return sorted(out, key=lambda r: r[0])
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            e = from_line(line.strip())
-        except Exception:  # noqa: BLE001 -- a torn line is not a record
-            continue
-        if e.type == "metric.attest" and (e.payload or {}).get("metric") == metric and _sig_ok(e):
-            out.append((datetime.fromtimestamp(float(str(e.hlc).split(".")[0]) / 1000, timezone.utc), e.payload))
+    out = []
+    for entry in taskledger.log_entries(space):
+        data = entry.get("data") or {}
+        if (entry.get("type") == "metric.attest" and data.get("metric") == metric
+                and taskledger.actor(entry["writer"]) == actor):
+            out.append((datetime.fromisoformat(entry["at"]).astimezone(timezone.utc), data))
     return sorted(out, key=lambda r: r[0])
 
 
@@ -228,7 +202,7 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
     """A cadence its owner's own scheduler runs (DIP-0050 P2): None while unregistered.
 
     ("red", days, why) | ("amber", 0, why) | ("green", 0, why). Judged only from the
-    owner's SIGNED records: a registration naming the slug, and run records whose
+    owner's OWN records (its writers in the space's log): a registration naming the slug, and run records whose
     artifact is in git at the recorded sha256. The agent's word counts for nothing.
 
     `executing`: the owner's scheduler already runs in this fleet (EXECUTING), so
@@ -443,10 +417,10 @@ def collect_states(root: Path, grace: int, today: date | None = None) -> tuple[l
             elif members is not None and owner not in members:
                 rows.append((-1, venture, role, freq, f"{name} [not-held: {owner} is not a member of this space]"))
             else:
-                # EVERY PRINCIPAL IS JUDGED FROM SIGNED RECORDS (CAD-3, CAD-4).
+                # EVERY PRINCIPAL IS JUDGED FROM ITS OWN RECORDS (CAD-3, CAD-4).
                 # Miles's duties used to be read from cadence-log.yaml, a file the
                 # agent writes: one typed line turned a never-run duty green. The
-                # log stays output only; what counts is his signed cadence.run end
+                # log stays output only; what counts is his own cadence.run end
                 # whose artifact is in git -- the same test as everyone's.
                 st = scheduled_state(space, venture, owner, role, freq, name, today,
                                      executing=owner in EXECUTING)
@@ -544,30 +518,6 @@ def _unrunnable(root: Path, spaces: set[str]) -> dict[str, str]:
     return out
 
 
-def _prime_key_cache() -> bool:
-    """Ensure the key registry cache is valid before signature verification.
-
-    ledger.keys._cached() stores the result of reading principals.yaml even
-    when the read fails (returns empty dicts).  A transient read failure
-    (fleet sync, disk IO) permanently poisons the cache for the process
-    lifetime, making _sig_ok return False for events whose signatures are
-    valid — which can flip a cadence from amber to red.
-
-    This primes the cache with a fresh read, retrying on failure, so the
-    cache never holds a poisoned empty value when collect_states runs.
-    """
-    import time as _time
-    import ledger.keys as _lk
-    for attempt in range(3):
-        _lk._FILE_CACHE.clear()
-        principals = _lk._principals()
-        if principals.get("verify_keys"):
-            return True
-        if attempt < 2:
-            _time.sleep(0.2)
-    return False
-
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("DATACORE_ROOT")
@@ -575,7 +525,6 @@ def main() -> int:
     ap.add_argument("--grace-days", type=int, default=DEFAULT_GRACE)
     a = ap.parse_args()
 
-    _prime_key_cache()
     root = Path(a.root).expanduser()
     today = date.today()
     rows, grey = collect_states(root, a.grace_days)
