@@ -697,7 +697,18 @@ def close_cleared(repaired: list[dict]) -> list[str]:
     return closed
 
 
+def _jobcheck_space():
+    import jobcheck
+    from spaces import space_for
+    root = Path(os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
+    return jobcheck.home_space(root, space_for("system", root, "0-personal"))
+
+
 def main() -> int:
+    import jobcheck
+    if jobcheck.switched(_jobcheck_space()):  # decided 4 (jobs fat-loss, 6 Dec): the one check replaces the sweep
+        print("morning_repair: switched off -- the one check (jobcheck.py) files and closes repairs here")
+        return 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("cmd", choices=["sweep", "recheck", "findings"])
     a = ap.parse_args()
