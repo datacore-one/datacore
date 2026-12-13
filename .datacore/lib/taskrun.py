@@ -220,8 +220,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         cos = chief_of_staff()
         # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
         # stamps); never on a task it made (owner, 6 December).
-        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos
-                  and (who == cos or (who == "migration" and e["type"] == "create")))
+        by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos and agent != cos
+                  and (who == cos or (who == "migration" and e["type"] == "create")))  # nor its own run (review)
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
@@ -258,12 +258,9 @@ AGENT_CONTROL = "agent-control.json"  # the app's pause button, beside it: {"<sl
 def agent_names(agent, principals=None):
     """Every name the agent's pause may be filed under: the actor, its roster entry's name, the names it writes as,
     and its display name as a slug ("Mr Data": mr-data). Unknown roster: the actor alone."""
-    if principals is None:
-        try:
-            from actor_identity import principals as read
-            principals = read() or {}
-        except Exception:
-            principals = {}
+    if principals is None:  # no roster file: the actor's own name; a roster that cannot be read raises (fail closed)
+        import actor_identity
+        principals = actor_identity.principals() or {} if Path(actor_identity.PRINCIPALS).exists() else {}
     names = [agent]
     for name, p in principals.items():
         p = p if isinstance(p, dict) else {}
@@ -281,6 +278,7 @@ def pause_reason(agent, path=None, names=None):
     from execution_controls import globally_paused, read_policy
     policy = Path(path) if path is not None else POLICIES
     try:
+        names = names if names is not None else agent_names(agent)
         snoozed, until = globally_paused(read_policy(policy))
         try:
             raw = (policy.parent / AGENT_CONTROL).read_text(encoding="utf-8")
@@ -290,7 +288,7 @@ def pause_reason(agent, path=None, names=None):
         if not isinstance(control, dict):
             raise ValueError("the agent control is not a mapping")
         stopped = []
-        for name in names if names is not None else agent_names(agent):
+        for name in names:
             entry = control.get(name)
             if entry is not None and (not isinstance(entry, dict) or type(entry.get("paused", False)) is not bool):
                 raise ValueError(f"the agent control for {name} is invalid")
@@ -309,6 +307,7 @@ def repository(space):
     if not url:
         return str(Path(space).resolve())
     url = re.sub(r"^[a-z+]+://([^@/]*@)?", "", url.strip().lower())
+    url = re.sub(r"^[^@/:]+@([^:/]+):", r"\1/", url)  # git@host:org/repo, the scp form
     return url.rstrip("/").removesuffix(".git")
 
 
@@ -438,8 +437,10 @@ def check(space, command, timeout):
     return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
 
 
-def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today):
-    """Run one task. Returns (what happened, stop the run?)."""
+def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today,
+        overnight=True):
+    """Run one task. Returns (what happened, stop the run?). Ownership and the cap-table refusal are read again
+    after the claim: the sync pulls changes in while earlier tasks run (independent review, 13 December)."""
     tid, led, agent = task["id"], L.Ledger(space, writer), L.actor(writer)
     out = {"task": tid, "space": str(space), "title": task["title"]}
     if before_claim:
@@ -448,9 +449,12 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     now_ = L.state_of(space)[0][tid]
     if now_["holder"] != writer:
         return {**out, "outcome": "taken"}, False
-    if not (is_mine(now_, agent) and free({**now_, "holder": None}, today)):  # changed since the query
+    if not (is_mine(now_, agent, overnight) and free({**now_, "holder": None}, today)):  # changed since the query
         led.release(tid)
         return {**out, "outcome": "taken"}, False
+    if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")):  # renamed into cap-table work
+        led.release(tid)
+        return {**out, "outcome": "refused"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
     token = guard(space)
     if token:
@@ -623,7 +627,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     break
                 try:
                     result, stop = one(space, task, writer, rec["run"], execute, is_person, timeout,
-                                       guard, escaped, before_claim, today)
+                                       guard, escaped, before_claim, today, overnight)
                 except Exception as err:  # never let one task end the night
                     result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
                                     "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
@@ -635,7 +639,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 where[task["id"]] = str(space)
                 if result.get("outcome") == "plan":
                     rec["plan_only"].append(task["id"])
-                if result.get("outcome") == "review":
+                if result.get("outcome") == "refused":
+                    rec["refused"].append(task["id"])
+                if result.get("outcome") in ("review", "failed"):  # the agent ran and answered: no limit now
                     claim_backoff.clear(agent)
                 if stop:
                     rec["stopped"] = "usage limit"
@@ -684,11 +690,23 @@ def claude_code(writer):
     return agent_executor("claude-code", writer)
 
 
-#: The overnight agent's executors: only these take on unassigned work and the old runner's tasks.
+#: The overnight agent's executors: only these (and only for the overnight agent's writer) take on unassigned work
+#: and the old runner's tasks.
 OVERNIGHT = ("standin", "claude-code")
+#: Each starts the agent as a child of this process, so NIGHTSHIFT_RUN (the commit guard) and the executor's policy
+#: settings reach every command it runs. OpenClaw's gateway route is not offered: its agent's tools run in the
+#: gateway's own server process, which this run's environment never reaches (independent review, 13 December).
 EXECUTORS = {"standin": lambda writer: standin,
              **{name: (lambda writer, name=name: agent_executor(name, writer))
-                for name in ("claude-code", "hermes", "openclaw", "openclaw-gateway")}}
+                for name in ("claude-code", "hermes", "openclaw")}}
+#: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
+FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read")
+
+
+def is_overnight_writer(writer):
+    """The overnight agent: the old runner's own name, or another name of the same agent in the roster."""
+    agent = L.actor(writer)
+    return agent == OLD_RUNNER or same_agent(agent, OLD_RUNNER)
 
 
 def switched_in(root):
@@ -721,9 +739,10 @@ def main(argv=None):
     people = set(a.people.split(",")).__contains__ if a.people else None
     rec = run(spaces, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
               sync=(lambda space: True) if a.offline else None, online=not a.offline,
-              overnight=a.executor in OVERNIGHT)
+              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer))
     print(json.dumps(rec, indent=1))
-    return 2 if (rec["stopped"] or "").startswith("another run") else 0
+    stopped = rec["stopped"] or ""
+    return 2 if stopped.startswith("another run") else 3 if stopped.startswith(FAILED_STOPS) else 0
 
 
 if __name__ == "__main__":

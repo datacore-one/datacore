@@ -1013,7 +1013,8 @@ jobs:
   # Runners for the other agents (owner, 13 December 2026): taskrun with each agent's own executor, on its own pod,
   # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause or the
   # lock refusing a second run included. A usage or login limit, or a pause control that cannot be read, goes red.
-  # Data's pod carries the same job (plur-claw-taskrun, executor openclaw-gateway) in its own manifest.local.yaml.
+  # Data's pod carries the same job (plur-claw-taskrun, executor openclaw: `agent exec`, a child of the run, so the
+  # commit guard reaches it; the gateway route cannot carry it) in its own manifest.local.yaml.
   - name: hermes-taskrun
     machine: hermes
     schedule: "*/15 * * * *"
