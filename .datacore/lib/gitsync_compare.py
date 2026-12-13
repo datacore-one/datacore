@@ -29,7 +29,10 @@ EXPLAINED = {  # class: where its explanation is recorded
                       "files the commit hook refuses stay on this machine, named in the door's notes",
     "inbox-merge": "owner, 13 December (requirement 4): the published inbox plus this machine's new entries",
     "loss-held": "sync SPEC invariant 8 and requirement 5: an incoming loss of 10 or more files is held",
+    "old-cycle-warning": "taskledger.old_ledger_writes: the old cycle logs a warning for each old-ledger commit "
+                         "after the switch; its copy has no record of having reported them, so it logs them again",
 }
+OLD_WARNING = "the old ledger was written after the switch"
 
 
 NO_SMUDGE = {"GIT_LFS_SKIP_SMUDGE": "1"}  # copies keep large-file pointers: a host may never have fetched them
@@ -94,8 +97,12 @@ def copy_of(space, work, side, branch, tip):
     return copy, remote
 
 
-def classify(path, before, old, new, ro, rn, live):
-    """The registry class of one difference, or None. `live` is the object of the live space's own file."""
+def classify(path, before, old, new, ro, rn, live, added=""):
+    """The registry class of one difference, or None. `live` is the object of the live space's own file;
+    `added` is what the old door's copy added to it."""
+    if path.startswith("log/") and new == before and added and \
+            all('"type":"warning"' in l and OLD_WARNING in l for l in added.splitlines()):
+        return "old-cycle-warning"
     if rn["state"] == "blocked" and rn["why"].startswith("incoming loss held"):
         return "loss-held"
     if new == before and any(path in n for n in rn["notes"]):
@@ -131,7 +138,9 @@ def compare_space(space, work):
                                 blob("old", p), blob("new", p))
             if old != new:
                 live = G.out(space, "hash-object", f"--path={p}", "--", str(space / p)) if (space / p).is_file() else ""
-                diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live),
+                b_text, o_text = (G.git(work / "old.git", "cat-file", "blob", c).stdout if c else "" for c in (before, old))
+                added = o_text[len(b_text):] if o_text.startswith(b_text) else ""
+                diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live, added),
                               "old": "published" if old != before else "not published",
                               "new": "published" if new != before else "not published"})
         if res["new"]["state"] == "blocked" and not res["new"]["why"].startswith("incoming loss held") \

@@ -182,3 +182,25 @@ def test_review1_a_published_file_that_is_not_the_live_files_content_is_unexplai
     monkeypatch.setattr(C, "new_door", door_that_changes_it)
     out = C.compare_space(space, tmp_path / "work")
     assert [d["path"] for d in out["unexplained"]] == ["journal/today.md"], out
+
+
+def test_the_old_cycles_own_warning_about_old_ledger_writes_is_explained(root, tmp_path, monkeypatch):
+    # Seen on the Mac's plur space (13 December): the old cycle writes a warning line into this machine's log
+    # for each old-ledger commit made after the switch. Its copy has no record of having reported them, so it
+    # writes them again and publishes that log; the one door writes no such line.
+    r, space, origin = root
+    real = C.old_door
+
+    def old_with_warning(copy, state):
+        with (copy / "log/w@mac/2026-12.jsonl").open("a") as h:
+            h.write('{"data":{"text":"the old ledger was written after the switch (a host still on an older '
+                    'core?): 13c296ed4 x"},"type":"warning","writer":"w@mac"}\n')
+        return real(copy, state)
+    (space / "log/w@mac").mkdir(parents=True)
+    write(space, "log/w@mac/2026-12.jsonl", '{"type":"run"}\n')
+    git(space, "add", "-A")
+    git(space, "commit", "-q", "-m", "log")
+    git(space, "push", "-q", "origin", "main")
+    monkeypatch.setattr(C, "old_door", old_with_warning)
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [] and [d["class"] for d in out["differences"]] == ["old-cycle-warning"], out
