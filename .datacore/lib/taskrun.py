@@ -174,6 +174,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
+    repair = False  # the one check's own repair task runs without a person (owner, 6 December, board jobs-fat-loss)
     standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -185,6 +186,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
             changed_at = i
             author = data.get("author") if who == "migration" else None  # a migrated task: judged by its author
             made_by = L.actor(author) if isinstance(author, str) and author else who
+            repair = who == "jobcheck" and str(data.get("key") or "").startswith("repair:")
             if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
                 approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
@@ -206,7 +208,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
         if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
-                                                              and data.get("assignee") == agent and agent):
+                                                              and data.get("assignee") == agent and agent) or (repair and who == "jobcheck"):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 

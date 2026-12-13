@@ -1,0 +1,361 @@
+"""The one check of job health, and one repair per failing job (the spec is SPEC.md).
+
+Each job on this machine has its artifacts checked against their contracts. One verdict per job per
+run goes to the space's log. A failing job gets one repair task under the key repair:<job>, filed
+through the task ledger's one door; a passing job's open repair is closed.
+
+    jobcheck.py run --machine M [--space DIR] [--manifest PATH] [--dry]
+    jobcheck.py check --job NAME --machine M --contract SHA [--task ID]
+
+`run` exits 1 when any job fails, else 0. `check` is a repair's done-check: 0 only when the job's
+contract is unchanged and the job passes, or a pull request for the task is open.
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
+_lib = ROOT / ".datacore" / "lib"
+if (_lib / "taskledger.py").exists():
+    sys.path.append(str(_lib))  # last: never shadows anything
+import taskledger as L  # noqa: E402
+
+SELF = Path(__file__).resolve()
+OPEN = ("TODO", "NEXT", "WAITING", "REVIEW")
+CRASH_MARKERS = ("Traceback (most recent call last)", "command not found", "No such file or directory",
+                 "Permission denied", "fatal:", "Killed", "Segmentation fault", "ModuleNotFoundError",
+                 "SyntaxError:")
+SLEEP = time.sleep  # the pause before an empty file is read once more (tests replace it)
+RETRY_S = 3.0
+
+
+# ---- the job list ---------------------------------------------------------------------------
+
+def _read(path):
+    import yaml
+    doc = yaml.safe_load(Path(path).read_text()) or {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def load(tracked, local=None):
+    """(jobs, ignored): the tracked list with the local list laid over it. A local job replaces the
+    tracked job of the same name in place; local-only jobs follow. A malformed entry is skipped and
+    reported in `ignored`."""
+    base = (_read(tracked).get("jobs") or []) if tracked and Path(tracked).exists() else []
+    mine = (_read(local).get("jobs") or []) if local and Path(local).exists() else []
+    by_name = {j.get("name"): j for j in mine if isinstance(j, dict)}
+    merged = [by_name.pop(j.get("name")) if isinstance(j, dict) and j.get("name") in by_name else j
+              for j in base]
+    merged += [j for j in mine if isinstance(j, dict) and j.get("name") in by_name]
+    jobs, ignored = [], []
+    for i, j in enumerate(merged):
+        why = ("not a mapping" if not isinstance(j, dict) else
+               "no name" if not isinstance(j.get("name"), str) else
+               "no machine" if not isinstance(j.get("machine"), str) else
+               "no artifacts" if not (isinstance(j.get("artifacts"), list) and j["artifacts"]
+                                      and all(isinstance(a, dict) for a in j["artifacts"])) else None)
+        if why:
+            name = j.get("name") if isinstance(j, dict) else None
+            ignored.append(f"ignored: job {name or '#' + str(i)} in the job list ({why})")
+        else:
+            jobs.append(j)
+    return jobs, ignored
+
+
+def contract(job):
+    """The hash of a job's entry: a repair's check refuses a contract that changed."""
+    return hashlib.sha256(json.dumps(job, sort_keys=True, default=str).encode()).hexdigest()
+
+
+# ---- the one check ----------------------------------------------------------------------------
+
+def expand(path, now):
+    today = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    p = os.path.expanduser(path.replace("{today}", today))
+    matches = glob.glob(p) if "*" in p else []
+    return max(matches, key=os.path.getmtime) if matches else p
+
+
+def behind(repo):
+    """Commits the repository lacks from its upstream; 0 when it has none or is not a repository."""
+    try:
+        r = subprocess.run(["git", "-C", os.path.expanduser(repo), "rev-list", "--count", "HEAD..@{u}"],
+                           capture_output=True, text=True, timeout=10)
+        return int(r.stdout.strip()) if r.returncode == 0 else 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 0
+
+
+def read_text(path):
+    """(text, error). An empty file is read once more after a pause: its producer may be rewriting it."""
+    try:
+        raw = Path(path).read_bytes()
+        if not raw.strip():
+            SLEEP(RETRY_S)
+            raw = Path(path).read_bytes()
+    except (OSError, ValueError) as exc:
+        return None, f"cannot read file ({exc})"
+    return raw.decode("utf-8", errors="replace"), None
+
+
+def window_start(now, every, after):
+    """Start of the local-time window `now` falls in, or None before this period's window opened."""
+    t = datetime.datetime.fromtimestamp(now)
+    h, m = (int(x) for x in (after or "00:00").split(":"))
+    start = t.replace(hour=h, minute=m, second=0, microsecond=0)
+    if every == "week":
+        start -= datetime.timedelta(days=t.weekday())
+    elif every == "month":
+        start = start.replace(day=1)
+    return start.timestamp() if now >= start.timestamp() else None
+
+
+def session_error(where, mtime, since, job, now, join):
+    """A visitor's duty: was it written in this session (or, for a gated duty, in this window)?"""
+    if not isinstance(join, dict):
+        return f"{where}: since={since} is unprovable -- no join record"
+    if job.get("every"):
+        start = window_start(now, job["every"], job.get("after"))
+        joined = join.get("joined_at")
+        if start is None or not isinstance(joined, (int, float)) or joined < start:
+            return None  # not present since the window opened: not judged yet
+        return (f"{where}: not written since its window opened (every {job['every']}) although this "
+                f"machine has been present since") if mtime < start else None
+    key = "joined_at" if since == "join" else "arrived_at"
+    mark = join.get(key)
+    if not isinstance(mark, (int, float)):
+        return f"{where}: since={since} is unprovable -- the join record has no {key}"
+    return f"{where}: not written since the last {since}" if mtime < mark else None
+
+
+def type_error(where, check, arg, path, size):
+    """The artifact's type check; None when it holds."""
+    if check == "exists":
+        return None
+    if check == "nonempty":
+        return f"{where}: empty file" if size == 0 else None
+    if check == "min_bytes":
+        if not isinstance(arg, int) or isinstance(arg, bool) or arg < 0:
+            return f"{where}: min_bytes needs a non-negative whole number, not {arg!r}"
+        return f"{where}: {size} bytes is below the floor of {arg}" if size < arg else None
+    text, err = read_text(path)
+    if err:
+        return f"{where}: {err}"
+    lines = text.splitlines()
+    last = next((x.strip() for x in reversed(lines) if x.strip()), "")
+    if check == "no_crash":
+        if not text.strip():
+            return f"{where}: empty file"
+        if re.search(r"result:\s*ok\b", lines[-1], re.I):
+            return None
+        tail = "\n".join(lines[-40:]).lower()
+        hit = next((m for m in CRASH_MARKERS if m.lower() in tail), None)
+        return f"{where}: the run left {hit!r} in its output" if hit else None
+    if check == "json_has_keys":
+        if not isinstance(arg, list):
+            return f"{where}: json_has_keys needs a list of keys, not {arg!r}"
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            return f"{where}: invalid JSON ({exc})"
+        if not isinstance(data, dict):
+            return f"{where}: JSON root is not an object"
+        missing = [k for k in arg if k not in data]
+        return f"{where}: missing JSON keys: {missing}" if missing else None
+    if check in ("regex", "last_line_regex"):
+        try:
+            hit = re.search(str(arg), text, re.MULTILINE) if check == "regex" else re.search(str(arg), last)
+        except re.error as exc:
+            return f"{where}: invalid pattern {arg!r} ({exc})"
+        said = f"last line: {last[:160]!r}" if last else "file is empty"
+        return None if hit else f"{where}: {check} {arg!r} did not match -- {said}"
+    return f"{where}: unknown check {check!r}"
+
+
+def check_artifact(a, job, now, join):
+    if not isinstance(a.get("path"), str):
+        return ["an artifact without a path"]
+    where = expand(a["path"], now)
+    try:
+        st = os.stat(where)
+    except (OSError, ValueError) as exc:
+        return [f"{where}: does not exist ({exc})"]
+    errors = []
+    if a.get("max_age_hours") is not None:
+        age = now - st.st_mtime  # wall age: a visitor checks itself after its join has run its duties
+        if age > float(a["max_age_hours"]) * 3600:
+            errors.append(f"{where}: stale (age {age / 3600:.2f}h exceeds {a['max_age_hours']}h)")
+    if a.get("since"):
+        late = session_error(where, st.st_mtime, a["since"], job, now, join)
+        errors += [late] if late else []
+    bad = type_error(where, a.get("check", "exists"), a.get("arg"), where, st.st_size)
+    return errors + ([bad] if bad else [])
+
+
+def check_job(job, now=None, join=None):
+    """Every failure of one job's contract; [] when it holds. Never raises."""
+    now = time.time() if now is None else now
+    try:
+        late = [f"{r}: repository is {n} commit(s) behind its upstream; content not checked"
+                for r in job.get("require_synced_repos") or [] for n in [behind(r)] if n]
+        if late:
+            return late
+        return [e for a in job["artifacts"] for e in check_artifact(a, job, now, join)]
+    except Exception as exc:  # noqa: BLE001 -- one broken job never stops the run
+        return [f"checking job {job.get('name')!r} failed: {type(exc).__name__}: {exc}"]
+
+
+# ---- verdicts and repairs -----------------------------------------------------------------
+
+def assignee(job, roster):
+    """(who, is_person): the machine's own agent; a person on a person's machine, or for a job the
+    list gives to a person (`repair: host`, `delegate: false`); (None, False) when nobody."""
+    person = roster.person_on(job["machine"])
+    if job.get("repair") == "host" or job.get("delegate") is False:
+        return person or roster.owner(), True
+    if person:
+        return person, True
+    agent = roster.resident_agent(job["machine"])
+    return (agent, False) if agent else (None, False)
+
+
+def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None):
+    """Check every job on `machine`, record the verdicts, file or close repairs. Returns the summary."""
+    now = time.time() if now is None else now
+    writer = writer or f"jobcheck@{machine}"
+    led, log = L.Ledger(space, writer), L.Log(space, writer)
+    state = L.state_of(space)[0]
+    mine = [j for j in jobs if j["machine"] == machine]
+    failing = filed = closed = 0
+    notes = []
+    for j in mine:
+        name, failures = j["name"], check_job(j, now, join)
+        key = f"repair:{name}"
+        keyed = [t for t in state.values() if t.get("key") == key]
+        if not dry:
+            log.write("metric.attest", {"metric": "job.verify", "job": name, "ok": not failures,
+                                        "failures": failures})
+        if not failures:
+            for t in keyed:
+                if t["state"] in OPEN:
+                    closed += 1
+                    if not dry:
+                        led.set(t["id"], state="DONE", resolution=f"job {name} passed its check on {machine}")
+            continue
+        failing += 1
+        if any(t["state"] != "DONE" for t in keyed):
+            continue  # one repair per job: it is open, or a person cancelled it
+        who, person = assignee(j, roster)
+        if not who:
+            notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
+            continue
+        filed += 1
+        again = max(keyed, key=lambda t: t.get("created") or "", default=None)  # passed before: reopen it
+        if person:  # a person hears once, when a repair becomes theirs (owner, 6 December)
+            why = "the job list gives it to a person" if j.get("repair") == "host" or j.get("delegate") is False \
+                else "it runs on your machine"
+            notes.append(f"yours: repair of {name} on {machine} ({why})")
+        if dry:
+            continue
+        sha = contract(j)
+        body = "\n".join([f"Job {name} fails its check on {machine}:", *[f"- {f}" for f in failures[:6]],
+                          f"Producer: {j.get('cmd', '')}", f"Schedule: {j.get('schedule', '')}", "",
+                          "Done means the job passes its check with its contract unchanged. A code fix is "
+                          "a pull request; nobody but the owner merges."])
+        if again:
+            tid = again["id"]
+            led.set(tid, reopen=True, state="TODO", assignee=who, contract=sha, body=body, failures=None,
+                    attempt=None, waiting_for=None, resolution=None)
+        else:
+            tid, _ = led.ensure(f"Repair {name}: failing on {machine}", key=key, state="TODO",
+                                tags=[] if person else ["AI"], assignee=who, job=name, machine=machine,
+                                contract=sha, body=body, requested_by=writer, route="dev")
+        led.set(tid, check=f"python3 {SELF} check --job {name} --machine {machine} --contract {sha} --task {tid}")
+    return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed,
+            "lines": [f"OK {len(mine)} jobs {failing} failing {filed} filed {closed} closed", *notes]}
+
+
+def check_repair(jobs, name, machine, sha, now=None, join=None, pr_open=None):
+    """A repair's done-check: 0 when the contract is unchanged and the job passes (or its pull request
+    is open, waiting for the owner); 1 otherwise."""
+    job = next((j for j in jobs if j["name"] == name and j["machine"] == machine), None)
+    if job is None:
+        print(f"job {name} on {machine} is not in the job list")
+        return 1
+    if contract(job) != sha:
+        print(f"the contract of {name} changed since the repair was filed: that is not a fix")
+        return 1
+    failures = check_job(job, now, join)
+    if not failures:
+        return 0
+    if pr_open and pr_open():
+        print(f"{name} still fails, and the repair's pull request is open: waiting for the owner's merge")
+        return 0
+    print("\n".join(failures))
+    return 1
+
+
+# ---- the live installation ----------------------------------------------------------------
+
+class LiveRoster:
+    def __init__(self):
+        import roster
+        self.r = roster
+
+    def person_on(self, m):
+        return self.r.person_on(m)
+
+    def resident_agent(self, m):
+        return self.r.resident_agent(m)
+
+    def owner(self):
+        return self.r.owner()
+
+
+def join_record():
+    path = Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state") / "join.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="jobcheck.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "check"):
+        p = sub.add_parser(name)
+        p.add_argument("--machine", required=True)
+        p.add_argument("--manifest", default=str(_lib / "jobs" / "manifest.yaml"))
+    sub.choices["run"].add_argument("--space")
+    sub.choices["run"].add_argument("--dry", action="store_true")
+    for flag in ("--job", "--contract"):
+        sub.choices["check"].add_argument(flag, required=True)
+    sub.choices["check"].add_argument("--task")
+    a = ap.parse_args(argv)
+    jobs, ignored = load(a.manifest, Path(a.manifest).with_name("manifest.local.yaml"))
+    roster = LiveRoster()
+    if a.cmd == "check":
+        def pr_open():
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", a.task, "--json", "number"],
+                               capture_output=True, text=True, timeout=60)
+            return r.returncode == 0 and r.stdout.strip() not in ("", "[]")
+        return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
+                            pr_open=pr_open if a.task else None)
+    import spaces
+    space = Path(a.space) if a.space else ROOT / spaces.space_for("system", ROOT, "0-personal")
+    out = run(jobs, a.machine, space, roster, join=join_record(), dry=a.dry)
+    print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
+    return 1 if out["failing"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
