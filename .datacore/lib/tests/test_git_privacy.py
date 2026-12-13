@@ -99,6 +99,34 @@ def test_new_branch_scans_history_beyond_fifty_commits(repo):
         outgoing_commits(repo, 'origin', [f'refs/heads/main {head} refs/heads/main {"f" * 40}'])
 
 
+def test_existing_branch_does_not_rescan_history_already_on_the_remote(repo):
+    """Updating a pushed branch after merging another pushed branch into it scans only
+    the commits the remote does not have. Commits on any of the remote's branches are
+    published already: scanning them again protects nothing, and a public fixture in
+    them blocked the push of a release branch (plur 0.25.1, 2026-12-11)."""
+    from git_privacy import outgoing_commits
+    (repo / 'base.txt').write_text('base\n')
+    commit(repo, 'base')
+    git(repo, 'checkout', '-qb', 'feature')
+    (repo / 'feature.txt').write_text('feature\n')
+    pushed_feature = commit(repo, 'feature work')
+    git(repo, 'update-ref', 'refs/remotes/origin/feature', pushed_feature)
+    git(repo, 'checkout', '-q', 'main')
+    (repo / 'fixture.txt').write_text('already public\n')
+    published_on_main = commit(repo, 'published on main')
+    git(repo, 'update-ref', 'refs/remotes/origin/main', published_on_main)
+    git(repo, 'checkout', '-q', 'feature')
+    git(repo, 'merge', '-q', '--no-edit', '--no-ff', 'main')
+    merge = git(repo, 'rev-parse', 'HEAD')
+    commits = outgoing_commits(repo, 'origin', [f'refs/heads/feature {merge} refs/heads/feature {pushed_feature}'])
+    assert merge in commits
+    assert published_on_main not in commits
+    (repo / 'new.txt').write_text('not yet public\n')
+    unpublished = commit(repo, 'not yet public')
+    commits = outgoing_commits(repo, 'origin', [f'refs/heads/feature {unpublished} refs/heads/feature {pushed_feature}'])
+    assert {merge, unpublished} <= commits and published_on_main not in commits
+
+
 def test_staged_private_layer_cannot_hide_behind_clean_working_copy(repo):
     (repo / 'private.base.md').write_text('private@example.com\n')
     git(repo, 'add', '.')
