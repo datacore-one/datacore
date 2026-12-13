@@ -802,6 +802,7 @@ def main() -> int:
     import jobcheck
     if jobcheck.switched(_jobcheck_space()):  # decided 4 (jobs fat-loss, 6 Dec): repairs a person takes are a ledger query
         print("autofix: switched off -- the one check (jobcheck.py) files and closes repairs here")
+        print("autofix: 0 repair(s) need a person here (open repair: tasks assigned to a person are the ledger's answer)")
         return 0
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=None)

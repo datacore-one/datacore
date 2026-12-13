@@ -968,6 +968,7 @@ def main(argv: list[str] | None = None) -> None:
     jc_space = _jobcheck_space(args)
     import jobcheck
     if jc_space and jobcheck.switched(jc_space) and not _jobcheck_off().exists():
+        _pending_escalations = None  # the old check's grouping is not in use on this path (it leaked into later calls)
         from jobs.manifest import actor_to_machine, roster_path
         machine = actor_to_machine(args.machine, roster_path()) or args.machine
         note = None if args.no_emit else _daily_compare(machine, manifest_path, jc_space)

@@ -194,3 +194,27 @@ def test_review_8_only_a_repair_that_became_a_persons_is_relayed():
 def test_review_9_a_stale_line_does_not_explain_a_different_failure_beside_it():
     assert C.classify(None, ["/f: stale (age 9h exceeds 8h)"], False) == ("wall-age", True)
     assert C.classify(None, ["/f: stale (age 9h exceeds 8h)", "/g: does not exist"], False) == ("unexplained", False)
+
+
+def test_switched_off_the_sweep_recheck_and_escalation_still_leave_files_their_contracts_read(space, monkeypatch, tmp_path, capsys):
+    """Their three jobs stay in the job list until the old code goes (step 13); under the marker they do no work but
+    leave what their contracts read, so the one check files no repair for the jobs it replaced."""
+    on(space)
+    import json as _j
+    import morning_repair as MR
+    from jobs import autofix as AF
+    monkeypatch.setattr(MR, "_jobcheck_space", lambda: space)
+    monkeypatch.setattr(AF, "_jobcheck_space", lambda: space)
+    monkeypatch.setattr(MR, "STATE", tmp_path / "mr")
+    monkeypatch.setattr(MR, "FRAGMENTS", tmp_path / "frag")
+    for cmd in ("sweep", "recheck"):
+        monkeypatch.setattr(sys, "argv", ["morning_repair.py", cmd])
+        assert MR.main() == 0
+    (swept,) = (tmp_path / "mr").glob("*.json")
+    (frag,) = (tmp_path / "frag").glob("*/repairs.json")
+    assert {"swept_at", "findings"} <= set(_j.loads(swept.read_text()))
+    assert {"repaired", "still_failing"} <= set(_j.loads(frag.read_text()))
+    monkeypatch.setattr(sys, "argv", ["autofix.py", "--escalations"])
+    capsys.readouterr()
+    assert AF.main() == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1].startswith("autofix: 0 repair(s) need a person")
