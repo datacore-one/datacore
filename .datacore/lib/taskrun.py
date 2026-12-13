@@ -14,7 +14,7 @@ during a task are never pushed: the space is held for a person (marker inside .g
 and sits out until a person removes it. No space is synced off main or with unpushed work.
 
 Every agent runs through this one door (owner, 13 December 2026): the overnight agent through Claude Code,
-Tris and Winston through Hermes, Data through OpenClaw, each on its own machine. Only the overnight agent takes on
+the other agents through Hermes or OpenClaw, each on its own machine. Only the overnight agent takes on
 unassigned work and the old runner's tasks; every other agent runs what is assigned to it by name. Nothing starts
 while the owner's pause or snooze, or the agent's own pause, is on; a usage or login limit stops the run and the
 agent waits (claim_backoff) until its quiet interval is over. Two checkouts of one repository run once.
@@ -100,7 +100,7 @@ OLD_RUNNER = "nightshift"  # the old name of the agent's hourly run, which taskr
 def is_mine(t, agent, overnight=True):
     """Assigned to this agent, or (unassigned) to the hourly run it replaces (meridian rehearsal, 6 December).
     The old runner's name stands for the overnight agent only: another agent's runner (`overnight` false) never
-    takes it (13 December: a task assigned to it was in Tris's, Data's and Winston's queues alike)."""
+    takes it (13 December: a task assigned to it was in every other agent's queue)."""
     assignee = t.get("assignee")
     return assignee == agent or (overnight and (assignee == OLD_RUNNER
                                                 or (not assignee and t.get("runner") == OLD_RUNNER)))
@@ -257,7 +257,7 @@ AGENT_CONTROL = "agent-control.json"  # the app's pause button, beside it: {"<sl
 
 def agent_names(agent, principals=None):
     """Every name the agent's pause may be filed under: the actor, its roster entry's name, the names it writes as,
-    and its display name as a slug ("Mr Data": mr-data). Unknown roster: the actor alone."""
+    and its display name as a slug ("Ms Example": ms-example). Unknown roster: the actor alone."""
     if principals is None:  # no roster file: the actor's own name; a roster that cannot be read raises (fail closed)
         import actor_identity
         principals = actor_identity.principals() or {} if Path(actor_identity.PRINCIPALS).exists() else {}
