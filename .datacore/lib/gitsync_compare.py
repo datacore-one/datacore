@@ -71,6 +71,21 @@ def new_door(copy, state):
         return G.sync_repo(copy, "knowledge")
 
 
+def snapshot(space):
+    """What each changed path holds in the live space now: the object of its file (a ledger or log file by its
+    whole lines, as the door publishes it), or of HEAD for a committed path. Read before the doors run, so a
+    writer that keeps going in the live space is never taken for a difference (review 4)."""
+    head, objs = G.out(space, "rev-parse", "HEAD"), {}
+    for _, p in G.status(space):
+        f = space / p
+        if f.is_file() and not f.is_symlink():
+            data = f.read_bytes()
+            data = data[: data.rfind(b"\n") + 1] if p.startswith(LEDGER) else data
+            objs[p] = G.git(space, "hash-object", f"--path={p}", "--stdin", data=data).stdout.decode().strip() \
+                if not p.startswith(LEDGER) else G.git(space, "hash-object", "--stdin", data=data).stdout.decode().strip()
+    return lambda p: objs[p] if p in objs else G.out(space, "rev-parse", "-q", "--verify", f"{head}:{p}")
+
+
 def copy_of(space, work, side, branch, tip):
     """A scratch copy of `space` as it is now, and its own copy of the remote at `tip`."""
     remote, copy = work / f"{side}.git", work / side
@@ -130,6 +145,7 @@ def compare_space(space, work):
         branch = G.default_branch(space)
         tip = G.out(space, "rev-parse", "-q", "--verify", f"origin/{branch}") or G.out(space, "rev-parse", "HEAD")
         res, tips = {}, {}
+        live_object = snapshot(space)
         copy_of(space, work, "old", branch, tip)  # one snapshot: the live space may move while the doors run
         copy_of(work / "old", work, "new", branch, tip)
         for side, door in (("old", old_door), ("new", new_door)):
@@ -142,10 +158,7 @@ def compare_space(space, work):
             before, old, new = (G.out(work / "old.git", "rev-parse", "-q", "--verify", f"{tip}:{p}"),
                                 blob("old", p), blob("new", p))
             if old != new:
-                live = G.out(space, "hash-object", f"--path={p}", "--", str(space / p)) if (space / p).is_file() else ""
-                if live and p.startswith(LEDGER):  # a ledger or log file goes out by whole lines
-                    data = (space / p).read_bytes()
-                    live = G.git(space, "hash-object", "--stdin", data=data[: data.rfind(b"\n") + 1]).stdout.decode().strip()
+                live = live_object(p)
                 b_text, o_text = (G.git(work / "old.git", "cat-file", "blob", c).stdout if c else "" for c in (before, old))
                 added = o_text[len(b_text):] if o_text.startswith(b_text) else ""
                 diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live, added),
@@ -163,7 +176,10 @@ def compare_space(space, work):
 
 def spaces(root, only=()):
     """The spaces the one door would sync here: registered or marked, not code (an archive folder is not one)."""
-    reg = G.registry(root)
+    try:
+        reg = G.registry(root)
+    except Exception:  # noqa: BLE001 -- review 4: an unreadable registry leaves each space's own marker to decide
+        reg = {}
     return [d for d in sorted(Path(root).glob("[0-9]*-*")) if not d.is_symlink() and (d / ".git").exists()
             and (not only or d.name in only) and G.category(d, Path(root), reg) not in (None, "code")]
 
