@@ -218,3 +218,18 @@ def test_switched_off_the_sweep_recheck_and_escalation_still_leave_files_their_c
     capsys.readouterr()
     assert AF.main() == 0
     assert capsys.readouterr().out.strip().splitlines()[-1].startswith("autofix: 0 repair(s) need a person")
+
+
+def test_a_machine_switched_back_runs_the_sweep_and_the_escalation_report_again(space, monkeypatch):
+    """Review, 13 December: the off switch was read by job_verify only, so the old sweep stayed off."""
+    on(space)
+    (Path(JV._state_dir())).mkdir(parents=True, exist_ok=True)
+    (Path(JV._state_dir()) / "jobcheck-off").write_text("x\n")
+    import morning_repair as MR
+    from jobs import autofix as AF
+    monkeypatch.setattr(MR, "_jobcheck_space", lambda: space)
+    monkeypatch.setattr(AF, "_jobcheck_space", lambda: space)
+    ran = []
+    monkeypatch.setattr(MR, "sweep", lambda: ran.append("sweep") or 0)
+    monkeypatch.setattr(sys, "argv", ["morning_repair.py", "sweep"])
+    assert MR.main() == 0 and ran == ["sweep"]

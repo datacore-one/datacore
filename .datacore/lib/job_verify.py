@@ -894,7 +894,8 @@ def _state_dir() -> Path:
 def _jobcheck_off() -> Path:
     """This machine's own off switch: written when the daily comparison finds an unexplained difference, so the
     shared marker in the space is never deleted by one machine (review, 13 December). Remove it to switch back on."""
-    return _state_dir() / "jobcheck-off"
+    import jobcheck
+    return jobcheck.off_here()
 
 
 def _jobcheck_space(args):
