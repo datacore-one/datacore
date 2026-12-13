@@ -569,6 +569,29 @@ def _roster_is_person(actor):
         return False
 
 
+def filing_defaults():
+    """The roster's answers for the filing door: where an agent's runner listens, a space's repository, the names."""
+    def entry(who):
+        try:
+            from actor_identity import principal_of
+            return principal_of(L.actor(str(who)))[1] or {}
+        except Exception:  # noqa: BLE001 -- an unknown name is nobody's
+            return {}
+
+    def repo_of(space):
+        url = L.git(space, "remote", "get-url", "origin", check=False).stdout.strip()
+        n = url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        return (n[:-4] if n.endswith(".git") else n) or None
+
+    try:
+        import roster
+        people = {str(n).lower() for n, e in roster.entries().items() if isinstance(e, dict)}
+    except Exception:  # noqa: BLE001 -- an unreadable roster names nobody; the check still runs
+        people = set()
+    listens = lambda who: entry(who).get("listens_in") if entry(who).get("kind") == "agent" else None
+    return {"listens": listens, "repo_of": repo_of, "people": people | {"nightshift"}}
+
+
 def _assistant():
     try:
         import roster

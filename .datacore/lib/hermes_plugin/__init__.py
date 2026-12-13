@@ -664,14 +664,22 @@ def who_has_what_handler(**_kw) -> str:
         return "Not available: the fleet lib is not on this host."
     try:
         import time as _time  # noqa: PLC0415
+        import delegation as D  # noqa: PLC0415
         import delegation_watch as dw  # noqa: PLC0415
+        # Spaces switched to delegation.py (fat-loss step 11) are read by it; the old watcher keeps the rest.
+        states, now = D.read_all(_root()), _time.time()
+        found, new_errors = D.scan(states, now=now, is_person=D._roster_is_person)
+        new = D.who_text(D.who(states, now=now, is_person=D._roster_is_person), new_errors,
+                         held=[f for f in found if f["kind"] in ("held", "space_held")]) if states else ""
+        if not dw.ledger_spaces(_root()):
+            return new or "Nobody has open delegated work."
         folded, errors = dw.states(_root())
         try:
             paused = dw.pauses(_root())
         except Exception:  # noqa: BLE001 -- the pause line never hides the list
             paused = {}
-        return dw.who_text(dw.who_has_what(folded, now_ms=int(_time.time() * 1000)), errors,
-                           pauses=paused)
+        old = dw.who_text(dw.who_has_what(folded, now_ms=int(_time.time() * 1000)), errors, pauses=paused)
+        return f"{new}\n{old}" if new else old
     except Exception as exc:  # noqa: BLE001
         return f"Could not read the ledgers ({type(exc).__name__}: {exc})."
 
@@ -861,7 +869,19 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
                     f"would pick it up. File: {_example()}")
     if etype == "item.create" and not str(payload.get("id") or "").strip():
         payload = {**payload, "id": _new_item_id(payload)}
-    if etype == "item.create":
+    try:
+        import delegation as _D  # noqa: PLC0415
+        door = _D.on(space_dir)
+    except Exception:  # noqa: BLE001 -- the old checks below still run
+        door = False
+    if etype == "item.create" and door:
+        # A space switched to delegation.py (fat-loss step 11): its filing door judges the delegation.
+        if payload.get("check"):
+            payload = {**payload, "check": _D.clean_check(payload["check"])}
+        why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())
+        if why:
+            return f"Refused: {why}" if why.startswith("nothing") else f"Refused: nothing was filed. {why}"
+    if etype == "item.create" and not door:
         # Winston path step 4 (2026-11-05): a delegation is filed only where the
         # assignee's dispatcher listens, or it waits forever (AGT-12's wrong space).
         try:
