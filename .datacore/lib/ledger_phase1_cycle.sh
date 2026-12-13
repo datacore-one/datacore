@@ -58,6 +58,12 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 echo "=== $(date -u '+%F %H:%MZ') phase-1 cycle ==="
+# THE ONE DOOR'S DAILY COMPARISON (DIP-0051, fat-loss step 10). The first cycle of each day runs the old sync
+# and the one door (gitsync.py) on scratch copies of this machine's spaces, before anything here is synced,
+# and saves the result in $STATE/gitsync-compare/. An unexplained difference writes this machine's off switch
+# ($STATE/gitsync-off): every door here goes back to the old code until a person removes it. It never changes
+# this cycle's status.
+"$PY" "$LIB/gitsync_compare.py" daily >> "$STATE/gitsync-compare.log" 2>&1 || true
 # Only directories that carry a ledger are spaces; archives and stray checkouts
 # under the root are not.
 # OFFLINE IS A CONDITION, NOT A FAILURE -- which is what ledger_transport says

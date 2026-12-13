@@ -921,6 +921,7 @@ behind" must never read the same.
 **`--scope all`** sweeps everything through the transport (`ledger_transport.py sync`:
 converge every registered knowledge repo, fast-forward code repos, never commit
 code). Use it only when the user explicitly wants everything swept up.
+Since 13 December 2026 (DIP-0051) a repository whose `.datacore/sync-phase` says `gitsync` is synced by the one door, `.datacore/lib/gitsync.py`, whichever of these commands is called; `python3 .datacore/lib/gitsync.py run` runs it directly and `gitsync.py check` shows what each repository holds that exists only here. A refusal alerts the owner; `sync-attention.txt` in the state folder lists what is still open on this machine.
 
 **`--dry-run`** reports what would be committed without doing it.
 

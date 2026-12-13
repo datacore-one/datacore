@@ -34,6 +34,7 @@ processes passes without ever exercising it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -491,7 +492,9 @@ def _repo_lock(space: Path):
         return
     # Retain the existing lock name/inode for cooperating callers. Opening a
     # lock never truncates it or follows an alias; contention has a deadline.
-    with file_lock(lock, lock_path=lock, timeout=_REPO_LOCK_TIMEOUT):
+    import gitsync  # the one door owns the lock (DIP-0051): every syncer on this host also takes it
+    door = gitsync.lock(Path(space), _REPO_LOCK_TIMEOUT) if gitsync.out(space, "rev-parse", "--git-common-dir") else contextlib.nullcontext()
+    with file_lock(lock, lock_path=lock, timeout=_REPO_LOCK_TIMEOUT), door:
         held.add(lock)
         try:
             yield
@@ -738,6 +741,10 @@ def converge(space: Path, *, root: Path | None = None, actor: str | None = None)
     same path as always -- and leaves publication to the host's slot job
     (`publish_slot`). Without an actor, converge publishes as it always has.
     """
+    gone = _through_gitsync(space, root)
+    if gone is not None:
+        return Result(gone["state"] not in ("blocked", "refused"), f"gitsync: {gone['state']}: {gone['why']}",
+                      {"notes": gone["notes"]})
     cat = classify(space, root)
     if not cat:
         return cat
@@ -755,6 +762,17 @@ def converge(space: Path, *, root: Path | None = None, actor: str | None = None)
             return Result(True, "received; publish deferred to this host's slot",
                           {**res.context, "published": False, "deferred": "slot"})
         return _converge_locked(space)
+
+
+def _through_gitsync(path: Path, root: Path | None, cat: str | None = None):
+    """The one door's result for a repository whose marker says so (DIP-0051), else None (the old way)."""
+    import gitsync
+    root = Path(root or _data_root())
+    if not gitsync.switched(path, root, cat):
+        return None
+    r = gitsync.sync_repo(path, cat or gitsync.category(Path(path), root, gitsync.registry(root)) or "knowledge")
+    gitsync.report([r], partial=True)
+    return r
 
 
 def _fetch_reason(err: str, space: Path | None = None) -> str:
@@ -1462,6 +1480,13 @@ def sync_outcomes(root: Path, only: str | None = None,
         if not (path / ".git").exists():
             continue
         cat = str(entry.get("category") or "")
+        if cat == "code" and not include_code:
+            continue
+        gone = _through_gitsync(path, root, cat)
+        if gone is not None:
+            if cat != "code" or include_code:
+                out.append((name, cat, "blocked" if gone["state"] == "blocked" else gone["state"]))
+            continue
         if cat == "code":
             if include_code:
                 out.append((name, cat, _code_update(path)))

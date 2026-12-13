@@ -1,0 +1,206 @@
+"""The side-by-side comparison of the old sync and the one door on this machine's real spaces (fat-loss step 10).
+
+Each space is copied into a scratch folder (its uncommitted files included) with its own copy of the remote;
+the old cycle runs on one copy, the one door on the other, and what each published is compared path by path.
+A difference outside the registry of explained classes is unexplained: the daily run then writes this
+machine's off switch (owner, 13 December 2026)."""
+import json
+import subprocess
+
+import pytest
+
+import gitsync
+import gitsync_compare as C
+from tests.test_gitsync import clone, git, make_origin, private_home, push_change, write  # noqa: F401
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    origin, a = make_origin(tmp_path, files={".datacore/config.yaml": "name: x\n", ".datacore/ledger-phase": "taskledger\n",
+                                             "ledger/w@mac.jsonl": '{"n":1}\n', "org/inbox.org": "* Inbox\n"})
+    r = tmp_path / "Data"
+    r.mkdir()
+    space = r / "2-space"
+    a.rename(space)
+    monkeypatch.setenv("DATACORE_ROOT", str(r))
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "w@mac")
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "cat > /dev/null")
+    return r, space, origin
+
+
+def snapshot(space):
+    return (git(space, "rev-parse", "HEAD"), git(space, "status", "--porcelain"), (space / "ledger/w@mac.jsonl").read_text())
+
+
+def test_the_comparison_leaves_the_live_space_and_its_remote_untouched(root, tmp_path):
+    r, space, origin = root
+    write(space, "journal/today.md", "session\n")
+    write(space, "ledger/w@mac.jsonl", '{"n":1}\n{"n":2}\n')
+    before, remote = snapshot(space), git(origin, "rev-parse", "main")
+    C.compare_space(space, tmp_path / "work")
+    assert snapshot(space) == before and git(origin, "rev-parse", "main") == remote
+
+
+def test_session_work_the_old_cycle_leaves_is_an_explained_difference(root, tmp_path):
+    r, space, origin = root
+    write(space, "journal/today.md", "session\n")
+    write(space, "ledger/w@mac.jsonl", '{"n":1}\n{"n":2}\n')
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [], out
+    assert any(d["path"] == "journal/today.md" and d["class"] == "spaces-straight-to-main" for d in out["differences"])
+
+
+def test_a_ledger_line_only_one_side_published_is_unexplained(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    write(space, "ledger/w@mac.jsonl", '{"n":1}\n{"n":2}\n')
+    real = gitsync.sync_repo
+    monkeypatch.setattr(C, "new_door", lambda copy, state: (subprocess.run(["git", "-C", str(copy), "checkout", "--", "ledger"]),
+                                                           real(copy, "knowledge"))[1])
+    out = C.compare_space(space, tmp_path / "work")
+    assert [d["path"] for d in out["unexplained"]] == ["ledger/w@mac.jsonl"], out
+
+
+def test_the_daily_run_writes_the_off_switch_on_an_unexplained_difference_once_a_day(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    calls = []
+    monkeypatch.setattr(C, "compare_space", lambda s, w: (calls.append(s), {"space": str(s), "differences": [],
+                                                                            "unexplained": [{"path": "x"}]})[1])
+    assert C.daily(r) == 1
+    assert (st / "gitsync-off").exists() and len(calls) == 1
+    saved = list((st / "gitsync-compare").glob("*.json"))
+    assert len(saved) == 1 and json.loads(saved[0].read_text())["unexplained"] == 1
+    assert C.daily(r) == 0 and len(calls) == 1, "once a day: the second run of the day does nothing"
+
+
+def test_a_clean_daily_run_leaves_the_switch_on(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    write(space, "journal/today.md", "session\n")
+    assert C.daily(r) == 0
+    assert not (st / "gitsync-off").exists()
+
+
+@pytest.mark.skipif(subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0, reason="needs git-lfs")
+def test_a_space_with_large_file_storage_can_be_compared(tmp_path, monkeypatch):
+    # Seen on the Mac's forge space (13 December): the scratch copy's checkout ran the LFS smudge filter, which
+    # cannot fetch from the live checkout, and the whole space could not be compared.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))  # the suite's own global config is empty
+    for k, v in (("process", "git-lfs filter-process"), ("required", "true"), ("clean", "git-lfs clean -- %f"),
+                 ("smudge", "git-lfs smudge -- %f")):
+        subprocess.run(["git", "config", "--global", f"filter.lfs.{k}", v], check=True)
+    origin, a = make_origin(tmp_path, files={".gitattributes": "*.png filter=lfs diff=lfs merge=lfs -text\n",
+                                             ".datacore/config.yaml": "name: x\n"})
+    write(a, "pic.png", b"\x89PNG not really\x00")
+    git(a, "add", "pic.png")
+    git(a, "commit", "-q", "-m", "lfs")
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "w@mac")
+    with monkeypatch.context() as m:
+        m.setenv("GIT_LFS_SKIP_PUSH", "1")  # the large file stays in this checkout's own store, as on a real host
+        git(a, "push", "-q", "origin", "main")
+    import shutil
+    shutil.rmtree(a / ".git" / "lfs" / "objects")  # as on the Mac: the large file was never downloaded here
+    out = C.compare_space(a, tmp_path / "work")
+    assert out["unexplained"] == [], out
+
+
+def test_both_doors_start_from_one_snapshot_even_when_the_space_moves_meanwhile(root, tmp_path, monkeypatch):
+    # Seen on the Mac's plur space (13 December): the live hourly cycle committed a log line between the two
+    # copies, so only one side had it to publish, an unexplained difference that was not a difference.
+    r, space, origin = root
+    write(space, "log/w@mac/2026-12.jsonl", '{"n":1}\n')
+    real = C.old_door
+
+    def old_then_live_moves(copy, state):
+        out = real(copy, state)
+        write(space, "log/w@mac/2026-12.jsonl", '{"n":1}\n{"n":2}\n')
+        git(space, "add", "-A")
+        git(space, "commit", "-q", "-m", "the live cycle")
+        return out
+    monkeypatch.setattr(C, "old_door", old_then_live_moves)
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [], out
+
+
+@pytest.mark.skipif(subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0, reason="needs git-lfs")
+def test_plain_files_the_attributes_send_to_large_file_storage_are_not_a_difference(tmp_path, monkeypatch):
+    # Seen on the Mac's forge and fds spaces (13 December): files committed as plain files before their
+    # .gitattributes sent them to large-file storage. The copy's fresh checkout re-reads them, so the one door
+    # committed them as pointers; the live checkout does not list them as changed, so the live door would not.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    for k, v in (("process", "git-lfs filter-process"), ("required", "true"), ("clean", "git-lfs clean -- %f"),
+                 ("smudge", "git-lfs smudge -- %f")):
+        subprocess.run(["git", "config", "--global", f"filter.lfs.{k}", v], check=True)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "w@mac")
+    origin, a = make_origin(tmp_path, files={f"art/p{i}.png": f"\x89PNG plain {i}\x00" for i in range(3)})
+    import time
+    time.sleep(1.1)  # as on a real host: the index was written well after the files, so git trusts their stat
+    git(a, "update-index", "--really-refresh")
+    write(a, ".gitattributes", "*.png filter=lfs diff=lfs merge=lfs -text\n")
+    git(a, "add", ".gitattributes")
+    git(a, "commit", "-q", "-m", "attributes")
+    with monkeypatch.context() as m:
+        m.setenv("GIT_LFS_SKIP_PUSH", "1")
+        git(a, "push", "-q", "origin", "main")
+    assert git(a, "status", "--porcelain") == ""
+    out = C.compare_space(a, tmp_path / "work")
+    assert out["unexplained"] == [] and not any(d["path"].startswith("art/") for d in out["differences"]), out
+
+
+
+def test_review1_a_comparison_that_could_not_run_alerts_and_leaves_the_switch_on(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", f"cat >> {tmp_path / 'alerts.txt'}")
+    monkeypatch.setattr(C, "compare_space", lambda s, w: 1 / 0)
+    assert C.daily(r) == 0
+    assert not (st / "gitsync-off").exists()
+    assert "could not" in (tmp_path / "alerts.txt").read_text()
+
+
+def test_review1_the_off_switch_is_alerted(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", f"cat >> {tmp_path / 'alerts.txt'}")
+    monkeypatch.setattr(C, "compare_space", lambda s, w: {"space": str(s), "differences": [], "unexplained": [{"path": "x"}]})
+    assert C.daily(r) == 1
+    assert "switched back" in (tmp_path / "alerts.txt").read_text()
+
+
+def test_review1_a_published_file_that_is_not_the_live_files_content_is_unexplained(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    write(space, "journal/today.md", "session\n")
+    real = C.new_door
+
+    def door_that_changes_it(copy, state):
+        write(copy, "journal/today.md", "something else\n")
+        return real(copy, state)
+    monkeypatch.setattr(C, "new_door", door_that_changes_it)
+    out = C.compare_space(space, tmp_path / "work")
+    assert [d["path"] for d in out["unexplained"]] == ["journal/today.md"], out
+
+
+def test_the_old_cycles_own_warning_about_old_ledger_writes_is_explained(root, tmp_path, monkeypatch):
+    # Seen on the Mac's plur space (13 December): the old cycle writes a warning line into this machine's log
+    # for each old-ledger commit made after the switch. Its copy has no record of having reported them, so it
+    # writes them again and publishes that log; the one door writes no such line.
+    r, space, origin = root
+    real = C.old_door
+
+    def old_with_warning(copy, state):
+        with (copy / "log/w@mac/2026-12.jsonl").open("a") as h:
+            h.write('{"data":{"text":"the old ledger was written after the switch (a host still on an older '
+                    'core?): 13c296ed4 x"},"type":"warning","writer":"w@mac"}\n')
+        return real(copy, state)
+    (space / "log/w@mac").mkdir(parents=True)
+    write(space, "log/w@mac/2026-12.jsonl", '{"type":"run"}\n')
+    git(space, "add", "-A")
+    git(space, "commit", "-q", "-m", "log")
+    git(space, "push", "-q", "origin", "main")
+    monkeypatch.setattr(C, "old_door", old_with_warning)
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [] and [d["class"] for d in out["differences"]] == ["old-cycle-warning"], out

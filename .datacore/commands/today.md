@@ -147,6 +147,8 @@ python3 .datacore/lib/ledger_transport.py sync              # all space repos
 python3 .datacore/lib/ledger_transport.py converge --space . # root repo
 ```
 
+Since 13 December 2026 (DIP-0051) a repository whose `.datacore/sync-phase` says `gitsync` is synced by the one door, `.datacore/lib/gitsync.py`, whichever of these commands is called; `python3 .datacore/lib/gitsync.py run` runs it directly and `gitsync.py check` shows what each repository holds that exists only here. A refusal alerts the owner; `sync-attention.txt` in the state folder lists what is still open on this machine.
+
 **NEVER use `git stash`, `git pull --rebase`, or `--autostash`.** When an
 autostash pop conflicts, the stash is silently kept and the work is stranded
 invisibly — orphaned stashes have accumulated for weeks and blocked briefing

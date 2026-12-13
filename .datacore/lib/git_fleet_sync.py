@@ -1018,9 +1018,23 @@ def main() -> int:
         print("DRY RUN — nothing will be committed. Pass --execute to act.\n")
 
     repos = find_repos(root)
+    door = []
+    if execute:  # a repository whose marker says so goes through the one door (DIP-0051)
+        import gitsync
+        def on_door(r):  # a registry or marker that cannot be read sends the repository the old way (review 2)
+            try:
+                cat = gitsync.category(r, root, gitsync.registry(root))
+                return cat or "knowledge" if gitsync.switched(r, root, cat) else None
+            except Exception:  # noqa: BLE001
+                return None
+        cats = {r: on_door(r) for r in repos}
+        mine = [r for r in repos if cats[r]]
+        door = [gitsync.sync_repo(r, cats[r]) for r in mine]
+        gitsync.report(door, partial=True)
+        repos = [r for r in repos if r not in mine]
     results = [sync_repo(r, execute, hold, pull) for r in repos]
 
-    total_c = total_s = 0
+    total_c, total_s = sum(d["committed"] for d in door), 0
     for r in results:
         if r['status'] in ('clean',) or r['status'].startswith('SKIP'):
             continue
@@ -1111,6 +1125,11 @@ def main() -> int:
 
     verb = 'Committed' if execute else 'Would commit'
     print(f"{verb} {total_c} file(s); skipped {total_s} as junk.")
+    held = [d for d in door if d["state"] == "blocked"]
+    if held:  # printed first; the old checks below still run for the other repositories (review 1)
+        print(f"\nFAIL: {len(held)} repo(s) held by the one door (gitsync), each waiting for a person:")
+        for d in held:
+            print(f"  {d['name']}: {d['why']}")
 
     # Exit non-zero when a repo is genuinely stuck, so the caller — systemd,
     # cron, a shell pipeline — sees a failure instead of a green run.
@@ -1239,7 +1258,7 @@ def main() -> int:
               f"holding nothing to send — stale, not stuck. A deploy key fixes "
               f"the staleness; no work is at risk.")
 
-    return 0
+    return 1 if held else 0
 
 
 if __name__ == '__main__':
