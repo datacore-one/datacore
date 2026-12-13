@@ -29,6 +29,11 @@ MODES
          any mention cleared the gate, which re-created the 4% read this hook
          exists to stop (DatacoreSpec/Guards.lean, `gate_clears_only_on_full_read`).
 
+         A line counts only when the reply shows it to its end. Until
+         2026-12-06 a requested line counted as read even when Read cut it
+         short: on 2026-11-16 one line held 64 thousand characters, about 12
+         thousand of them were never shown, and the gate lifted.
+
          While armed, Bash is allowed only for a read-only command whose
          ONLY file operand is the spill file: cat / head / tail / sed -n /
          grep / wc / less on that path, with no redirection, pipe, `;`, `&&`,
@@ -172,7 +177,8 @@ def bash_reads_only(command: str, spill: str) -> bool:
 
 def _load() -> dict:
     try:
-        return json.load(sys.stdin)
+        # UTF-8 whatever the locale: `_shown_ranges` compares this text with the file.
+        return json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except Exception:
         return {}
 
@@ -241,8 +247,13 @@ def check(data: dict) -> None:
                         "rule gets skipped (2026-09-07).\n\n"
                         "Read the complete file using the Read tool. If it is too large "
                         "for one Read, page through it with offset/limit.\n\n"
+                        "A line too long for one Read is cut short (\"PARTIAL view\") or "
+                        "refused, and then does not count. To read the rest of it, Read "
+                        "that line alone with offset: <line number>, limit: 1, "
+                        "allow_large: true.\n\n"
+                        f"{_missing_note(st)}"
                         "This gate lifts automatically once every line of that file "
-                        "has been read by the Read tool. Until then Bash runs only a "
+                        "has been shown in full by the Read tool. Until then Bash runs only a "
                         "read-only command on that one file (cat, head, tail, sed -n "
                         "'N,Mp', grep, wc, less), with no pipe, redirection, `;`, `&&` "
                         "or `||`. A Bash read does not lift the gate."
@@ -268,10 +279,33 @@ def _covered(ranges: list, total: int) -> bool:
     return reach >= total
 
 
-def _line_count(path: str) -> int:
+def _ranges(st: dict) -> list:
+    """The well-formed [start, end] ranges recorded so far."""
+    covered = st.get("covered")
+    return [r for r in (covered if isinstance(covered, list) else [])
+            if isinstance(r, list) and len(r) == 2 and all(isinstance(n, int) for n in r)]
+
+
+def _file_lines(path: str) -> list[str]:
     with open(path, "rb") as fh:
-        data = fh.read()
-    return data.count(b"\n") + (0 if not data or data.endswith(b"\n") else 1)
+        lines = fh.read().decode("utf-8-sig", "replace").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
+def _missing_note(st: dict) -> str:
+    """Which lines still hold the gate. Never raises: an exception in `check`
+    would let the tool through."""
+    try:
+        total = len(_file_lines(st["path"]))
+        gaps, reach = [], 0
+        for start, end in sorted(_ranges(st)) + [[total + 1, total + 1]]:
+            if start > reach + 1:
+                gaps.append(f"line {start - 1}" if start == reach + 2 else f"lines {reach + 1}-{start - 1}")
+            reach = max(reach, end)
+        more = f" and {len(gaps) - 10} more" if len(gaps) > 10 else ""
+        return f"Not yet shown in full: {', '.join(gaps[:10])}{more}.\n\n" if gaps else ""
+    except Exception:
+        return ""
 
 
 # The harness's own refusal of a too-large Read: a plain-text reply that OPENS with
@@ -297,6 +331,34 @@ def _read_was_refused(resp) -> bool:
     return isinstance(resp, str) and bool(_REFUSAL.match(resp))
 
 
+# The harness's note under a plain-text reply it cut short. In such a reply every
+# line of the file opens with its number, so a file that quotes the note never
+# matches at the start of a line (the 2026-10-01 trap above).
+_PARTIAL = re.compile(r"^\[Truncated: PARTIAL view", re.M)
+
+
+def _shown_ranges(resp, lines: list[str], start: int, limit: int) -> list:
+    """The ranges of requested lines this reply showed to their end."""
+    if not (isinstance(resp, dict) and "file" in resp):
+        # Plain text: no separate content to compare, so the request is the record.
+        text = resp.get("content") if isinstance(resp, dict) else resp
+        cut = isinstance(text, str) and _PARTIAL.search(text)
+        return [] if cut else [[start, start + limit - 1]]
+    content = resp["file"].get("content") if isinstance(resp["file"], dict) else None
+    if not isinstance(content, str):
+        return []       # e.g. "file_unchanged": this reply showed no text
+    out: list = []
+    shown = content.removeprefix("\ufeff").split("\n")[:limit]
+    for n, (got, want) in enumerate(zip(shown, lines[start - 1:]), start):
+        if got.rstrip() != want.rstrip():
+            continue
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return out
+
+
 def clear(data: dict) -> None:
     p = _state(data.get("session_id", ""))
     if not p.exists():
@@ -320,7 +382,7 @@ def clear(data: dict) -> None:
     if _read_was_refused(data.get("tool_response", "")):
         return      # the read itself was refused as too large: nothing was read
     try:
-        total = _line_count(target)
+        lines = _file_lines(target)
     except OSError:
         # The file is gone, so the gate can never be satisfied. Fail-safe:
         # a guard that bricks a session on its own state is worse (docstring).
@@ -333,9 +395,8 @@ def clear(data: dict) -> None:
         return
     if limit < 1:
         return
-    ranges = [r for r in st.get("covered", []) if isinstance(r, list) and len(r) == 2]
-    ranges.append([start, start + limit - 1])
-    if _covered(ranges, total):
+    ranges = _ranges(st) + _shown_ranges(data.get("tool_response", ""), lines, start, limit)
+    if _covered(ranges, len(lines)):
         p.unlink(missing_ok=True)
         return
     st["covered"] = ranges
