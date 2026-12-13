@@ -91,7 +91,7 @@ def main(argv=None):
     results = ([{"pod": "here", **update_local(Path(a.here), a.apply, a.push)}] if a.here
                else [update_pod(p, a.apply, a.push) for p in a.pods])
     print(json.dumps(results, indent=1))
-    return 1 if any(r["result"] == "refused" for r in results) else 0
+    return 1 if any(r["result"] in ("refused", "unpushed") for r in results) else 0
 
 
 if __name__ == "__main__":

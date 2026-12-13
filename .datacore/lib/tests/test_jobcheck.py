@@ -477,3 +477,14 @@ def test_review_12_a_path_that_is_not_a_regular_file_fails_without_reading_it(tm
     os.mkfifo(fifo)
     assert "not a regular file" in fails(job("j", str(fifo), "nonempty"))[0]
     assert "not a regular file" in fails(job("j", str(fifo), "regex", "x"))[0]
+
+
+def test_review_round2_a_broken_job_list_makes_the_run_fail_so_the_wrapper_relays_it(tmp_path, monkeypatch, capsys):
+    """Verification pass, 13 December: a list that could not be read exited 0, so nobody heard of it."""
+    tracked = tmp_path / "manifest.yaml"
+    tracked.write_text("jobs: [\n")
+    monkeypatch.setattr(J, "LiveRoster", lambda: None)
+    space = tmp_path / "2-datacore"
+    (space / "ledger").mkdir(parents=True)
+    assert J.main(["run", "--machine", "box", "--manifest", str(tracked), "--space", str(space)]) == 1
+    assert "ignored: the job list" in capsys.readouterr().out

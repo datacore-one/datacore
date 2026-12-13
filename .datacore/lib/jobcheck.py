@@ -407,7 +407,8 @@ def main(argv=None):
     out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None,
               manifest=a.manifest)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
-    return 1 if out["failing"] else 0
+    unread = any(l.startswith("ignored: the job list") or l.startswith("no space under") for l in ignored)
+    return 1 if out["failing"] or unread else 0  # a list nobody could read is a failure the wrapper relays
 
 
 if __name__ == "__main__":

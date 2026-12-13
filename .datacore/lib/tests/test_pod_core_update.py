@@ -135,3 +135,9 @@ def test_here_updates_this_machines_own_checkout_and_says_so(tmp_path, monkeypat
     git(pod, "reset", "-q", "--hard", "HEAD~1")
     git(pod, "remote", "set-url", "upstream", str(tmp_path / "nowhere"))
     assert U.main(["--here", str(pod), "--apply"]) == 1
+
+
+def test_main_fails_when_the_push_failed(tmp_path):
+    core, pod = setup(tmp_path)
+    core_commit(core, ".datacore/lib/b.py", "B = 2\n")
+    assert U.main(["--here", str(pod), "--apply", "--push"]) == 1
