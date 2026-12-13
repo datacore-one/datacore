@@ -1010,6 +1010,32 @@ jobs:
         arg: '"result": "(merged|current)"'
         max_age_hours: 26
 
+  # Runners for the other agents (owner, 13 December 2026): taskrun with each agent's own executor, on its own pod,
+  # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause or the
+  # lock refusing a second run included. A usage or login limit, or a pause control that cannot be read, goes red.
+  # Data's pod carries the same job (plur-claw-taskrun, executor openclaw-gateway) in its own manifest.local.yaml.
+  - name: hermes-taskrun
+    machine: hermes
+    schedule: "*/15 * * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer tris@tris --all-in ~/Data --limit 2"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/taskrun.log"
+        check: regex
+        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        max_age_hours: 2
+
+  - name: box-taskrun
+    machine: box
+    schedule: "5,20,35,50 * * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer winston@winston --all-in ~/Data --limit 2"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/taskrun.log"
+        check: regex
+        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        max_age_hours: 2
+
   - name: morning-repair-sweep
     machine: box
     schedule: "0 2 * * *"

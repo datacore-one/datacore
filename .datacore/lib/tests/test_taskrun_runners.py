@@ -111,7 +111,7 @@ def test_an_agents_approved_task_runs_and_is_recorded_as_a_claude_code_run_is(tm
     assert s[plan]["state"] == "WAITING" and ("Machine idea for Tris", True) in stand.calls
     assert refused in rec["refused"] and all("cap table" not in c[0] for c in stand.calls)
     [record] = run_records(tmp_path)
-    assert {t["task"]: t["outcome"] for t in record["tasks"]} == {done: "review", plan: "plan"}
+    assert {t["task"]: t["outcome"] for t in record["data"]["tasks"]} == {done: "review", plan: "plan"}
     assert (tmp_path / "log" / TRIS).is_dir()  # the agent's own log, under its own writer name
 
 
@@ -237,6 +237,7 @@ def test_a_second_checkout_of_the_same_repository_sits_out(tmp_path):
     rec = go([a, b], stand)
     assert len(stand.calls) == 1
     assert str(b) in rec["sat_out"] and "same repository" in rec["why_sat_out"][str(b)]
+    assert not (b / "log").exists()  # untouched: the same writer's log in two checkouts would diverge
 
 
 # The executors and the command line ----------------------------------------------------------------------------
