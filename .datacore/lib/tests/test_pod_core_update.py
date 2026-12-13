@@ -102,3 +102,27 @@ def test_something_staged_changes_nothing(tmp_path):
     out = run(pod)
     assert out["result"] == "refused" and "staged" in out["why"], out
     assert snapshot(pod) == before
+
+
+def test_the_update_keeps_the_callers_environment_so_a_pod_can_fetch_through_its_proxy(tmp_path, monkeypatch):
+    """In a pod the fetch goes through HTTPS_PROXY; a minimal environment made every in-pod run refuse
+    with 'could not fetch upstream' (2026-12-13, tris and data pods)."""
+    core, pod = setup(tmp_path)
+    core_commit(core, ".datacore/lib/b.py", "B = 2\n")
+    seen = tmp_path / "seen"
+    monkeypatch.setenv("POD_PROXY_PROBE", str(seen))
+    monkeypatch.setattr(U, "SCRIPT", 'echo "$POD_PROXY_PROBE" > "$POD_PROXY_PROBE.out"\n' + U.SCRIPT)
+    assert run(pod)["result"] == "merged"
+    assert Path(str(seen) + ".out").read_text().strip() == str(seen)
+
+
+def test_here_updates_this_machines_own_checkout_and_says_so(tmp_path, monkeypatch, capsys):
+    """A pod runs its own daily update (`--here`): the box can reach no pod (its egress refuses ssh to
+    the box login, and its roster copy predates the pods)."""
+    core, pod = setup(tmp_path)
+    core_commit(core, ".datacore/lib/b.py", "B = 2\n")
+    assert U.main(["--here", str(pod), "--apply"]) == 0
+    assert '"result": "merged"' in capsys.readouterr().out
+    git(pod, "reset", "-q", "--hard", "HEAD~1")
+    git(pod, "remote", "set-url", "upstream", str(tmp_path / "nowhere"))
+    assert U.main(["--here", str(pod), "--apply"]) == 1

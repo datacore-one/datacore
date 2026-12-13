@@ -12,9 +12,11 @@ Per pod, nothing changes unless all of these hold:
 Then the live checkout merges and, with --push, pushes. Every refusal says why and leaves the pod as it was.
 
     pod_core_update.py [--apply] [--push] [POD ...]     default pods: hermes plur-claw; without --apply, a check only
+    pod_core_update.py --here ~/Data [--apply] [--push]  in a pod, its own daily update (the box reaches no pod)
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -57,8 +59,10 @@ def _parse(out, code):
 
 def update_local(repo, apply=True, push=False):
     """Run the update on a repository on this machine (the tests, or a pod reached as a host)."""
-    env = {"REPO": str(repo), "APPLY": "1" if apply else "0", "PUSH": "1" if push else "0", "MESSAGE": MESSAGE,
-           "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "HOME": str(Path.home())}
+    # The caller's environment stays: a pod fetches through HTTPS_PROXY (2026-12-13).
+    env = {**os.environ, "REPO": str(repo), "APPLY": "1" if apply else "0", "PUSH": "1" if push else "0",
+           "MESSAGE": MESSAGE, "PATH": os.environ.get("PATH", "") + ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+           "HOME": str(Path.home())}
     r = subprocess.run(["sh", "-c", SCRIPT], capture_output=True, text=True, env=env, timeout=900)
     return _parse(r.stdout, r.returncode)
 
@@ -77,8 +81,10 @@ def main(argv=None):
     ap.add_argument("pods", nargs="*", default=list(PODS))
     ap.add_argument("--apply", action="store_true", help="merge when safe (default: check only)")
     ap.add_argument("--push", action="store_true", help="push the merge to the pod's own repository")
+    ap.add_argument("--here", metavar="REPO", help="update this machine's own checkout (a pod's daily duty)")
     a = ap.parse_args(argv)
-    results = [update_pod(p, a.apply, a.push) for p in a.pods]
+    results = ([{"pod": "here", **update_local(Path(a.here), a.apply, a.push)}] if a.here
+               else [update_pod(p, a.apply, a.push) for p in a.pods])
     print(json.dumps(results, indent=1))
     return 1 if any(r["result"] == "refused" for r in results) else 0
 

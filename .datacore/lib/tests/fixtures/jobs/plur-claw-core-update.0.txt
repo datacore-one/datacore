@@ -1,0 +1,8 @@
+[
+ {
+  "pod": "here",
+  "result": "merged",
+  "why": "core main",
+  "exit": 0
+ }
+]
