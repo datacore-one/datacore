@@ -652,13 +652,30 @@ def test_the_old_watcher_leaves_a_switched_space_alone(root):
     assert [p.name for p in dw.ledger_spaces(root)] == ["1-datafund"]
 
 
-def test_the_old_canary_leaves_a_switched_space_alone(root, tmp_path, monkeypatch):
+def test_the_old_canary_job_seeds_the_new_canary_in_a_switched_space(root, tmp_path, monkeypatch):
+    """The scheduled line stays `delegation_canary.py --run` until the owner's helm upgrade; it hands over."""
     import delegation_canary as dc
     s = Space(root)
     monkeypatch.setattr(dc, "RESULT", tmp_path / "v.json")
-    before = s.files()
+    monkeypatch.setattr(L, "writer_here", lambda actor=None: "winston@box")
     assert dc.main(["--run", "--space", str(s.path), "--assignee", "miles"]) == 0
-    assert s.files() == before and not (tmp_path / "v.json").exists()
+    (t,) = L.state_of(s.path)[0].values()
+    assert D.is_canary(t) and json.loads((tmp_path / "v.json").read_text())["verdict"] == "dispatched"
+
+
+def test_the_old_watch_job_runs_the_new_check_and_the_days_comparison_once(root, tmp_path, monkeypatch):
+    import delegation_compare as C
+    import delegation_watch as dw
+    Space(root)
+    calls = []
+    monkeypatch.setattr(D, "main", lambda argv: calls.append(("new", argv)) or 0)
+    monkeypatch.setattr(C, "main", lambda argv: calls.append(("compare", argv)) or 0)
+    monkeypatch.setattr(D, "STATE_DIR", tmp_path / "state")
+    for _ in range(2):
+        assert dw.main(["check", "--root", str(root), "--state", str(tmp_path / "a.json"),
+                        "--artifact", str(tmp_path / "w.json")]) == 0
+    assert calls.count(("new", ["check", "--root", str(root)])) == 2
+    assert [c for c in calls if c[0] == "compare"] == [("compare", ["daily", "--root", str(root)])]
 
 
 def test_the_runner_runs_the_new_canary_without_a_persons_approval(root):

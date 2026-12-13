@@ -896,7 +896,24 @@ def main(argv=None) -> int:
         result.update({f"requests_{k}": v for k, v in report_requests(folded, pauses=pauses(a.root)).items()})
     summary = {"gaps": len(found), "errors": errors, **{k: len(v) for k, v in result.items()}}
     print(json.dumps({**summary, **result, "list": found} if a.json else summary, sort_keys=True))
-    return 1 if errors else 0
+    new = 0 if a.dry_run else switched_side(a.root)
+    return 1 if errors or new else 0
+
+
+def switched_side(root) -> int:
+    """Spaces switched to delegation.py (fat-loss step 11) are checked by it, from this scheduled line, until the
+    pod schedule names delegation.py itself; the first run of each day also runs the side-by-side comparison."""
+    import delegation
+    import delegation_compare
+    if not delegation.spaces(root):
+        return 0
+    rc = delegation.main(["check", "--root", str(root)])
+    done = delegation.STATE_DIR / "delegation-compare" / f"{delegation.iso(time.time())[:10]}.ran"
+    if not done.exists():
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_text("")
+        rc = delegation_compare.main(["daily", "--root", str(root)]) or rc
+    return rc
 
 
 if __name__ == "__main__":
