@@ -554,6 +554,14 @@ def _needs(f: dict) -> str:
             if ready is False:
                 return f"in review: a second model reviews the pull request {url} before you do"
             return f"review the pull request {url}" + ("" if ready else " (could not tell whether a second model reviewed it)")
+        # Who really holds it, from the task ledger (owner, 2026-12-13): "on it" was
+        # said for six days about tasks nobody had picked up while no overnight
+        # work ran. Unreadable -> the old line, as before.
+        task = _repair_task(f["item"])
+        if task is not None and not task.get("holder"):
+            if task.get("worker"):
+                return f"assigned to {who}, who tried and let it go; nobody holds it now"
+            return f"assigned to {who}; nobody has picked it up yet"
         return (f"in repair: {who} is on it" if asked
                 else f"in repair: {who} is on it (could not tell whether a fix is waiting for review)")
     if f.get("kind") == "escalation":
@@ -563,6 +571,21 @@ def _needs(f: dict) -> str:
     if f.get("kind") == "delivery":
         return "a person: an alert or briefing reached nobody"
     return "a person: nothing could be delegated"
+
+
+def _repair_task(iid: str) -> dict | None:
+    """The repair task as the task ledger folds it (`holder`: who holds it now,
+    `worker`: who has worked on it), or None when the space is not on the task
+    ledger or cannot be read."""
+    try:
+        from jobs.autofix import _space
+        import taskledger
+        space = _space(ROOT)
+        if not taskledger.switched(space):
+            return None
+        return taskledger.state_of(space)[0].get(iid)
+    except Exception:  # noqa: BLE001 -- unreadable: say what we said before
+        return None
 
 
 def _dead_lettered(iid: str) -> bool:
