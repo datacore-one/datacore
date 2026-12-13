@@ -73,6 +73,10 @@ def _recheck(tmp_path, monkeypatch, now_findings):
     monkeypatch.setattr(M, "FRAGMENTS", tmp_path / "frag")
     monkeypatch.setattr(M, "_pull_request", lambda iid: (True, ""))
     monkeypatch.setattr(M, "_dead_lettered", lambda iid: False)
+    # The repair task as the ledger would fold it, held by its assignee: these
+    # tests are about paging and pull requests, never the live ledger (2026-12-13).
+    monkeypatch.setattr(M, "_repair_task", lambda iid: ("found", {"id": iid, "state": "TODO",
+                                                                   "holder": "miles@test", "worker": "miles@test"}))
     monkeypatch.setattr(M, "findings", lambda run_v2=True: [dict(f) for f in now_findings])
     sent = []
     monkeypatch.setattr(M, "_alert_group", sent.append)
