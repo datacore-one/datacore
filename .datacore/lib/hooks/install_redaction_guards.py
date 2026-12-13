@@ -102,6 +102,8 @@ def wiring_for(hooks: Path) -> list[tuple]:
         ("redaction", "PostToolUse", "mcp__plur__plur_session_start", f"{ig} mark", 5),
         ("redaction", "PreToolUse", "*", f"{ig} check", 5),
         ("redaction", "PostToolUse", "Read|Bash|Grep|Glob", f"{ig} clear", 5),
+        # A refused Read reaches only PostToolUseFailure (review, 2026-12-13).
+        ("redaction", "PostToolUseFailure", "Read", f"{ig} clear", 5),
         ("space", "PreToolUse", "Bash|Edit|Write|Read|MultiEdit", spg, 5),
         ("client", "PreToolUse", "Bash|Edit|Write|Read|MultiEdit", f"{spg} --client", 5),
         ("memory", "PreToolUse", "Edit|Write|MultiEdit", f"python3 {hooks / 'memory_guard.py'}", 5),
