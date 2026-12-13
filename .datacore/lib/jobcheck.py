@@ -68,6 +68,17 @@ def load(tracked, local=None):
     return jobs, ignored
 
 
+MARKER = Path(".datacore") / "jobcheck-phase"  # a space whose marker says `jobcheck` runs this check
+
+
+def switched(space):
+    """True when `space`'s marker says the one check runs here. The one place the switch is read."""
+    try:
+        return (Path(space) / MARKER).read_text().strip() == "jobcheck"
+    except (OSError, TypeError):
+        return False
+
+
 def load_list(path):
     """The job list named by `path` (tracked or local): the tracked list beside it, the local one laid over."""
     tracked = Path(path).with_name("manifest.yaml")
