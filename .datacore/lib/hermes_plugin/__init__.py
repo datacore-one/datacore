@@ -671,9 +671,9 @@ def who_has_what_handler(**_kw) -> str:
         found, new_errors = D.scan(states, now=now, is_person=D._roster_is_person)
         new = D.who_text(D.who(states, now=now, is_person=D._roster_is_person), new_errors,
                          held=[f for f in found if f["kind"] in ("held", "space_held")]) if states else ""
-        if not dw.ledger_spaces(_root()):
+        if not dw.ledger_spaces(_root(), switched=False):
             return new or "Nobody has open delegated work."
-        folded, errors = dw.states(_root())
+        folded, errors = dw.states(_root(), switched=False)
         try:
             paused = dw.pauses(_root())
         except Exception:  # noqa: BLE001 -- the pause line never hides the list

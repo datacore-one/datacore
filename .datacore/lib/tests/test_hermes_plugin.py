@@ -587,10 +587,10 @@ def test_who_has_what_is_a_read_tool_over_every_space(as_tris, monkeypatch):
     import types
     seen = {}
     fake = types.SimpleNamespace(
-        states=lambda root: (seen.setdefault("root", root), ({"2-datacore": "S"}, {}))[1],
+        states=lambda root, switched=True: (seen.setdefault("root", root), ({"2-datacore": "S"}, {}))[1],
         who_has_what=lambda folded, now_ms: [{"assignee": "data", "folded": folded}],
         pauses=lambda root: {},
-        ledger_spaces=lambda root: ["2-datacore"],  # not switched to delegation.py (step 11)
+        ledger_spaces=lambda root, switched=True: ["2-datacore"],  # not switched to delegation.py (step 11)
         who_text=lambda rows, errors, pauses=None: f"data: {len(rows)} open")
     monkeypatch.setitem(sys.modules, "delegation_watch", fake)
     import delegation

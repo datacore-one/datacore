@@ -266,18 +266,20 @@ def outcome_lines(m: dict, lists: dict) -> list[str]:
     return [a, b]
 
 
-def ledger_spaces(root) -> list[Path]:
-    """Every space under `root` on the task ledger (its marker says `taskledger`) that has not switched to
-    delegation.py (its own marker, fat-loss step 11): a switched space is the new code's alone."""
+def ledger_spaces(root, switched=True) -> list[Path]:
+    """Every space under `root` on the task ledger (its marker says `taskledger`). With switched=False, only those
+    not switched to delegation.py (its own marker, fat-loss step 11): this module's scheduled commands leave a
+    switched space to the new code. The default stays every space for the Hermes plugin copy deployed by hand."""
     import taskledger
     from delegation import on
-    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and taskledger.switched(p) and not on(p)]
+    return [p for p in sorted(Path(root).glob("[0-9]*-*"))
+            if p.is_dir() and taskledger.switched(p) and (switched or not on(p))]
 
 
-def states(root) -> tuple[dict, dict]:
+def states(root, switched=True) -> tuple[dict, dict]:
     """({space name: its tasks}, {space name: why its read failed}) for every task-ledger space."""
     out, errors = {}, {}
-    for space in ledger_spaces(root):
+    for space in ledger_spaces(root, switched):
         try:
             out[space.name] = LedgerTasks(space)
         except Exception as exc:  # noqa: BLE001 -- named, never skipped silently
@@ -856,13 +858,13 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "who":
-        folded, errors = states(a.root)
+        folded, errors = states(a.root, switched=False)
         rows = who_has_what(folded, now_ms=int(time.time() * 1000))
         paused = pauses(a.root)
         print(json.dumps({"errors": errors, "open": rows, "paused": paused}, sort_keys=True) if a.json
               else who_text(rows, errors, pauses=paused))
         return 1 if errors else 0
-    folded, errors = states(a.root)
+    folded, errors = states(a.root, switched=False)
     now_ms = int(time.time() * 1000)
     if a.cmd == "outcomes":
         m = outcomes(folded, now_ms=now_ms, days=a.days)
@@ -889,7 +891,7 @@ def main(argv=None) -> int:
             result = alert(found, state_path=st, send=lambda t: print("WOULD SEND:\n" + t) or True)
     else:
         if refresh_open_requests(a.root, folded):
-            folded, errors = states(a.root)
+            folded, errors = states(a.root, switched=False)
             found = [g for name, state in folded.items() for g in gaps_in(name, state, now_ms=now_ms)]
         _save(a.artifact, {"checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                            "errors": errors, "gaps": found,

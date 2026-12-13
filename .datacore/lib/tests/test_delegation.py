@@ -649,7 +649,9 @@ def test_the_old_watcher_leaves_a_switched_space_alone(root):
     import delegation_watch as dw
     Space(root, "1-datafund", delegation=False)
     Space(root, "2-datacore")
-    assert [p.name for p in dw.ledger_spaces(root)] == ["1-datafund"]
+    assert [p.name for p in dw.ledger_spaces(root, switched=False)] == ["1-datafund"]
+    # the plugin copy Hermes loads (redeployed by hand) still asks for every space until it is redeployed
+    assert [p.name for p in dw.ledger_spaces(root)] == ["1-datafund", "2-datacore"]
 
 
 def test_the_old_canary_job_seeds_the_new_canary_in_a_switched_space(root, tmp_path, monkeypatch):
