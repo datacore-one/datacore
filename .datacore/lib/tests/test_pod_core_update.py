@@ -110,10 +110,19 @@ def test_the_update_keeps_the_callers_environment_so_a_pod_can_fetch_through_its
     core, pod = setup(tmp_path)
     core_commit(core, ".datacore/lib/b.py", "B = 2\n")
     seen = tmp_path / "seen"
-    monkeypatch.setenv("POD_PROXY_PROBE", str(seen))
-    monkeypatch.setattr(U, "SCRIPT", 'echo "$POD_PROXY_PROBE" > "$POD_PROXY_PROBE.out"\n' + U.SCRIPT)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))       # a caller's git context never redirects it
+    monkeypatch.setattr(U, "SCRIPT", f'echo "$HTTPS_PROXY|${{GIT_DIR:-}}" > {seen}\nunset HTTPS_PROXY\n' + U.SCRIPT)
     assert run(pod)["result"] == "merged"
-    assert Path(str(seen) + ".out").read_text().strip() == str(seen)
+    assert seen.read_text().strip() == "http://proxy.invalid:3128|"
+
+
+def test_a_merge_that_could_not_be_pushed_is_not_a_success_and_is_retried(tmp_path):
+    """Review, 13 December: 'merged but the push failed' exited 0, and the next day said 'current'."""
+    core, pod = setup(tmp_path)
+    core_commit(core, ".datacore/lib/b.py", "B = 2\n")
+    assert U.update_local(pod, push=True)["result"] == "unpushed"          # the pod has no origin to push to
+    assert U.update_local(pod, push=True)["result"] == "unpushed"
 
 
 def test_here_updates_this_machines_own_checkout_and_says_so(tmp_path, monkeypatch, capsys):

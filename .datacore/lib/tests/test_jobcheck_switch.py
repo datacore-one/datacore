@@ -79,7 +79,7 @@ def test_a_direct_alert_run_relays_only_what_became_a_persons(space, monkeypatch
     assert sent == ["yours: repair of j on mac (it runs on your machine)"]
 
 
-def test_the_daily_comparison_runs_once_and_an_unexplained_difference_removes_the_marker(space, monkeypatch, capsys):
+def test_the_daily_comparison_runs_once_and_an_unexplained_difference_switches_this_machine_back(space, monkeypatch, capsys):
     on(space)
     runs = []
     monkeypatch.setattr(C, "compare", lambda m, p: runs.append(m) or {"unexplained": 0})
@@ -95,8 +95,8 @@ def test_the_daily_comparison_runs_once_and_an_unexplained_difference_removes_th
     monkeypatch.setattr(JV, "load_manifest", lambda p: [])
     seen = calls(monkeypatch, rc=0)
     JV.main(["--machine", "mac", "--manifest", str(space / "m.yaml")])   # the old check runs this time
-    assert seen == [] and not (space / ".datacore" / "jobcheck-phase").exists()
-    assert "the marker is removed" in capsys.readouterr().out
+    assert seen == [] and (Path(JV._state_dir()) / "jobcheck-off").exists()
+    assert "switched back to the old check" in capsys.readouterr().out
 
 
 def test_a_comparison_that_cannot_run_counts_as_a_difference(space, monkeypatch):
@@ -108,7 +108,7 @@ def test_a_comparison_that_cannot_run_counts_as_a_difference(space, monkeypatch)
     monkeypatch.setattr(JV, "load_manifest", lambda p: [])
     seen = calls(monkeypatch)
     JV.main(["--machine", "mac", "--manifest", str(space / "m.yaml")])
-    assert seen == [] and not (space / ".datacore" / "jobcheck-phase").exists()
+    assert seen == [] and (Path(JV._state_dir()) / "jobcheck-off").exists()
 
 
 def test_the_wrapper_relays_only_the_lines_that_became_a_persons():
@@ -131,3 +131,66 @@ def test_under_the_marker_the_sweep_and_the_escalation_report_do_nothing(space, 
     assert AF.main() == 0
     out = capsys.readouterr().out
     assert out.count("the one check") == 2
+
+
+def test_review_2_a_repair_another_writer_changed_needs_a_person_again(tmp_path):
+    import taskledger as L
+    import taskrun as TR
+    import jobcheck as JC
+    s = tmp_path / "2-datacore"
+    (s / "ledger").mkdir(parents=True)
+    person = lambda a: a == "gregor"  # noqa: E731
+    led = L.Ledger(s, "jobcheck@box")
+    tid, _ = led.ensure("Repair x: failing on box", key="repair:x", state="TODO", tags=["AI"], assignee="winston")
+    led.set(tid, check="true")
+    assert TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
+    led.set(tid, state="DONE", resolution="passed")
+    L.Ledger(s, "winston@box").set(tid, reopen=True, state="TODO")            # an agent reopens: not the check's
+    assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
+    L.Ledger(s, "winston@box").set(tid, title="Do something else")             # an agent changes the work
+    led.set(tid, reopen=True, state="TODO", body="Job x fails", contract="c")  # the check reopens it later
+    assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
+
+
+def test_review_6_a_difference_switches_this_machine_off_without_touching_the_shared_marker(space, monkeypatch):
+    on(space)
+    monkeypatch.setattr(C, "compare", lambda m, p: {"unexplained": 1})
+    monkeypatch.setattr(JV, "load_manifest", lambda p: [])
+    seen = calls(monkeypatch)
+    JV.main(["--machine", "mac", "--manifest", str(space / "m.yaml")])
+    JV.main(["--machine", "mac", "--manifest", str(space / "m.yaml")])            # still off the next run
+    assert seen == [] and (space / ".datacore" / "jobcheck-phase").exists()
+    assert (Path(JV._state_dir()) / "jobcheck-off").exists()
+
+
+def test_review_7_a_crash_of_the_one_check_runs_the_old_check_that_hour(space, monkeypatch, capsys):
+    on(space)
+    monkeypatch.setattr(C, "compare", lambda m, p: {"unexplained": 0})
+    import jobcheck
+
+    def boom(argv):
+        raise TypeError("bad")
+    monkeypatch.setattr(jobcheck, "main", boom)
+    monkeypatch.setattr(JV, "load_manifest", lambda p: [])
+    JV.main(["--machine", "../../etc", "--manifest", str(space / "m.yaml")])
+    assert "the one check crashed" in capsys.readouterr().out
+    assert all(p.parent.name == "jobcheck-compare" for p in Path(JV._state_dir()).rglob("*.json"))
+
+
+def test_review_4_a_no_emit_run_does_not_use_up_the_days_comparison(space, monkeypatch):
+    on(space)
+    monkeypatch.setattr(C, "compare", lambda m, p: pytest.fail("compared on a dry run"))
+    calls(monkeypatch, rc=0)
+    with pytest.raises(SystemExit):
+        JV.main(["--machine", "mac", "--manifest", "/x/manifest.yaml", "--no-emit"])
+
+
+def test_review_8_only_a_repair_that_became_a_persons_is_relayed():
+    out = ("OK 3 jobs 2 failing 0 filed 0 closed\nignored: job #3 in the job list (no name)\n"
+           "nobody to repair j on m: reported, nothing filed\n")
+    assert F.operator_facing(out) == ""
+
+
+def test_review_9_a_stale_line_does_not_explain_a_different_failure_beside_it():
+    assert C.classify(None, ["/f: stale (age 9h exceeds 8h)"], False) == ("wall-age", True)
+    assert C.classify(None, ["/f: stale (age 9h exceeds 8h)", "/g: does not exist"], False) == ("unexplained", False)

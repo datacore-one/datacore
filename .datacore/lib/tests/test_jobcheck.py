@@ -423,3 +423,57 @@ def test_the_job_list_beside_the_code_is_the_default_and_a_local_list_given_is_l
     local.write_text("jobs:\n- {name: b, machine: box, artifacts: [{path: /y}]}\n")
     assert [j["name"] for j in J.load_list(local)[0]] == ["a", "b"]
     assert [j["name"] for j in J.load_list(tracked)[0]] == ["a", "b"]
+
+
+# ---- the independent review of 13 December (findings 1 to 12) -----------------------------------
+
+def test_review_1_a_job_or_machine_name_a_shell_would_read_is_refused_at_the_door(tmp_path):
+    tracked = tmp_path / "manifest.yaml"
+    tracked.write_text("jobs:\n"
+                       "- {name: 'x;touch${IFS}PWNED;#', machine: box, artifacts: [{path: /x}]}\n"
+                       "- {name: 'a b', machine: box, artifacts: [{path: /x}]}\n"
+                       "- {name: \"two\\nlines\", machine: box, artifacts: [{path: /x}]}\n"
+                       "- {name: ok-job, machine: 'box;rm', artifacts: [{path: /x}]}\n"
+                       "- {name: ok-job, machine: box, artifacts: [{path: /x}]}\n")
+    jobs, ignored = J.load(tracked)
+    assert [j["name"] for j in jobs] == ["ok-job"] and len(ignored) == 4
+
+
+def test_review_1_the_repairs_check_is_quoted_for_the_shell(tmp_path, space):
+    run([job("j", str(tmp_path / "none"))], space)
+    (r,) = repairs(space)
+    import shlex
+    argv = shlex.split(r["check"])
+    assert argv[argv.index("--job") + 1] == "j" and "--manifest" in argv
+
+
+def test_review_3_a_broken_job_list_is_reported_and_never_stops_the_run(tmp_path):
+    for text in ("jobs: 5\n", "jobs:\n- {name: [1], machine: box, artifacts: [{path: /x}]}\n",
+                 "jobs: [\n", "- just a list\n", "jobs:\n- {name: {a: 1}, machine: box, artifacts: [{path: /x}]}\n"):
+        p = tmp_path / "manifest.yaml"
+        p.write_text(text)
+        jobs, ignored = J.load(p)
+        assert jobs == [] and ignored, text
+
+
+def test_review_4_a_dry_run_files_nothing_and_says_nothing_has_become_a_persons(tmp_path, space):
+    out = run([job("j", str(tmp_path / "none"), machine="mac")], space, machine="mac", dry=True)
+    assert repairs(space) == [] and not any(l.startswith("yours:") for l in out["lines"])
+
+
+def test_review_11_a_reopened_repair_takes_the_current_title_tags_and_assignee(tmp_path, space):
+    p = tmp_path / "f"
+    run([job("j", str(p))], space)
+    write(p, "x")
+    run([job("j", str(p))], space)
+    p.unlink()
+    run([job("j", str(p), repair="host")], space)
+    (r,) = repairs(space)
+    assert r["state"] == "TODO" and "AI" not in r["tags"] and r["assignee"] == "gregor"
+
+
+def test_review_12_a_path_that_is_not_a_regular_file_fails_without_reading_it(tmp_path):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    assert "not a regular file" in fails(job("j", str(fifo), "nonempty"))[0]
+    assert "not a regular file" in fails(job("j", str(fifo), "regex", "x"))[0]

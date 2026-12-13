@@ -891,6 +891,12 @@ def _state_dir() -> Path:
     return Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state")
 
 
+def _jobcheck_off() -> Path:
+    """This machine's own off switch: written when the daily comparison finds an unexplained difference, so the
+    shared marker in the space is never deleted by one machine (review, 13 December). Remove it to switch back on."""
+    return _state_dir() / "jobcheck-off"
+
+
 def _jobcheck_space(args):
     """The space the one check records in, whose marker switches this machine (fat-loss step 12)."""
     import jobcheck
@@ -902,23 +908,30 @@ def _jobcheck_space(args):
 def _daily_compare(machine: str, manifest: Path, space: Path) -> str | None:
     """Once a day per machine, the old and the new verdicts on this machine's real files. An unexplained
     difference, or a comparison that cannot run, removes the marker (owner, 13 December 2026)."""
-    out = _state_dir() / "jobcheck-compare" / f"{machine}-{_dt.date.today().isoformat()}.json"
+    import json
+    import re
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", machine).lstrip(".")
+    out = _state_dir() / "jobcheck-compare" / f"{safe}-{_dt.date.today().isoformat()}.json"
     if out.exists():
         return None
-    import json
-    import jobcheck
-    import jobcheck_compare
     try:
+        import jobcheck_compare
         result = jobcheck_compare.compare(machine, manifest)
     except Exception as exc:  # noqa: BLE001 -- a comparison that cannot run is not a pass
         result = {"machine": machine, "unexplained": 1, "error": f"{type(exc).__name__}: {exc}"}
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(result, indent=1, default=str))
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, indent=1, default=str))
+    except OSError as exc:
+        result = {"unexplained": result.get("unexplained") or 1, "error": f"comparison not saved: {exc}"}
     if not result.get("unexplained"):
         return None
-    (Path(space) / jobcheck.MARKER).unlink(missing_ok=True)
-    return (f"jobcheck: {result['unexplained']} unexplained difference(s) from the old check on {machine}: "
-            f"the marker is removed and the old check runs again (see {out})")
+    try:
+        _jobcheck_off().write_text(f"{out}\n")
+    except OSError:
+        pass
+    return (f"jobcheck: {result['unexplained']} unexplained difference(s) from the old check on {machine}: this "
+            f"machine is switched back to the old check ({_jobcheck_off()}; see {out})")
 
 
 def _run_jobcheck(args, machine: str, manifest: Path, space: Path) -> int:
@@ -954,12 +967,17 @@ def main(argv: list[str] | None = None) -> None:
 
     jc_space = _jobcheck_space(args)
     import jobcheck
-    if jc_space and jobcheck.switched(jc_space):
+    if jc_space and jobcheck.switched(jc_space) and not _jobcheck_off().exists():
         from jobs.manifest import actor_to_machine, roster_path
         machine = actor_to_machine(args.machine, roster_path()) or args.machine
-        note = _daily_compare(machine, manifest_path, jc_space)
+        note = None if args.no_emit else _daily_compare(machine, manifest_path, jc_space)
         if note is None:
-            sys.exit(_run_jobcheck(args, machine, manifest_path, jc_space))
+            try:
+                rc = _run_jobcheck(args, machine, manifest_path, jc_space)
+            except Exception as exc:  # noqa: BLE001 -- never neither check: the old one runs this hour
+                note = f"jobcheck: the one check crashed on {machine} ({type(exc).__name__}: {exc}); the old check runs this hour"
+            else:
+                sys.exit(rc)
         print(note)
         if args.alert in ("telegram", "command"):
             (_send_telegram if args.alert == "telegram" else _send_command)(note)

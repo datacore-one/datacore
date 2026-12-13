@@ -33,8 +33,11 @@ def classify(old, new, not_due):
         return None
     if old is None and not_due:
         return "not-yet-due", True
-    if any("awake of" in f for f in old or []) or any("stale (age" in f for f in new or []):
-        return "wall-age", True
+    def rest(fs):
+        return [f for f in fs or [] if "awake of" not in f and "stale (age" not in f]
+    if (old is not None and len(rest(old)) < len(old)) or len(rest(new)) < len(new or []):
+        if (not rest(old)) == (not rest(new)):  # only the age differs: anything else beside it is not explained
+            return "wall-age", True
     return "unexplained", False
 
 

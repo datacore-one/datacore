@@ -174,7 +174,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
-    repair = False  # the one check's own repair task runs without a person (owner, 6 December, board jobs-fat-loss)
+    repair = False  # the one check's own repair task runs without a person (owner, 6 December, board jobs-fat-loss),
+    foreign = False  # ... only while nobody but the check (or a person) has changed what the work is (review, 13 Dec)
     standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -198,6 +199,9 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
+            foreign = foreign or who != "jobcheck"
+        elif repair and data.get("reopen") and not is_person(who) and who != "jobcheck":
+            changed_at = i  # an agent reopening the check's repair does not inherit the check's approval
         own = not is_person(who) and made_by is not None and who == made_by  # the same agent, any machine
         cos = chief_of_staff()
         # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
@@ -208,7 +212,8 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
         if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
-                                                              and data.get("assignee") == agent and agent) or (repair and who == "jobcheck"):
+                                                              and data.get("assignee") == agent and agent) or (repair and not foreign and who == "jobcheck"
+                                                                   and (e["type"] == "create" or data.get("reopen") or "check" in data)):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 

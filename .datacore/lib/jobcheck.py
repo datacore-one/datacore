@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -37,31 +38,50 @@ RETRY_S = 3.0
 
 # ---- the job list ---------------------------------------------------------------------------
 
-def _read(path):
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")  # job and machine names go into a shell command line
+
+
+def _named(v):
+    return isinstance(v, str) and bool(NAME.match(v))
+
+
+def _read(path, ignored):
+    """The list of jobs in one file; an unreadable file or one without a list is reported, never raised."""
     import yaml
-    doc = yaml.safe_load(Path(path).read_text()) or {}
-    return doc if isinstance(doc, dict) else {}
+    if not path or not Path(path).exists():
+        return []
+    try:
+        doc = yaml.safe_load(Path(path).read_text())
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        ignored.append(f"ignored: the job list {path} ({type(exc).__name__})")
+        return []
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, list):
+        ignored.append(f"ignored: the job list {path} (no list of jobs)")
+        return []
+    return jobs
 
 
 def load(tracked, local=None):
     """(jobs, ignored): the tracked list with the local list laid over it. A local job replaces the
     tracked job of the same name in place; local-only jobs follow. A malformed entry is skipped and
     reported in `ignored`."""
-    base = (_read(tracked).get("jobs") or []) if tracked and Path(tracked).exists() else []
-    mine = (_read(local).get("jobs") or []) if local and Path(local).exists() else []
-    by_name = {j.get("name"): j for j in mine if isinstance(j, dict)}
-    merged = [by_name.pop(j.get("name")) if isinstance(j, dict) and j.get("name") in by_name else j
-              for j in base]
-    merged += [j for j in mine if isinstance(j, dict) and j.get("name") in by_name]
-    jobs, ignored = [], []
+    ignored = []
+    base, mine = _read(tracked, ignored), _read(local, ignored)
+    good = [j for j in mine if isinstance(j, dict) and _named(j.get("name"))]
+    by_name = {j["name"]: j for j in good}
+    merged = [by_name.pop(j["name"]) if isinstance(j, dict) and _named(j.get("name")) and j["name"] in by_name
+              else j for j in base]
+    merged += [j for j in good if j["name"] in by_name] + [j for j in mine if not isinstance(j, dict) or not _named(j.get("name"))]
+    jobs = []
     for i, j in enumerate(merged):
         why = ("not a mapping" if not isinstance(j, dict) else
-               "no name" if not isinstance(j.get("name"), str) else
-               "no machine" if not isinstance(j.get("machine"), str) else
+               "no usable name" if not _named(j.get("name")) else
+               "no usable machine" if not _named(j.get("machine")) else
                "no artifacts" if not (isinstance(j.get("artifacts"), list) and j["artifacts"]
                                       and all(isinstance(a, dict) for a in j["artifacts"])) else None)
         if why:
-            name = j.get("name") if isinstance(j, dict) else None
+            name = j.get("name") if isinstance(j, dict) and _named(j.get("name")) else None
             ignored.append(f"ignored: job {name or '#' + str(i)} in the job list ({why})")
         else:
             jobs.append(j)
@@ -213,6 +233,9 @@ def check_artifact(a, job, now, join):
         st = os.stat(where)
     except (OSError, ValueError) as exc:
         return [f"{where}: does not exist ({exc})"]
+    import stat
+    if not stat.S_ISREG(st.st_mode) and not (stat.S_ISDIR(st.st_mode) and a.get("check", "exists") == "exists"):
+        return [f"{where}: not a regular file"]  # a pipe or a device would block the read
     errors = []
     if a.get("max_age_hours") is not None:
         age = now - st.st_mtime  # wall age: a visitor checks itself after its join has run its duties
@@ -252,7 +275,7 @@ def assignee(job, roster):
     return (agent, False) if agent else (None, False)
 
 
-def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None):
+def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None, manifest=None):
     """Check every job on `machine`, record the verdicts, file or close repairs. Returns the summary."""
     now = time.time() if now is None else now
     writer = writer or f"jobcheck@{machine}"
@@ -283,27 +306,29 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
             notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
             continue
         filed += 1
+        if dry:
+            continue  # a dry run counts what it would file, writes nothing and tells nobody
         again = max(keyed, key=lambda t: t.get("created") or "", default=None)  # passed before: reopen it
         if person:  # a person hears once, when a repair becomes theirs (owner, 6 December)
             why = "the job list gives it to a person" if j.get("repair") == "host" or j.get("delegate") is False \
                 else "it runs on your machine"
             notes.append(f"yours: repair of {name} on {machine} ({why})")
-        if dry:
-            continue
         sha = contract(j)
         body = "\n".join([f"Job {name} fails its check on {machine}:", *[f"- {f}" for f in failures[:6]],
                           f"Producer: {j.get('cmd', '')}", f"Schedule: {j.get('schedule', '')}", "",
                           "Done means the job passes its check with its contract unchanged. A code fix is "
                           "a pull request; nobody but the owner merges."])
-        if again:
+        title, tags = f"Repair {name}: failing on {machine}", [] if person else ["AI"]
+        if again:  # the task as the check files it today: who repairs it may have changed since
             tid = again["id"]
-            led.set(tid, reopen=True, state="TODO", assignee=who, contract=sha, body=body, failures=None,
-                    attempt=None, waiting_for=None, resolution=None)
+            led.set(tid, reopen=True, state="TODO", title=title, tags=tags, assignee=who, machine=machine,
+                    contract=sha, body=body, failures=None, attempt=None, waiting_for=None, resolution=None)
         else:
-            tid, _ = led.ensure(f"Repair {name}: failing on {machine}", key=key, state="TODO",
-                                tags=[] if person else ["AI"], assignee=who, job=name, machine=machine,
+            tid, _ = led.ensure(title, key=key, state="TODO", tags=tags, assignee=who, job=name, machine=machine,
                                 contract=sha, body=body, requested_by=writer, route="dev")
-        led.set(tid, check=f"python3 {SELF} check --job {name} --machine {machine} --contract {sha} --task {tid}")
+        q = shlex.quote
+        led.set(tid, check=f"python3 {q(str(SELF))} check --job {q(name)} --machine {q(machine)} --contract {sha} "
+                           f"--task {q(tid)} --manifest {q(str(manifest or LIB / 'jobs' / 'manifest.yaml'))}")
     return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed,
             "lines": [f"OK {len(mine)} jobs {failing} failing {filed} filed {closed} closed", *notes]}
 
@@ -370,8 +395,8 @@ def main(argv=None):
     roster = LiveRoster()
     if a.cmd == "check":
         def pr_open():
-            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", a.task, "--json", "number"],
-                               capture_output=True, text=True, timeout=60)
+            r = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", f'"{a.task}" in:body',
+                                "--json", "number"], capture_output=True, text=True, timeout=60, cwd=LIB)
             return r.returncode == 0 and r.stdout.strip() not in ("", "[]")
         return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
                             pr_open=pr_open if a.task else None)
@@ -379,7 +404,8 @@ def main(argv=None):
     space = Path(a.space) if a.space else home_space(ROOT, spaces.space_for("system", ROOT, "0-personal"))
     if space is None:
         ignored.append(f"no space under {ROOT} runs the task ledger: verdicts and repairs not recorded")
-    out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None)
+    out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None,
+              manifest=a.manifest)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
     return 1 if out["failing"] else 0
 
