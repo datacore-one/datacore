@@ -147,6 +147,7 @@ Done. 12 repo(s), 0 needing a human.
 
 **Uses `python3 .datacore/lib/ledger_transport.py sync`.** The old `./sync push`
 is retired: it autostashed and swallowed conflicts (datacore#31).
+Since 13 December 2026 (DIP-0051) a repository whose `.datacore/sync-phase` says `gitsync` is synced by the one door, `.datacore/lib/gitsync.py`, whichever of these commands is called; `python3 .datacore/lib/gitsync.py run` runs it directly and `gitsync.py check` shows what each repository holds that exists only here. A refusal alerts the owner; `sync-attention.txt` in the state folder lists what is still open on this machine.
 
 ### 2. Inbox Status
 

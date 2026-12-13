@@ -98,7 +98,9 @@ _Avoid_: agent (an agent is a role; an actor is an identity), host, writer
 **Converge**
 Receive other machines' facts and publish yours:
 `ledger_transport.py converge --space <space>`. The **only** sanctioned way to
-sync a space.
+sync a space. Under the sync marker (DIP-0051) that call goes through the one door,
+`gitsync.py`, which commits the space's work, merges and pushes; `gitsync.py run`
+syncs every repository directly.
 _Avoid_: sync, pull, push, `git pull --rebase --autostash` (which loses work)
 
 **Autosave**
