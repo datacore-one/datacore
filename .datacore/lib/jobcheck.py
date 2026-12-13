@@ -91,10 +91,16 @@ def load(tracked, local=None):
 MARKER = Path(".datacore") / "jobcheck-phase"  # a space whose marker says `jobcheck` runs this check
 
 
+def off_here():
+    """This machine's own off switch, written when its daily comparison finds an unexplained difference."""
+    return Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state") / "jobcheck-off"
+
+
 def switched(space):
-    """True when `space`'s marker says the one check runs here. The one place the switch is read."""
+    """True when `space`'s marker says the one check runs here and this machine is not switched back.
+    The one place the switch is read."""
     try:
-        return (Path(space) / MARKER).read_text().strip() == "jobcheck"
+        return (Path(space) / MARKER).read_text().strip() == "jobcheck" and not off_here().exists()
     except (OSError, TypeError):
         return False
 
