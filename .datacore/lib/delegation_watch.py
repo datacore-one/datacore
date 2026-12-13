@@ -267,9 +267,11 @@ def outcome_lines(m: dict, lists: dict) -> list[str]:
 
 
 def ledger_spaces(root) -> list[Path]:
-    """Every space under `root` on the task ledger (its marker says `taskledger`)."""
+    """Every space under `root` on the task ledger (its marker says `taskledger`) that has not switched to
+    delegation.py (its own marker, fat-loss step 11): a switched space is the new code's alone."""
     import taskledger
-    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and taskledger.switched(p)]
+    from delegation import on
+    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and taskledger.switched(p) and not on(p)]
 
 
 def states(root) -> tuple[dict, dict]:

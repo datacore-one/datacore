@@ -1,0 +1,649 @@
+"""Delegation over the task ledger: one read-only scan, and two writes through the ledger's door.
+
+Why (owner, 3 November 2026): a delegated task whose agent never runs leaves no failure and no record.
+The bar for the owner's own requests (5 November): within 15 minutes he hears who has it; within 24 hours
+something other than the doer has checked the result; he is told the result, or why not, without asking.
+
+Reads every switched space's task ledger and log from the published copy (after a fetch; it never syncs,
+commits or pushes). Writes only through taskledger.Ledger: the canary's own task, and waking a due
+deferred task. The judge is not the worker: it reads the ledger, never an agent's own report.
+
+    delegation.py check    [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
+    delegation.py who      [--root ~/Data] [--no-fetch]
+    delegation.py outcomes [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
+    delegation.py canary   --space DIR --assignee AGENT [--writer ACTOR@MACHINE] [--state-dir DIR]
+    delegation.py review   [--root ~/Data] [--writer ACTOR@MACHINE]      # nightly: wake, then approve
+
+A space runs on this code when its marker `.datacore/delegation-phase` says `delegation` (fat-loss step 11); until
+then the old watcher, canary and review keep it. A stop note on this host (`stop`, written by the daily comparison
+on an unexplained difference) hands the space back to the old code here.
+"""
+import argparse
+import datetime
+import html
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import taskledger as L
+
+H = 3600
+GRACE, STUCK, CANARY_BUDGET, APPROVE_AT = 2 * H, 24 * H, 20 * H, 6.0
+FILED = ("title", "assignee", "check", "asked_by", "body", "scheduled", "deadline", "tags", "priority", "state",
+         "properties")  # what a filed delegation may carry: never approval, keys or run bookkeeping
+OPEN = ("TODO", "NEXT", "WAITING")
+GAVE_UP, APPROVAL, HELD_SPACE = "a person: the check failed", "approval:", "held for a person"
+STATE_DIR = Path(os.environ.get("DATACORE_STATE", str(Path.home() / ".datacore" / "state")))
+MARKER = ".datacore/delegation-phase"
+LABEL = {"not_picked_up": "not picked up", "stuck": "claimed, not finished", "held": "held for a person",
+         "gave_up": "given up after three failed checks", "no_assignee": "agent work addressed to nobody",
+         "space_held": "space held for a person", "human_only": "human-only work assigned to an agent"}
+#: Never given to an agent, even when a person assigns it (MEM-05; owner, 6 December 2026, decided 3).
+HUMAN_ONLY = re.compile(r"\bcap[\s-]?tables?\b|\bequity\b|\bco-?founders?\b|\bvesting\b|\boption[\s-]pool\b"
+                        r"|\bshareholders?'?\s+agreement\b", re.IGNORECASE)
+
+
+def stopped(space):
+    """Why the daily comparison handed this space back to the old code on this host, or ""."""
+    try:
+        return (STATE_DIR / "delegation-stopped" / Path(space).name).read_text().strip()
+    except OSError:
+        return ""
+
+
+def stop(space, why):
+    (STATE_DIR / "delegation-stopped").mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / "delegation-stopped" / Path(space).name).write_text(f"{iso(time.time())} {why}\n")
+
+
+def on(space):
+    """True when this space runs on this code: on the task ledger, its marker says so, and no stop note here."""
+    try:
+        marked = (Path(space) / MARKER).read_text().strip() == "delegation"
+    except OSError:
+        marked = False
+    return marked and L.switched(space) and not stopped(space)
+
+
+def spaces(root):
+    return [p for p in sorted(Path(root).glob("[0-9]*-*")) if p.is_dir() and on(p)]
+
+
+def human_only(t):
+    return bool(HUMAN_ONLY.search(f"{t.get('title') or ''}\n{t.get('body') or ''}"))
+
+
+def iso(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def secs(value):
+    """An ISO time or date as epoch seconds, or None."""
+    s = str(value or "")
+    try:
+        t = datetime.datetime.fromisoformat(s if "T" in s else s[:10] + "T00:00:00+00:00")
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def tags(t):
+    v = t.get("tags") or []
+    return [x for x in v.replace(",", ":").split(":") if x] if isinstance(v, str) else list(v)
+
+
+def prop(t, name):
+    return t.get(name.lower()) or (t.get("properties") or {}).get(name.upper())
+
+
+def hours(s):
+    return f"{s / H:.0f} h" if s < 48 * H else f"{s / 86400:.0f} days"
+
+
+def name(actor):
+    a = L.actor(str(actor or "")) or "nobody"
+    return a[:1].upper() + a[1:]
+
+
+def by(word, actor):
+    """" by Tris", or "" when the ledger does not record who (tasks the ledger migration closed)."""
+    return f" {word} {name(actor)}" if actor else ""
+
+
+def doer(t):
+    return t.get("assignee") or t.get("runner")
+
+
+# ── reading: the published copy, never synced ────────────────────────────────
+
+class SpaceState:
+    def __init__(self, name_, events, log):
+        self.name, self.events = name_, sorted(events, key=L.order)
+        self.tasks = L.fold(self.events)[0]
+        self.claimed = {e["task"]: e["at"] for e in self.events if e["type"] == "claim"}
+        self.runs = sorted((e for e in log if e["type"] == "run"), key=lambda e: e["at"])
+
+
+def _files(space, rev, folder):
+    """{path: text} of a folder's .jsonl files at `rev` (None: the working tree)."""
+    if rev is None:
+        return {str(p.relative_to(space)): p.read_text() for p in sorted((space / folder).rglob("*.jsonl"))}
+    p = L.git(space, "ls-tree", "-r", "--name-only", rev, folder + "/", check=False)
+    return {n: L.at_rev(space, rev, n) or "" for n in p.stdout.split() if n.endswith(".jsonl")} \
+        if p.returncode == 0 else {}
+
+
+def _newest(local, published):
+    """Per file the longer copy (files only grow); a published copy that does not extend the local one loses."""
+    out = dict(published)
+    for n, text in local.items():
+        pub = out.get(n, "")
+        out[n] = pub if len(pub) > len(text) and pub.startswith(L.complete(text)) else text
+    return out
+
+
+def read_space(space, fetch=True):
+    space, rev = Path(space), None
+    if fetch and L.is_work_tree(space) and L.git(space, "remote", check=False).stdout.strip():
+        L.git(space, "fetch", "-q", "origin", check=False)  # moves only origin/main; nothing local changes
+        rev = "origin/main" if L.has(space, "origin/main") else None
+    events, log = [], []
+    for folder, need, into in (("ledger", L.LEDGER_FIELDS, events), ("log", L.LOG_FIELDS, log)):
+        local = _files(space, None, folder)
+        for n, text in sorted((_newest(local, _files(space, rev, folder)) if rev else local).items()):
+            into += L.parse(text, Path(n).stem if folder == "ledger" else Path(n).parent.name, need)[0]
+    return SpaceState(space.name, events, log)
+
+
+def read_all(root, fetch=True, reader=None):
+    """{space name: SpaceState, or the exception its read raised} for every space on the task ledger."""
+    out = {}
+    for p in spaces(root):
+        try:
+            out[p.name] = (reader or (lambda q: read_space(q, fetch)))(p)
+        except Exception as exc:  # noqa: BLE001 -- named, never skipped silently
+            out[p.name] = exc
+    return out
+
+
+def _split(states):
+    ok = {n: s for n, s in states.items() if not isinstance(s, Exception)}
+    return ok, {n: f"{type(s).__name__}: {s}"[:200] for n, s in states.items() if isinstance(s, Exception)}
+
+
+# ── the one check ─────────────────────────────────────────────────────────────
+
+def _why(st, tid):
+    """The runner's latest recorded reason for this task (held, failed), or ""."""
+    for e in reversed(st.runs):
+        for r in (e.get("data") or {}).get("tasks") or []:
+            if r.get("task") == tid and r.get("why"):
+                return str(r["why"])
+    return ""
+
+
+def findings(st, now, is_person):
+    out = []
+    for tid, t in sorted(st.tasks.items()):
+        who = doer(t)
+        if t["state"] not in OPEN or (who and is_person(who)):
+            continue  # closed, in review, or the owner's own list
+        if who and human_only(t):
+            out.append({"space": st.name, "id": tid, "title": t.get("title") or "", "assignee": who,
+                        "kind": "human_only", "detail": "cap table, equity and co-founder work never goes to an agent"})
+            continue
+        base = {"space": st.name, "id": tid, "title": t.get("title") or "", "assignee": who}
+        start, waiting = secs(t.get("scheduled")) or secs(t.get("created")), str(t.get("waiting_for") or "")
+        if waiting.startswith(GAVE_UP):
+            out.append({**base, "kind": "gave_up", "detail": waiting[:300]})
+        elif t.get("holder"):
+            claimed = secs(st.claimed.get(tid))
+            if claimed is not None and now - claimed > STUCK:
+                out.append({**base, "kind": "stuck", "detail": f"claimed {hours(now - claimed)} ago, not finished"})
+        elif t.get("attempt"):
+            out.append({**base, "kind": "held", "detail": f"held for a person: {_why(st, tid) or 'outcome unknown'}"[:300]})
+        elif t["state"] == "WAITING" or start is None or now - start <= GRACE:
+            continue  # waiting for a person, or not yet due
+        elif not who:
+            if "AI" in tags(t):
+                out.append({**base, "kind": "no_assignee", "detail": "no assignee: no runner will take it"})
+        else:
+            out.append({**base, "kind": "not_picked_up", "detail": f"due {hours(now - start)} ago, never picked up"})
+    last = {e["writer"]: e for e in st.runs}  # each runner's latest run record in this space
+    held = [e for _, e in sorted(last.items()) if (e.get("data") or {}).get("sat_out")
+            and str(e["data"].get("why_sat_out") or "").startswith(HELD_SPACE)]
+    if held:  # one finding per space: the runners on one host share its marker
+        out.append({"space": st.name, "id": "space", "kind": "space_held", "title": f"{st.name} held for a person",
+                    "assignee": ", ".join(L.actor(e["writer"]) for e in held), "detail": held[-1]["data"]["why_sat_out"][:300]})
+    return out
+
+
+def scan(states, *, now, is_person):
+    """(findings across every readable space, {space: why its read failed})."""
+    ok, errors = _split(states)
+    return [f for st in ok.values() for f in findings(st, now, is_person)], errors
+
+
+# ── telling: each finding once, and once more when it clears ─────────────────
+
+def _load(path):
+    try:
+        d = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _save(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    tmp.replace(path)
+
+
+def tell(found, *, state_path, send, limit=12):
+    """One alert for the new findings and one for those that cleared. {told, cleared, unsent}."""
+    told = _load(state_path).get("open") or {}
+    now = {f"{f['space']}/{f['id']}/{f['kind']}": f for f in found}
+    new, gone = [k for k in now if k not in told], [k for k in told if k not in now]
+    r = {"told": [], "cleared": [], "unsent": []}
+    if new:
+        by = {}
+        for k in new:
+            by[now[k]["kind"]] = by.get(now[k]["kind"], 0) + 1
+        lines = [f"⚠️ Delegation gaps: {len(new)} new ({', '.join(f'{n} {LABEL[k]}' for k, n in sorted(by.items()))})."]
+        lines += [f"- {now[k]['title'][:80]} [{now[k]['space']}, {now[k]['assignee'] or 'nobody'}]: "
+                  f"{now[k]['detail'][:160]}" for k in new[:limit]]
+        lines += [f"…and {len(new) - limit} more"] if len(new) > limit else []
+        if send("\n".join(lines)[:3400], "alerts"):
+            r["told"] = new
+            told.update({k: now[k]["title"] for k in new})
+        else:
+            r["unsent"] += new
+    if gone:
+        names = "; ".join(str(told[k])[:60] for k in gone[:10]) + ("…" if len(gone) > 10 else "")
+        if send(f"✅ Delegation gaps cleared: {len(gone)} ({names}).", "alerts"):
+            r["cleared"] = gone
+            for k in gone:
+                del told[k]
+        else:
+            r["unsent"] += gone
+    _save(state_path, {**_load(state_path), "open": told})
+    return r
+
+
+# ── the owner's requests (tasks carrying asked_by) ───────────────────────────
+
+def _confirmer(st, tid):
+    return next((e["writer"] for e in reversed(st.events) if e["task"] == tid and e["type"] == "set"
+                 and (e.get("data") or {}).get("state") == "DONE"), None)
+
+
+def request_stages(st, tid, t, now):
+    """(stage, line) a request has reached by `now`. Each stage is told once."""
+    created, waiting, worker = secs(t.get("created")), str(t.get("waiting_for") or ""), by("by", t.get("worker"))
+    out = [("has", f"🗂️ {name(doer(t))} has it")]
+    if t["state"] == "DONE":
+        out.append(("done", f"✅ Done{by('by', t.get('worker'))}{',' if t.get('worker') and _confirmer(st, tid) else ''}"
+                            f"{by('confirmed by', _confirmer(st, tid))}"))
+    elif t["state"] == "CANCELLED":
+        out.append(("cancelled", "❌ Not done: cancelled"))
+    elif t["state"] == "REVIEW":
+        out.append(("review", f"✅ Done{worker}, checked by its check" if t.get("check")
+                    else f"☑️ Done{worker}, not yet checked by someone else"))
+    elif waiting.startswith(GAVE_UP):
+        out.append(("gave_up", f"❌ Not done: {waiting[:200]}"))
+    elif waiting.startswith(APPROVAL):
+        out.append(("approval", "⏸ Not started: waiting for your approval (the agent made a plan)"))
+    elif t.get("attempt") and not t.get("holder"):
+        out.append(("held", f"⚠️ Held for a person: {_why(st, tid) or 'outcome unknown'}"))
+    elif not t.get("worker") and created is not None and now - created > GRACE:
+        out.append(("late_pickup", f"⏳ Not picked up {hours(now - created)} after you asked"))
+    failures = int(t.get("failures") or 0)
+    if failures and not waiting.startswith(GAVE_UP):
+        out.append((f"failed{failures}", f"↩️ Not done yet: attempt {failures} failed: {_why(st, tid) or 'no reason recorded'}"))
+    checked = t["state"] in ("DONE", "CANCELLED") or (t["state"] == "REVIEW" and t.get("check"))
+    if not checked and created is not None and now - created > 24 * H:
+        out.append(("late_check", "⚠️ 24 h and not checked by anyone other than the doer"))
+    return out
+
+
+def report_requests(states, *, now, state_path, send, assistant="your assistant"):
+    """Tell the owner each new stage of each request, in his own chat. {reported, unsent}."""
+    seen = _load(state_path).get("told") or {}
+    due = []
+    for st in _split(states)[0].values():
+        for tid, t in sorted(st.tasks.items()):
+            if t.get("asked_by"):
+                k = f"{st.name}/{tid}"
+                due += [(k, stage, f"{line}: {(t.get('title') or '')[:100]} [{st.name} {tid[:12]}]")
+                        for stage, line in request_stages(st, tid, t, now) if stage not in seen.get(k, [])]
+    if not due:
+        return {"reported": [], "unsent": []}
+    keys = sorted({k for k, _, _ in due})
+    if not send((f"Your requests to {assistant}:\n" + "\n".join(line for _, _, line in due))[:3400], "owner"):
+        return {"reported": [], "unsent": keys}
+    for k, stage, _ in due:
+        seen.setdefault(k, []).append(stage)
+    _save(state_path, {**_load(state_path), "told": seen})
+    return {"reported": keys, "unsent": []}
+
+
+# ── who has what, and the weekly outcome (the owner's ongoing test) ──────────
+
+def who(states, *, now, is_person):
+    rows = []
+    for st in _split(states)[0].values():
+        for tid, t in sorted(st.tasks.items()):
+            if t["state"] in OPEN and doer(t) and not is_person(doer(t)):
+                since = secs(st.claimed.get(tid)) if t.get("holder") else (
+                    secs(t.get("scheduled")) or secs(t.get("created")))
+                rows.append({"assignee": doer(t), "status": "claimed" if t.get("holder") else "waiting",
+                             "space": st.name, "id": tid, "title": t.get("title") or "", "since": since,
+                             "age": "?" if since is None else hours(now - since) if since <= now
+                             else f"due in {hours(since - now)}"})
+    return rows
+
+
+def who_text(rows, errors, held=(), per=8):
+    by = {}
+    for r in rows:
+        by.setdefault(r["assignee"], []).append(r)
+    lines = [f"⏸ {f['title']}: {f['detail']}" for f in held]
+    for w in sorted(by, key=lambda w: (-len(by[w]), w)):
+        mine = sorted(by[w], key=lambda r: (r["status"] != "claimed", -(r["since"] or 0)))
+        claimed = sum(r["status"] == "claimed" for r in mine)
+        lines.append(f"{w}: {len(mine)} open ({claimed} claimed, {len(mine) - claimed} waiting)")
+        lines += [f"  - {r['age'] if r['age'].startswith('due in') else r['status'] + ' ' + r['age']}: "
+                  f"{r['title'][:90]} [{r['space']} {r['id'][:12]}]" for r in mine[:per]]
+        lines += [f"  … and {len(mine) - per} more"] if len(mine) > per else []
+    lines += [] if rows else ["Nobody has open delegated work."]
+    lines += [f"{s} could not be read ({w[:120]}): its work is not in this list." for s, w in sorted(errors.items())]
+    return "\n".join(lines)
+
+
+def outcomes(states, *, now, is_person, days=7):
+    """Of the agents' work that could start between `days` days ago and one day ago: how much was finished,
+    closed by a person, given up, or is still open. No work is not a score of 100%."""
+    c = {"finished": 0, "closed": 0, "gave_up": 0, "open": 0}
+    for st in _split(states)[0].values():
+        for t in st.tasks.values():
+            start = secs(t.get("scheduled")) or secs(t.get("created"))
+            if not doer(t) or is_person(doer(t)) or start is None or not now - days * 86400 <= start <= now - 86400:
+                continue
+            c["finished" if t["state"] in ("REVIEW", "DONE") else "closed" if t["state"] == "CANCELLED"
+              else "gave_up" if str(t.get("waiting_for") or "").startswith(GAVE_UP) else "open"] += 1
+    total = sum(c.values())
+    return {**c, "total": total, "days": days, "share": (c["finished"] + c["closed"]) / total if total else None}
+
+
+def outcome_line(m):
+    if not m["total"]:
+        return f"delegations {m['days']}d: no delegated work had a day to run"
+    return (f"delegations {m['days']}d: {m['finished'] + m['closed']} of {m['total']} finished or closed by a person "
+            f"({round(100 * m['share'])}%); {m['gave_up']} given up, {m['open']} still open")
+
+
+# ── the canary: one fixed task a day, end to end (its own task runs without approval, owner 6 December) ──
+
+def canary_task(day):
+    out, n = f"0-inbox/delegation-canary-{day}.txt", 10 + int(day.replace("-", "")) % 17
+    return {"title": f"delegation canary {day}: write only the number of lines in this task's body into {out}",
+            "body": "\n".join(f"line {i}" for i in range(1, n + 1)), "output": out,
+            "check": f'test "$(tr -d "[:space:]" < {out})" = "{n}"'}
+
+
+def is_canary(t):
+    """The canary's own fixed task: the marker and exactly its title, body and check. Nothing else."""
+    m = re.fullmatch(r"delegation canary (\d{4}-\d{2}-\d{2}): .*", str(t.get("title") or ""))
+    return t.get("canary") is True and bool(m) and all(t.get(k) == v for k, v in canary_task(m.group(1)).items()
+                                                        if k != "output")
+
+
+def canary(space, *, writer, assignee, now, verdict_path, budget=CANARY_BUDGET):
+    """Judge the previous canary (confirm it DONE when another writer finished it), then seed today's."""
+    if not on(space):
+        print(f"canary: {Path(space).name} is not switched to this code; the old canary runs it")
+        return 0
+    space, prev, led = Path(space), _load(verdict_path), L.Ledger(Path(space), writer, clock=lambda: iso(now))
+
+    def verdict(v, **fields):
+        _save(verdict_path, {"verdict": v, "at": now, "iso": iso(now), **fields})
+        print(f"canary: {v}" + (f": {fields['detail']}" if fields.get("detail") else ""))
+
+    if prev.get("verdict") == "dispatched" and prev.get("item"):
+        t, age = L.state_of(space)[0].get(prev["item"]), now - float(prev.get("at") or 0)
+        state = t["state"] if t else "missing"
+        if state == "REVIEW" and L.actor(t.get("worker")) not in (None, L.actor(writer)):
+            led.set(t["id"], state="DONE")  # someone other than the doer confirms: no REVIEW pile-up
+            state = L.state_of(space)[0][t["id"]]["state"]
+        if state == "DONE":
+            verdict("completed", item=prev["item"], owner=t.get("worker"), detail=f"closed in under {hours(age)}")
+        elif age <= budget:
+            print(f"canary: the previous one is still {state} after {hours(age)}; nothing new seeded")
+            return 0
+        else:
+            verdict("failed", item=prev["item"], detail=f"still {state} after {hours(age)}; delegation did not close")
+            return 1
+    t = canary_task(iso(now)[:10])
+    tid = led.add(t["title"], state="NEXT", body=t["body"], check=t["check"], tags=["AI"], assignee=assignee,
+                  canary=True)
+    verdict("dispatched", item=tid, assignee=assignee, detail=f"awaiting {assignee}")
+    return 0
+
+
+# ── wake: due deferred tasks back to TODO (the nightly review's live part) ────
+
+def wake(space, *, writer, today, lanes_on=frozenset()):
+    led, woken = L.Ledger(Path(space), writer), []
+    for tid, t in sorted(L.state_of(space)[0].items()):
+        lane = prop(t, "PARK_INTENT")
+        why = None if t["state"] != "DEFERRED" else (
+            f"scheduled {t['scheduled'][:10]} reached" if t.get("scheduled") and t["scheduled"][:10] <= today
+            else f"lane {lane} switched back on" if lane and lane in lanes_on else None)
+        if why:
+            led.set(tid, state="TODO")
+            woken.append({"id": tid, "title": t.get("title"), "why": why})
+    return woken
+
+
+def wake_all(root, *, writer, today, lanes_on=frozenset()):
+    return sum(len(wake(p, writer=writer, today=today, lanes_on=lanes_on)) for p in spaces(root))
+
+
+def review(space, *, writer, judge, is_person, today):
+    """The nightly review's approvals (owner, 6 December, decided 5): complete, goal-aligned work another agent
+    made gets the reviewer's APPROVED_BY. Never its own, never a person's (already approved), never human-only."""
+    led, done, events = L.Ledger(Path(space), writer), [], L.load(space)[0]
+    made = {e["task"]: (e.get("data") or {}).get("author") if L.actor(e["writer"]) == "migration" else e["writer"]
+            for e in events if e["type"] == "create"}
+    for tid, t in sorted(L.fold(events)[0].items()):
+        maker = L.actor(str(made.get(tid) or ""))
+        if (t["state"] not in ("TODO", "NEXT") or not maker or maker == L.actor(writer) or is_person(maker)
+                or prop(t, "APPROVED_BY") or not prop(t, "SURFACE") or not prop(t, "DONE_WHEN") or human_only(t)):
+            continue
+        gate, score = judge(t)
+        if gate is None and score is not None and score >= APPROVE_AT:
+            led.set(tid, approved_by=f"{L.actor(writer)} (nightly review {today}, goal score {score:.1f})")
+            done.append({"id": tid, "title": t.get("title"), "score": score})
+    return done
+
+
+# ── the filing door: a delegation the chief of staff files ───────────────────
+
+def file(space, data, *, sender, host, agent_writer, is_person, listens, repo_of, people):
+    """(task id, None), or (None, why nothing was filed). `sender` comes from the chat gateway, never from the
+    model: a request the owner typed himself is filed under his own writer, so it is his approval (decided 1)."""
+    mine = bool(sender) and is_person(sender)
+    data = {k: v for k, v in data.items() if k in FILED and v not in (None, "")}
+    data.pop("asked_by", None)
+    if mine:
+        data["asked_by"] = sender
+    why = filing_problem(space, data, listens=listens, repo_of=repo_of, people=people)
+    if why:
+        return None, why
+    if data.get("check"):
+        data["check"] = clean_check(data["check"])
+    led = L.Ledger(Path(space), f"{sender}@{host}" if mine else agent_writer)
+    return led.add(data.pop("title"), state=data.pop("state", "TODO"), **data), None
+
+
+_COUNTED, _COMPARED = re.compile(r"(grep\s+(-\w*\s+)*-\w*c|wc\s+-l)"), re.compile(r"-(ge|gt|eq)\s+\"?\d")
+EXAMPLE = ("For example: test -s <file> && grep -qi '<a term the result must hold>' <file> "
+           "&& test $(grep -c '^- ' <file>) -ge 3")
+
+
+def clean_check(check):
+    """A check as a shell reads it: Winston's check of 7 November arrived HTML-escaped and could never pass."""
+    return html.unescape(str(check or "")).strip()
+
+
+def _words(s):
+    return set(re.findall(r"[a-z0-9]+", str(s).lower()))
+
+
+def _patterns(check):
+    """The pattern each grep or rg in a check looks for."""
+    try:
+        toks = list(shlex.shlex(check, posix=True, punctuation_chars=True))
+    except ValueError:
+        return []
+    out = []
+    for i, tok in enumerate(toks):
+        for j in range(i + 1, len(toks)) if tok in ("grep", "rg", "egrep") else ():
+            if toks[j] in ("&&", "||", "|", ";"):
+                break
+            if not toks[j].startswith("-") or (toks[j] in ("-e", "--regexp") and j + 1 < len(toks)):
+                out.append(toks[j] if not toks[j].startswith("-") else toks[j + 1])
+                break
+    return out
+
+
+def _trivial(pattern, known):
+    """Any note on the topic matches it: every word of some branch is a title word, a name, or a variant."""
+    near = lambda w: w in known or any(min(len(w), len(k)) >= 4 and (k.startswith(w) or w.startswith(k)) for k in known)
+    return any(not _words(b) or all(near(w) for w in _words(b)) for b in pattern.split("|"))
+
+
+def filing_problem(space, data, *, listens, repo_of, people):
+    """Why a delegation filed in `space` would never be done as asked, or None."""
+    gone = [k for k in ("title", "assignee") if not str(data.get(k) or "").strip()]
+    if gone:
+        return f"nothing was filed: the delegation has no {' or '.join(gone)}, so no agent would pick it up"
+    if human_only(data):
+        return "nothing was filed: cap table, equity and co-founder work is never given to an agent (decided 6 December)"
+    where = listens(data["assignee"])
+    repo = repo_of(Path(space)) if where else None
+    if where and repo and repo not in where:
+        return (f"{data['assignee']} does not listen in {Path(space).name} ({repo}); its runner reads "
+                f"{', '.join(where)}. File it there.")
+    if not data.get("asked_by"):
+        return None
+    check = clean_check(data.get("check"))
+    if not check:
+        return "an owner's request needs a `check`: a command that passes only when the result says what was asked. " \
+            + EXAMPLE
+    if "api.github.com" in check or "gh pr " in check:
+        return None
+    known = _words(data.get("title")) | _words(data["assignee"]) | {str(p).lower() for p in people}
+    strong = sum(not _trivial(p, known) for p in _patterns(check))
+    strong += len(_COMPARED.findall(check)) if _COUNTED.search(check) else 0
+    return None if strong >= 2 else ("the check would pass for any file on the topic, whatever it says. It needs "
+                                     "two tests of what the result must contain. " + EXAMPLE)
+
+
+# ── the host's roster and send routes (read lazily; tests pass their own) ────
+
+def _roster_is_person(actor):
+    try:
+        from actor_identity import principal_of
+        return (principal_of(L.actor(str(actor)))[1] or {}).get("kind") == "human"
+    except Exception:  # noqa: BLE001 -- an unknown name is not a person
+        return False
+
+
+def _assistant():
+    try:
+        import roster
+        cos = roster.by_role("chief of staff")
+        return roster.display(cos) if cos else "your assistant"
+    except Exception:  # noqa: BLE001 -- a heading is a courtesy
+        return "your assistant"
+
+
+def _send(text, to):
+    """Requests go to the owner's own chat with the chief of staff; gaps to the host's alert route (6 November)."""
+    import job_verify
+    if to == "alerts":
+        return bool(job_verify._send_command(text))
+    try:
+        return subprocess.run([sys.executable, str(job_verify.WINSTON_SEND)], input=text, capture_output=True,
+                              text=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def main(argv=None, send=None, is_person=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("cmd", choices=("check", "who", "outcomes", "canary", "review"))
+    ap.add_argument("--root", type=Path, default=Path.home() / "Data")
+    ap.add_argument("--state-dir", type=Path, default=STATE_DIR)
+    ap.add_argument("--no-fetch", action="store_true")
+    ap.add_argument("--dry-run", action="store_true", help="print what would be sent or written; record nothing")
+    ap.add_argument("--space", type=Path)
+    ap.add_argument("--assignee")
+    ap.add_argument("--writer")
+    a = ap.parse_args(argv)
+    is_person, now = is_person or _roster_is_person, time.time()
+    if a.cmd == "canary":
+        return canary(a.space, writer=a.writer or L.writer_here(), assignee=a.assignee, now=now,
+                      verdict_path=a.state_dir / "delegation-canary.json")
+    if a.cmd == "review":
+        try:
+            from priority_score import IntentGraph
+            graph, errors = IntentGraph.load(a.root), {}
+            lanes = {k for k, n in graph.nodes.items() if str(n.switch).strip().lower() == "on"}
+        except Exception as exc:  # noqa: BLE001 -- dated wakes still run; nothing is approved without the graph
+            graph, lanes, errors = None, frozenset(), {"intent graph": f"{type(exc).__name__}: {exc}"[:200]}
+        writer, today, woken, approved = a.writer or L.writer_here(), iso(now)[:10], 0, 0
+        woken = wake_all(a.root, writer=writer, today=today, lanes_on=lanes)
+        for p in spaces(a.root) if graph else ():
+            judge = lambda t, n=p.name: (graph.hard_gate(t.get("title") or "", tuple(tags(t))),
+                                         graph.score_10(t.get("title") or "", n, tuple(tags(t))))
+            approved += len(review(p, writer=writer, judge=judge, is_person=is_person, today=today))
+        print(json.dumps({"approved": approved, "errors": errors, "woken": woken}, sort_keys=True))
+        return 0
+    states = read_all(a.root, fetch=not a.no_fetch)
+    found, errors = scan(states, now=now, is_person=is_person)
+    if a.cmd == "who":
+        print(who_text(who(states, now=now, is_person=is_person), errors,
+                       held=[f for f in found if f["kind"] in ("held", "space_held")]))
+        return 1 if errors else 0
+    if a.cmd == "outcomes":
+        line = outcome_line(outcomes(states, now=now, is_person=is_person))
+        if not a.dry_run:
+            a.state_dir.mkdir(parents=True, exist_ok=True)
+            (a.state_dir / "delegation-outcome.txt").write_text(line + "\n")
+        print(line)
+        return 1 if errors else 0
+    state, send = a.state_dir / "delegation.json", send or _send
+    if a.dry_run:
+        tmp = Path(tempfile.mkdtemp()) / "delegation.json"
+        tmp.write_text(state.read_text() if state.exists() else "{}")
+        state, send = tmp, (lambda t, to: print(f"WOULD SEND ({to}):\n{t}") or True)
+    r = tell(found, state_path=state, send=send)
+    q = report_requests(states, now=now, state_path=state, send=send, assistant=_assistant())
+    print(json.dumps({"errors": errors, "gaps": len(found), "told": len(r["told"]), "cleared": len(r["cleared"]),
+                      "requests": len(q["reported"]), "unsent": len(r["unsent"]) + len(q["unsent"])}, sort_keys=True))
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

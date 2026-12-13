@@ -114,6 +114,10 @@ def cmd_run(args) -> int:
     import taskledger
 
     space = args.space.resolve()
+    from delegation import on
+    if on(space):  # the space switched to delegation.py (fat-loss step 11): its canary is the new one
+        print(f"canary: {space.name} runs on delegation.py; nothing seeded here")
+        return 0
     actor = this_actor()
 
     # RESOLVE THE PREVIOUS CANARY BEFORE SEEDING ANOTHER.

@@ -120,6 +120,9 @@ CANARY = re.compile(r"count the lines of (4-archive/delegation-canary/input-[0-9
 def is_canary(data):
     """The daily delegation canary's own task: the canary marker and exactly its fixed title and check. The marker
     on anything else approves nothing (owner, 6 December: the canary may run without a person's approval)."""
+    import delegation
+    if delegation.is_canary(data):  # the canary's form is defined once, in delegation.py (delegation DIP, section 5)
+        return True
     m = CANARY.fullmatch(str(data.get("title") or "")) if data.get("canary") is True else None
     if not m:
         return False
