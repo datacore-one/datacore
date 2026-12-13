@@ -304,7 +304,8 @@ def pause_reason(agent, path=None, names=None):
 def repository(space):
     """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
     without credentials or `.git`, else its own path."""
-    root = (git(space, "rev-list", "--max-parents=0", "HEAD") or "").split()
+    shallow = git(space, "rev-parse", "--is-shallow-repository") == "true"  # its first commit is only a boundary
+    root = [] if shallow else (git(space, "rev-list", "--max-parents=0", "HEAD") or "").split()
     if root:
         return "root:" + sorted(root)[0]
     url = git(space, "remote", "get-url", "origin")
