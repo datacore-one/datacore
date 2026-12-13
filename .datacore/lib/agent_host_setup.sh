@@ -112,10 +112,11 @@ CRON_LINES=()
 CRON_KEYS=()
 case "$PROFILE" in
   nightshift)
-    CRON_KEYS=(phase1-cycle bot-alive gate-check)
+    CRON_KEYS=(phase1-cycle bot-alive gate-check workspace-gc)
     CRON_LINES+=("15 * * * * DATACORE_ROOT=$HOME/Data $LIB/ledger_phase1_cycle.sh >> $STATE/phase1-cycle.log 2>&1")
     CRON_LINES+=("*/15 * * * * $LIB/unit_alive.sh datacore-telegram.service $STATE/${ACTOR}-bot.alive 2>>$STATE/${ACTOR}-bot.alive.err")
     CRON_LINES+=("40 8 * * * python3 $HOME/Data/.datacore/modules/nightshift/lib/gate_check.py >> $STATE/nightshift-gate.history 2>&1")
+    CRON_LINES+=("20 7 * * * $LIB/atomic_out.sh $STATE/workspace-gc.log -- python3 $LIB/agent_workspace_gc.py --apply")
     ;;
   openclaw)
     CRON_KEYS=(phase1-cycle job-verify)

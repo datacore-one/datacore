@@ -61,8 +61,9 @@ tests:
     needs: [module:mail]
     why: runs the mail module's task_creator
   - test: .datacore/lib/tests/test_promise_CAP_7_ai_needs_clarified_task.py
-    needs: [module:nightshift]
-    why: imports task_queue from the nightshift module
+    only: [test_automatic_capture_writes_no_ai_tag]
+    needs: [module:mail]
+    why: runs the mail module's task_creator (github and tab-capture ship in this repository)
   - test: .datacore/lib/tests/test_promise_SYN6_failure_says_why.py
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_sync.sh
@@ -550,10 +551,6 @@ tests:
     only: [test_the_shepherd_never_merges_even_a_perfect_low_risk_pr]
     needs: [module:nightshift]
     why: loads the nightshift module's merge_shepherd
-  - test: .datacore/lib/tests/test_promise_OPS10_jobs_never_set_aside_others_work.py
-    only: [test_the_overnight_rescue_loses_nothing_and_records_and_names_what_it_set_aside, test_a_rescue_that_cannot_be_pushed_keeps_the_branch_and_says_so, test_the_rescue_code_never_stashes_resets_the_tree_or_cleans]
-    needs: [module:nightshift]
-    why: loads the nightshift module's run.py and run_rescue.py
 
   # ---- ordinary tests that pin this install's own process drawings (INS-3, 2026-11-14) ----
   # The processes page draws one installation's machines, agents and spaces, so
@@ -596,12 +593,6 @@ tests:
       - test_quick_reference_points_at_the_same_place
     needs: [module:nightshift]
     why: imports market_phase_orchestrator from the nightshift module
-  - test: .datacore/lib/tests/test_disk_full_is_named.py
-    only:
-      - test_the_overnight_run_refuses_on_a_full_disk_and_says_so
-      - test_the_overnight_run_proceeds_when_there_is_room
-    needs: [module:nightshift]
-    why: loads the nightshift module's run.py
   - test: .datacore/lib/tests/test_autofix_wasted_repairs.py
     only:
       - test_another_host_never_writes_as_winston

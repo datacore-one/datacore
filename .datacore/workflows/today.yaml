@@ -17,9 +17,8 @@ phases:
     description: Parse habits.org for entries due today
 
   - name: nightshift-results
-    type: agent
-    invoke: nightshift-orchestrator
-    action: report
+    type: tool
+    invoke: datacore.nightshift.status
     description: Summarize overnight AI work
 
   - name: calendar-scan

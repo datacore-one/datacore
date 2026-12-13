@@ -616,6 +616,6 @@ module_hook_kinds:
 # them (agents.yaml); listed here so the registry names every family.
 lifecycle:
   run_by: .datacore/lib/hooks.py
-  used_by: [.datacore/modules/nightshift/lib/run.py]
+  used_by: []  # the old overnight runner, deleted 2026-12-07
   kinds: [pre_execution, post_execution, validation, error]
   declared_by: DIP-0016

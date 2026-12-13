@@ -676,9 +676,6 @@ module_commands:
     version: 1.0.0
     source: .datacore/modules/nightshift/commands/nightshift-status.md
     module: nightshift
-    invokes:
-    - agent: nightshift-orchestrator
-      when: status check
     related:
     - tomorrow
     - today

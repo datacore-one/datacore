@@ -17,11 +17,6 @@ phases:
     action: scan-and-queue
     description: Scan for :AI: tasks and prepare nightshift queue
 
-  - name: nightshift-queue
-    type: agent
-    invoke: queue-optimizer
-    description: Optimize and finalize overnight task queue
-
   - name: journal-update
     type: agent
     invoke: journal-coordinator

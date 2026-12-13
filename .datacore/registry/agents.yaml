@@ -989,7 +989,6 @@ agents:
       specs: []
     spawns: []
     can_be_called_by:
-    - queue-optimizer
     - gtd-inbox-processor
   failure-analyzer:
     description: Classifies task failures by pattern (transient, context, specification, capability)
@@ -1015,8 +1014,7 @@ agents:
       - DIP-0011
       specs: []
     spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
+    can_be_called_by: []
   user-analytics-generator:
     description: Generates periodic analytics reports from execution data and task metrics
     version: 1.0.0
@@ -1045,8 +1043,7 @@ agents:
       - DIP-0011
       specs: []
     spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
+    can_be_called_by: []
   tag-suggester:
     description: Suggests appropriate tags for tasks based on content
     version: 1.0.0
@@ -1504,8 +1501,7 @@ agents:
       - DIP-0016
       specs: []
     spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
+    can_be_called_by: []
 module_agents:
 
   # ── Daily-briefing section agents (2026-09-09) ─────────────────────────
@@ -1687,119 +1683,6 @@ module_agents:
     can_be_called_by:
     - start-trading
     - validate-trade
-  nightshift-orchestrator:
-    description: Core pipeline coordinator for overnight AI task execution
-    version: 1.0.0
-    source: .datacore/modules/nightshift/agents/nightshift-orchestrator.md
-    module: nightshift
-    skills:
-    - pipeline-orchestration
-    - task-routing
-    - execution-coordination
-    - consensus-building
-    triggers:
-      tags:
-      - ':AI:speculative:'
-      commands: []
-      schedules:
-      - overnight
-    reads:
-      required:
-      - org/nightshift.org
-      - .datacore/registry/agents.yaml
-      contextual: []
-    writes:
-    - 0-personal/journal/*.md
-    - org/next_actions.org
-    references:
-      dips:
-      - DIP-0011
-      specs: []
-    spawns:
-    - queue-optimizer
-    - context-enhancer
-    - ai-task-executor
-    - learning-extractor
-    - evaluator-user
-    - evaluator-critic
-    can_be_called_by: []
-  queue-optimizer:
-    description: Optimizes nightshift task queue ordering and priority
-    version: 1.0.0
-    source: .datacore/modules/nightshift/agents/queue-optimizer.md
-    module: nightshift
-    skills:
-    - queue-optimization
-    - priority-calculation
-    - dependency-ordering
-    triggers:
-      tags: []
-      commands: []
-    reads:
-      required:
-      - org/nightshift.org
-      contextual: []
-    writes: []
-    references:
-      dips:
-      - DIP-0011
-      specs: []
-    spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
-  context-enhancer:
-    description: Gathers and packages context for task execution
-    version: 1.0.0
-    source: .datacore/modules/nightshift/agents/context-enhancer.md
-    module: nightshift
-    skills:
-    - context-gathering
-    - knowledge-retrieval
-    - context-packaging
-    triggers:
-      tags: []
-      commands: []
-    reads:
-      required:
-      - .datacore/registry/agents.yaml
-      contextual:
-      - 'query: relevant context for task'
-    writes: []
-    references:
-      dips:
-      - DIP-0011
-      - DIP-0016
-      specs: []
-    spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
-  learning-extractor:
-    description: Extracts patterns and learnings from execution results
-    version: 1.0.0
-    source: .datacore/modules/nightshift/agents/learning-extractor.md
-    module: nightshift
-    skills:
-    - pattern-extraction
-    - learning-synthesis
-    - performance-analysis
-    triggers:
-      tags: []
-      commands: []
-    reads:
-      required:
-      - .datacore/learning/*.md
-      contextual: []
-    writes:
-    - .datacore/learning/patterns.md
-    - .datacore/learning/corrections.md
-    references:
-      dips:
-      - DIP-0011
-      - DIP-0016
-      specs: []
-    spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
   meeting-router:
     description: Routes meeting requests to appropriate processors
     version: 1.0.0
@@ -2059,8 +1942,7 @@ module_agents:
       dips: []
       specs: []
     spawns: []
-    can_be_called_by:
-    - nightshift-orchestrator
+    can_be_called_by: []
   data-storyteller:
     description: Transforms biomarker data into narrative insights and motivation
     version: 0.2.0
@@ -2246,7 +2128,6 @@ module_agents:
     spawns: []
     can_be_called_by:
     - ai-task-executor
-    - nightshift-orchestrator
   outbox-processor:
     description: Routes content from outbox to destinations (archive, delivery, publish)
     version: 1.0.0
@@ -2281,8 +2162,7 @@ module_agents:
       specs: []
     spawns:
     - archive-indexer
-    can_be_called_by:
-    - nightshift-orchestrator
+    can_be_called_by: []
   archive-indexer:
     description: Maintains searchable index in archive repos using datacortex embeddings
     version: 1.0.0
@@ -2319,7 +2199,6 @@ module_agents:
     spawns: []
     can_be_called_by:
     - outbox-processor
-    - nightshift-orchestrator
   comms-executor:
     description: Router agent for communications tasks - routes to specialized comms agents
     version: 1.0.0
@@ -2354,7 +2233,6 @@ module_agents:
     - calendar-manager
     can_be_called_by:
     - ai-task-executor
-    - nightshift-orchestrator
   brand-positioning-agent:
     description: Creates BrandScript, Tribe Profile, and voice guidelines using StoryBrand and Tribal Marketing
     version: 1.0.0
@@ -2557,7 +2435,6 @@ module_agents:
     spawns: []
     can_be_called_by:
     - comms-executor
-    - nightshift-orchestrator
   metrics-analyzer:
     description: Queries PostHog for campaign metrics, calculates conversion rates, generates reports
     version: 2.0.0
@@ -2582,7 +2459,6 @@ module_agents:
     spawns: []
     can_be_called_by:
     - comms-executor
-    - nightshift-orchestrator
   web3-adapter:
     description: Adapts content for Web3 channels — X, Farcaster, Telegram, Discord
     version: 2.0.0
@@ -2630,7 +2506,6 @@ module_agents:
     spawns: []
     can_be_called_by:
     - comms-executor
-    - nightshift-orchestrator
   github-responder:
     description: Responds to GitHub issues — auto-fixes simple issues via PR, proposes solutions for complex ones
     version: 0.1.0
@@ -2660,7 +2535,6 @@ module_agents:
     can_be_called_by:
       called_by:
       - ai-task-executor
-      - nightshift-orchestrator
   grant-writer:
     description: Drafts grant proposals for EU/NGI and similar funding programs
     version: 1.0.0
@@ -2928,7 +2802,6 @@ module_agents:
     - '[space]/journal/'
     spawns: []
     can_be_called_by:
-    - nightshift-orchestrator
     - ai-task-executor
     references:
       dips: []
@@ -2957,7 +2830,6 @@ module_agents:
     spawns:
     - knowledge-extractor
     can_be_called_by:
-    - nightshift-orchestrator
     - user
     references:
       dips: []
