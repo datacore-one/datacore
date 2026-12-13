@@ -259,7 +259,7 @@ def test_the_agent_executor_works_under_the_agents_name_with_the_commit_guard(mo
     assert seen["guard"] == "1"
 
 
-@pytest.mark.parametrize("name", ["hermes", "openclaw", "openclaw-gateway"])
+@pytest.mark.parametrize("name", ["hermes", "openclaw"])
 def test_the_other_agents_executors_are_offered_and_never_run_the_overnight_agents_work(name, tmp_path,
                                                                                        monkeypatch):
     assert name in R.EXECUTORS
@@ -293,3 +293,100 @@ def test_all_in_takes_every_space_on_the_task_ledger(tmp_path, monkeypatch):
                         {"stopped": None})
     R.main(["run", "--writer", TRIS, "--all-in", str(tmp_path), "--executor", "standin", "--offline"])
     assert [Path(s).name for s in got["spaces"]] == ["1-datacore", "2-plur"]
+
+
+# Review round 1 (independent review, 13 December) -----------------------------------------------------------
+
+class Reassign(Stand):
+    """While the first task runs, a person changes the next one (the sync pulls it in meanwhile)."""
+
+    def __init__(self, space, target, **fields):
+        super().__init__()
+        self.space, self.target, self.fields = space, target, fields
+
+    def __call__(self, task, plan_only, timeout):
+        if not self.calls:
+            L.Ledger(self.space, OWNER).set(self.target, **self.fields)
+        return super().__call__(task, plan_only, timeout)
+
+
+def test_a_task_handed_to_the_old_runner_during_the_run_is_not_run_by_another_agent(tmp_path):
+    work(tmp_path, "First", priority="A")
+    second = work(tmp_path, "Second", priority="B")
+    stand = Reassign(tmp_path, second, assignee="nightshift")
+    go([tmp_path], stand)
+    assert [c[0] for c in stand.calls] == ["First"]
+    assert state(tmp_path)[second]["state"] == "NEXT" and state(tmp_path)[second]["holder"] is None
+
+
+def test_work_renamed_to_cap_table_work_during_the_run_is_refused(tmp_path):
+    work(tmp_path, "First", priority="A")
+    second = work(tmp_path, "Second", priority="B")
+    stand = Reassign(tmp_path, second, title="Draft the cap table for the next round")
+    rec = go([tmp_path], stand)
+    assert [c[0] for c in stand.calls] == ["First"]
+    assert second in rec["refused"] and state(tmp_path)[second]["holder"] is None
+
+
+def test_the_chief_of_staffs_approval_does_not_approve_its_own_run(tmp_path, monkeypatch):
+    """Winston approving a task assigned to Winston is an agent approving its own work: plan only."""
+    monkeypatch.setattr(R, "chief_of_staff", lambda: "winston")
+    t = work(tmp_path, "Made by Tris for Winston", writer="tris@tris", assignee="winston")
+    L.Ledger(tmp_path, "winston@winston").set(t, approved_by="winston")
+    stand = Stand()
+    go([tmp_path], stand, writer="winston@winston")
+    assert stand.calls == [("Made by Tris for Winston", True)]
+    other = work(tmp_path, "Made by Tris for Data", writer="tris@tris", assignee="data")
+    L.Ledger(tmp_path, "winston@winston").set(other, approved_by="winston")
+    assert R.approved(L.load(tmp_path)[0], other, lambda a: a == "gregor", "data", "data@data")
+
+
+def test_an_scp_style_and_an_https_remote_are_one_repository(tmp_path):
+    a = _repo(tmp_path / "3-firm", "git@github.com:Example/firm-space.git")
+    b = _repo(tmp_path / "4-firm", "https://github.com/example/firm-space")
+    assert R.repository(a) == R.repository(b)
+
+
+def test_a_roster_that_cannot_be_read_refuses_rather_than_dropping_a_pause(tmp_path, monkeypatch):
+    bad = tmp_path / "principals.yaml"
+    bad.write_text("principals: [not, a, mapping]\n")
+    import actor_identity
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", bad)
+    assert R.pause_reason("data", tmp_path / "cos" / "policies.yaml").startswith("the pause control cannot be read")
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", tmp_path / "absent.yaml")
+    assert R.pause_reason("data", tmp_path / "cos" / "policies.yaml") == ""  # no roster: the actor's own name
+
+
+def test_a_stop_for_a_limit_or_an_unreadable_control_is_a_failed_run(tmp_path, monkeypatch):
+    """The overnight agent's status line comes from the exit code: a usage block must not read as OK."""
+    space = tmp_path / "s"
+    space.mkdir()
+    for stopped, code in (("usage limit", 3), ("waiting after a usage limit or a login failure: x", 3),
+                          ("the pause control cannot be read (x)", 3), ("paused by the owner until resumed", 0),
+                          (None, 0)):
+        monkeypatch.setattr(R, "run", lambda *a, stopped=stopped, **kw: {"stopped": stopped})
+        assert R.main(["run", "--writer", "nightshift@dayshift", "--space", str(space), "--executor", "standin",
+                       "--offline"]) == code, stopped
+
+
+def test_a_failed_check_after_a_real_run_also_ends_the_wait(tmp_path):
+    claim_backoff.record_failure("tris", "usage limit", now=__import__("datetime").datetime(2000, 1, 1,
+                                 tzinfo=__import__("datetime").timezone.utc))
+    work(tmp_path, "First", check="false")
+    go([tmp_path], Stand())
+    assert not claim_backoff.probing("tris")
+
+
+def test_another_agent_with_the_overnight_executor_still_takes_nothing_unassigned(tmp_path, monkeypatch):
+    got = {}
+    monkeypatch.setattr(R, "run", lambda spaces, writer, execute, **kw: got.update(kw) or {"stopped": None})
+    space = tmp_path / "s"
+    space.mkdir()
+    R.main(["run", "--writer", TRIS, "--space", str(space), "--executor", "standin", "--offline"])
+    assert got["overnight"] is False
+
+
+def test_the_gateway_route_is_not_offered_it_cannot_carry_the_commit_guard():
+    """OpenClaw's gateway runs the agent's tools in its own server process: NIGHTSHIFT_RUN never reaches a commit
+    the agent makes. Data runs through `openclaw agent exec`, a child of the runner."""
+    assert "openclaw-gateway" not in R.EXECUTORS and "openclaw" in R.EXECUTORS
