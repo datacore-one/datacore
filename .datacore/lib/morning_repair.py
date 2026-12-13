@@ -448,7 +448,7 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
                 tid, state="TODO", reopen=True, assignee=f["assignee"], body=body,
                 reopened=datetime.now(timezone.utc).date().isoformat(),
                 reopened_after=_actor(closed[-1].get("worker")) or None,
-                **{k: None for k in ("failures", "plan", "waiting_for", "attempt", "closed_note")})
+                **{k: None for k in ("failures", "plan", "waiting_for", "attempt", "closed_reason", "resolution")})
         except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
             f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
             return ""

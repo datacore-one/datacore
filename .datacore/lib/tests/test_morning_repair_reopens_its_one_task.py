@@ -113,11 +113,12 @@ def test_a_reopened_task_starts_without_its_old_run(tmp_path, monkeypatch):
     tris.set(keyed, failures=2, plan="old plan", attempt="r1", waiting_for="x")
     tris.set(keyed, state="REVIEW")
     tris.release(keyed)
-    taskledger.Ledger(space, "gregor@mac").set(keyed, state="DONE")
+    # the sweep writes closed_reason, the job check writes resolution (review round 4)
+    taskledger.Ledger(space, "gregor@mac").set(keyed, state="DONE", closed_reason="check passed", resolution="fixed")
     M.sweep()
     t = {x["id"]: x for x in _tasks(space)}[keyed]
     assert t["state"] == "TODO"
-    assert not any(t.get(k) for k in ("failures", "plan", "attempt", "waiting_for")), t
+    assert not any(t.get(k) for k in ("failures", "plan", "attempt", "waiting_for", "closed_reason", "resolution")), t
     assert t.get("reopened"), "the task records that it was reopened"
 
 
