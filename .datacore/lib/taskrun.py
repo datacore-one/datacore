@@ -450,6 +450,8 @@ def print_view(space, agent, today):
 def one_locked(space, *args, **kwargs):
     """One task, holding the space's sync lock while it runs: no sync writes the checkout meanwhile (DIP-0051)."""
     import gitsync
+    if not gitsync.out(space, "rev-parse", "--git-common-dir"):  # not a git checkout: no sync to keep out
+        return one(space, *args, **kwargs)
     with gitsync.lock(space, wait=600):
         return one(space, *args, **kwargs)
 

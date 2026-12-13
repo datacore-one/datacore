@@ -34,6 +34,7 @@ processes passes without ever exercising it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -492,7 +493,8 @@ def _repo_lock(space: Path):
     # Retain the existing lock name/inode for cooperating callers. Opening a
     # lock never truncates it or follows an alias; contention has a deadline.
     import gitsync  # the one door owns the lock (DIP-0051): every syncer on this host also takes it
-    with file_lock(lock, lock_path=lock, timeout=_REPO_LOCK_TIMEOUT), gitsync.lock(Path(space), _REPO_LOCK_TIMEOUT):
+    door = gitsync.lock(Path(space), _REPO_LOCK_TIMEOUT) if gitsync.out(space, "rev-parse", "--git-common-dir") else contextlib.nullcontext()
+    with file_lock(lock, lock_path=lock, timeout=_REPO_LOCK_TIMEOUT), door:
         held.add(lock)
         try:
             yield
@@ -1478,6 +1480,8 @@ def sync_outcomes(root: Path, only: str | None = None,
         if not (path / ".git").exists():
             continue
         cat = str(entry.get("category") or "")
+        if cat == "code" and not include_code:
+            continue
         gone = _through_gitsync(path, root, cat)
         if gone is not None:
             if cat != "code" or include_code:

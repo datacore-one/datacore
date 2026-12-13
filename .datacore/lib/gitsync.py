@@ -9,7 +9,7 @@ Spaces and agents' own repositories: commit what is safe, fetch, merge (never re
 race. Code repositories: take updates only, when safe; never commit or push. One lock per repository per
 machine, in its git folder; the operating system releases it when the process dies.
 """
-import argparse, fcntl, hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import argparse, fcntl, hashlib, json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, threading, time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +22,8 @@ WHOLE_LINES = re.compile(r"^(ledger/[^/]+|log/.+)\.jsonl$")
 NET = {"GIT_SSH_COMMAND": "ssh -o ConnectTimeout=5 -o BatchMode=yes", "GIT_TERMINAL_PROMPT": "0",
        "GIT_LITERAL_PATHSPECS": "1"}  # a file named [a].md is that file, not a pattern
 CALM = {"synced", "current", "busy"}  # every other state is reported, once
+NETWORK = ("could not resolve", "timed out", "connection refused", "network is unreachable", "no route to host",
+           "connection reset", "connection closed", "temporary failure", "could not connect", "unable to access")
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
 MARKER = Path(".datacore") / "sync-phase"  # says `gitsync` in a space, or in the root for code repositories
@@ -49,7 +51,10 @@ def names(repo, *args):
 
 
 def lock_file(repo):
-    return Path(out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "datacore-sync.lock"
+    common = out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        raise RuntimeError(f"{repo} is not a git repository")
+    return Path(common) / "datacore-sync.lock"
 
 
 def held(repo):
@@ -99,7 +104,8 @@ def network_reason(err):
         return "remote repository missing"
     lines = [l.strip() for l in (err or "").splitlines() if l.strip()]
     said = next((l for l in lines if l.startswith(("fatal:", "error:"))), lines[-1] if lines else "")
-    return "offline: " + re.sub(r"(://)[^/@\s]*@", r"\1***@", said)[:200]
+    said = re.sub(r"(://)[^/@\s]*@", r"\1***@", " ".join(lines[-3:]) if "hook" in e else said)[:200]
+    return ("offline: " if any(n in e for n in NETWORK) else "refused: ") + said  # review 1: a hook is not offline
 
 
 def is_offline(err):
@@ -163,7 +169,10 @@ def hold(repo, xy, path):
     if p.is_file():
         if p.stat().st_size >= MAX_BYTES:
             return "too large to share (50 MB or more)"
-        data = p.read_bytes()
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            return f"cannot be read here ({exc.strerror})"
         if re.search(rb"^<{7}( |$)", data, re.M) and re.search(rb"^>{7}( |$)", data, re.M):
             return "conflict markers"
     return ""
@@ -262,6 +271,7 @@ def settle(repo, path, file_task):
                 for f, d in zip(files, (ours, base, theirs)):
                     f.write_bytes(d)
                 merged, how = git(repo, "merge-file", "-p", "--union", *map(str, files), data=b"").stdout, "both sides kept"
+                person = person and not WHOLE_LINES.match(path)  # appended lines, both kept: nothing to check
     elif 1 in stages and (2 in stages or 3 in stages):
         merged, how = blob(repo, stages.get(2) or stages[3]), "kept the surviving edit"
     else:
@@ -353,6 +363,16 @@ def joined(repo, now, ours, theirs):
     return r.stdout if r.returncode == 0 else now
 
 
+def live_merge(repo, path, seen, ours, theirs):
+    """A file a writer changed during the sync: the inbox rule for an inbox (review 1), else both sides."""
+    if Path(path).name == "inbox.org" and None not in (ours, theirs):
+        with suppress(UnicodeDecodeError):
+            m = inbox_merge(ours.decode(), seen.decode(), theirs.decode())
+            if m is not None:
+                return m.encode()
+    return joined(repo, seen, ours, theirs)
+
+
 def current(live):
     return os.readlink(live).encode() if live.is_symlink() else live.read_bytes() if live.is_file() else None
 
@@ -420,7 +440,7 @@ def adopt(repo, old, new):
             continue  # one side removed the file, the other still has it here: the live file stays
         if ours == theirs is None:
             continue  # a submodule pointer: no file to move
-        data = theirs if seen in (ours, theirs) else seen if path.endswith(".json") else joined(repo, seen, ours, theirs)
+        data = theirs if seen in (ours, theirs) else seen if path.endswith(".json") else live_merge(repo, path, seen, ours, theirs)
         swap(live, mode, data, aside / str(n))
         if seen is not None:
             one = [(live, aside / str(n), seen)]
@@ -514,8 +534,8 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
         loss = incoming_loss(repo, branch)
         if loss:  # requirement 5: the hold says which command clears it
             return result(repo, "blocked", f"incoming loss held for a person: {loss}; after checking, take it with: "
-                          f"git -C {repo} merge origin/{branch} && python3 {LIB / 'gitsync.py'} run --repo "
-                          f"{Path(repo).name}", notes)
+                          f"git -C {shlex.quote(str(repo))} merge origin/{branch} && python3 "
+                          f"{shlex.quote(str(LIB / 'gitsync.py'))} run --repo {shlex.quote(str(repo))}", notes)
         if git(repo, "merge-base", "--is-ancestor", f"origin/{branch}", "HEAD").returncode:
             new, more = merged_commit(repo, f"origin/{branch}", file_task, resolve_ledger, branch)
             notes += more
@@ -533,6 +553,13 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
     return result(repo, "blocked", f"the push was refused {ATTEMPTS} times", notes)
 
 
+def own_writer():
+    try:
+        return ledger_module().writer_here()
+    except Exception:  # noqa: BLE001 -- no declared writer: only files the remote already has go out
+        return ""
+
+
 def push_ledger(repo, branch):
     """The task ledger goes out even when the rest is held (requirement 2): one commit on origin's branch with
     every ledger and log file that grew here by whole lines (one writer each, so they cannot conflict). The
@@ -542,11 +569,14 @@ def push_ledger(repo, branch):
         if git(repo, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/{target}").returncode \
                 or git(repo, "rev-parse", "--verify", "-q", target).returncode:
             return []
-        rows = []
+        rows, me = [], own_writer()
         for path in sorted({p for p in names(repo, "ls-files")} | {p for _, p in status(repo)}):
             f = Path(repo) / path
             if not WHOLE_LINES.match(path) or f.is_symlink() or not f.is_file():
                 continue
+            if git(repo, "cat-file", "-e", f"{target}:{path}").returncode and not (
+                    me and (path == f"ledger/{me}.jsonl" or path.startswith(f"log/{me}/"))):
+                continue  # review 1: a file the remote no longer has comes back only as this machine's own
             sha = grown(repo, path, target)
             if sha and sha != out(repo, "rev-parse", "-q", "--verify", f"{target}:{path}"):
                 rows.append(f"100644 {sha}\t{path}\0")
@@ -673,6 +703,8 @@ def sync_repo(repo, category, *, online=True, wait=120.0, file_task=None, resolv
             return r
     except Busy:
         return result(repo, "busy", "another sync of this repository is running")
+    except Exception as exc:  # noqa: BLE001 -- review 1: a crash is this repository's block, never the caller's
+        return result(repo, "blocked", f"crashed: {type(exc).__name__}: {exc}"[:240])
 
 
 def registry(root):
@@ -707,8 +739,8 @@ def send_alert(text):
     """Through this machine's alert route, the one the job check uses ($DATACORE_ALERT_COMMAND, else
     `command:` in ~/.datacore/alerts.yaml)."""
     sys.path.append(str(LIB))  # last, so a copy elsewhere never shadows the live helper
-    from job_verify import _send_command
-    return _send_command(text)
+    import job_verify as J
+    return J._send_command(text) if J._alert_command() else J._send_telegram(text)  # review 1: as the job check
 
 
 def report(results, state_dir=None, now=None, partial=False):
@@ -718,6 +750,12 @@ def report(results, state_dir=None, now=None, partial=False):
     only) keeps what it knows of the others."""
     now, state_dir = now or datetime.now(timezone.utc), Path(state_dir or globals()["state_dir"]())
     state_dir.mkdir(parents=True, exist_ok=True)
+    with open(state_dir / "sync-report.lock", "a") as held_lock:  # review 1: syncs on one machine report at once
+        fcntl.flock(held_lock, fcntl.LOCK_EX)
+        return _report(results, state_dir, now, partial)
+
+
+def _report(results, state_dir, now, partial):
     f = state_dir / "sync-reported.json"  # each line reported, with the time it was last alerted
     try:
         old = dict(json.loads(f.read_text()))
@@ -735,7 +773,8 @@ def report(results, state_dir=None, now=None, partial=False):
            and (not seen[l] or now - datetime.fromisoformat(seen[l]) >= ALERT_AGAIN)]
     if due and send_alert(f"Sync on {socket.gethostname().split('.')[0]} needs a person:\n" + "\n".join(due)):
         seen.update(dict.fromkeys(due, now.isoformat()))
-    f.write_text(json.dumps(seen, indent=1, sort_keys=True))
+    f.with_suffix(".tmp").write_text(json.dumps(seen, indent=1, sort_keys=True))
+    f.with_suffix(".tmp").replace(f)
     (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(seen)))  # for this machine's agent
     if partial:
         return
@@ -766,7 +805,7 @@ def run(root, names=(), also=(), online=True, state_dir=None, person=False):
             except Exception as exc:  # noqa: BLE001 -- one repository's crash is its own block
                 results.append(result(path, "blocked", f"crashed: {type(exc).__name__}: {exc}"[:240]))
     finally:
-        report(results, state_dir)
+        report(results, state_dir, partial=bool(names))
     return 1 if any(r["state"] == "blocked" for r in results) else 0
 
 

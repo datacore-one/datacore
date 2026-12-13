@@ -122,3 +122,63 @@ def test_both_doors_start_from_one_snapshot_even_when_the_space_moves_meanwhile(
     monkeypatch.setattr(C, "old_door", old_then_live_moves)
     out = C.compare_space(space, tmp_path / "work")
     assert out["unexplained"] == [], out
+
+
+@pytest.mark.skipif(subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0, reason="needs git-lfs")
+def test_plain_files_the_attributes_send_to_large_file_storage_are_not_a_difference(tmp_path, monkeypatch):
+    # Seen on the Mac's forge and fds spaces (13 December): files committed as plain files before their
+    # .gitattributes sent them to large-file storage. The copy's fresh checkout re-reads them, so the one door
+    # committed them as pointers; the live checkout does not list them as changed, so the live door would not.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    for k, v in (("process", "git-lfs filter-process"), ("required", "true"), ("clean", "git-lfs clean -- %f"),
+                 ("smudge", "git-lfs smudge -- %f")):
+        subprocess.run(["git", "config", "--global", f"filter.lfs.{k}", v], check=True)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "w@mac")
+    origin, a = make_origin(tmp_path, files={f"art/p{i}.png": f"\x89PNG plain {i}\x00" for i in range(3)})
+    import time
+    time.sleep(1.1)  # as on a real host: the index was written well after the files, so git trusts their stat
+    git(a, "update-index", "--really-refresh")
+    write(a, ".gitattributes", "*.png filter=lfs diff=lfs merge=lfs -text\n")
+    git(a, "add", ".gitattributes")
+    git(a, "commit", "-q", "-m", "attributes")
+    with monkeypatch.context() as m:
+        m.setenv("GIT_LFS_SKIP_PUSH", "1")
+        git(a, "push", "-q", "origin", "main")
+    assert git(a, "status", "--porcelain") == ""
+    out = C.compare_space(a, tmp_path / "work")
+    assert out["unexplained"] == [] and not any(d["path"].startswith("art/") for d in out["differences"]), out
+
+
+
+def test_review1_a_comparison_that_could_not_run_alerts_and_leaves_the_switch_on(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", f"cat >> {tmp_path / 'alerts.txt'}")
+    monkeypatch.setattr(C, "compare_space", lambda s, w: 1 / 0)
+    assert C.daily(r) == 0
+    assert not (st / "gitsync-off").exists()
+    assert "could not" in (tmp_path / "alerts.txt").read_text()
+
+
+def test_review1_the_off_switch_is_alerted(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", f"cat >> {tmp_path / 'alerts.txt'}")
+    monkeypatch.setattr(C, "compare_space", lambda s, w: {"space": str(s), "differences": [], "unexplained": [{"path": "x"}]})
+    assert C.daily(r) == 1
+    assert "switched back" in (tmp_path / "alerts.txt").read_text()
+
+
+def test_review1_a_published_file_that_is_not_the_live_files_content_is_unexplained(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    write(space, "journal/today.md", "session\n")
+    real = C.new_door
+
+    def door_that_changes_it(copy, state):
+        write(copy, "journal/today.md", "something else\n")
+        return real(copy, state)
+    monkeypatch.setattr(C, "new_door", door_that_changes_it)
+    out = C.compare_space(space, tmp_path / "work")
+    assert [d["path"] for d in out["unexplained"]] == ["journal/today.md"], out

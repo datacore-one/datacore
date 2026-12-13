@@ -150,3 +150,42 @@ def test_a_partial_report_keeps_the_other_repositories_alert_record(tmp_path, mo
     gitsync.report([b("one"), b("two")], st)
     assert (tmp_path / "alerts.txt").read_text().count("two:") == 1, "two was not forgotten by a partial report"
     assert json.loads((st / "sync-reported.json").read_text()).keys() >= {"BLOCKED two: on branch x, not main"}
+
+
+
+def test_review1_the_old_cycle_finds_a_space_busy_while_a_task_runs_and_that_is_not_a_failure(root, monkeypatch, tmp_path):
+    import taskledger
+    from tests.test_gitsync import hold_in_another_process
+    r, space, origin = root
+    (tmp_path / "state").mkdir(exist_ok=True)
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    (tmp_path / "state" / "gitsync-off").write_text("off\n")  # the old path
+    import time
+    holder = hold_in_another_process(space)
+    try:
+        t0 = time.monotonic()
+        out = taskledger.cycle(space, wait=0.3)
+        took = time.monotonic() - t0
+    finally:
+        holder.kill()
+        holder.wait()
+    assert took < 10, "it waited for the running task instead of saying busy"
+    assert out["refused"] == "" and out["problems"] == [], out
+
+
+def test_review1_sync_outcomes_without_code_leaves_code_repositories_alone(root, monkeypatch):
+    import ledger_transport as T
+    r, space, origin = root
+    (r / ".datacore").mkdir(exist_ok=True)
+    (r / ".datacore" / "sync-phase").write_text("gitsync\n")
+    code_origin, code = make_origin(r.parent, name="mod")
+    mod = r / ".datacore" / "modules" / "mod"
+    mod.parent.mkdir(parents=True)
+    code.rename(mod)
+    reg = r / ".datacore" / "registry"
+    reg.mkdir(parents=True)
+    (reg / "repositories.yaml").write_text("repositories:\n  .datacore/modules/mod:\n    category: code\n    repo: mod\n")
+    called = []
+    monkeypatch.setattr(gitsync, "sync_repo", lambda *a, **k: called.append(a) or gitsync.result(a[0], "current"))
+    T.sync_outcomes(r, include_code=False)
+    assert called == []

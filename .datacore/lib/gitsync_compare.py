@@ -11,7 +11,7 @@ door on the other. What each published is compared path by path. A difference ou
 unexplained; the daily run then writes this machine's off switch, so every door here goes back to the old
 code until a person removes it (owner, 13 December 2026). The live space and its remote are only read.
 """
-import argparse, json, os, shutil, socket, subprocess, sys
+import argparse, json, os, shutil, socket, subprocess, sys, time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,7 +72,15 @@ def copy_of(space, work, side, branch, tip):
     sh("git", "-C", str(remote), "update-ref", f"refs/heads/{branch}", tip, check=True)
     sh("git", "clone", "-q", "--shared", "--no-checkout", str(space), str(copy), check=True)
     head, here = G.out(space, "rev-parse", "HEAD"), G.out(space, "symbolic-ref", "-q", "--short", "HEAD")
+    # Checked out as stored, then trusted as the live index trusts its files: a file committed before the
+    # attributes sent it to large-file storage is unchanged there, and must not look changed here.
+    plain = copy / ".git" / "info" / "attributes"
+    plain.parent.mkdir(parents=True, exist_ok=True)
+    plain.write_text("* -filter -text\n")
     sh("git", "-C", str(copy), "checkout", "-q", *(["-B", here] if here else ["--detach"]), head, check=True)
+    time.sleep(1.01)  # past the index's second, so git trusts the files' stat from now on
+    sh("git", "-C", str(copy), "update-index", "-q", "--really-refresh")
+    plain.unlink()
     sh("git", "-C", str(copy), "remote", "set-url", "origin", str(remote), check=True)
     sh("git", "-C", str(copy), "fetch", "-q", "origin", check=True)
     for _, path in G.status(space):  # the uncommitted and untracked files, as they are
@@ -86,12 +94,13 @@ def copy_of(space, work, side, branch, tip):
     return copy, remote
 
 
-def classify(path, before, old, new, ro, rn):
+def classify(path, before, old, new, ro, rn, live):
+    """The registry class of one difference, or None. `live` is the object of the live space's own file."""
     if rn["state"] == "blocked" and rn["why"].startswith("incoming loss held"):
         return "loss-held"
     if new == before and any(path in n for n in rn["notes"]):
         return "held-by-a-rule"
-    if old == before and not path.startswith(LEDGER):
+    if old == before and not path.startswith(LEDGER) and new == live:  # exactly the live file (review 1)
         return "spaces-straight-to-main"
     if old == before and ro["state"] == "refused":
         return "old-cycle-refused"
@@ -110,9 +119,7 @@ def compare_space(space, work):
         tip = G.out(space, "rev-parse", "-q", "--verify", f"origin/{branch}") or G.out(space, "rev-parse", "HEAD")
         res, tips = {}, {}
         copy_of(space, work, "old", branch, tip)  # one snapshot: the live space may move while the doors run
-        for part in ("new", "new.git"):
-            shutil.copytree(work / part.replace("new", "old"), work / part, symlinks=True)
-        sh("git", "-C", str(work / "new"), "remote", "set-url", "origin", str(work / "new.git"), check=True)
+        copy_of(work / "old", work, "new", branch, tip)
         for side, door in (("old", old_door), ("new", new_door)):
             res[side] = door(work / side, work / f"{side}-state")
             tips[side] = G.out(work / f"{side}.git", "rev-parse", branch)
@@ -123,7 +130,8 @@ def compare_space(space, work):
             before, old, new = (G.out(work / "old.git", "rev-parse", "-q", "--verify", f"{tip}:{p}"),
                                 blob("old", p), blob("new", p))
             if old != new:
-                diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"]),
+                live = G.out(space, "hash-object", f"--path={p}", "--", str(space / p)) if (space / p).is_file() else ""
+                diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live),
                               "old": "published" if old != before else "not published",
                               "new": "published" if new != before else "not published"})
         if res["new"]["state"] == "blocked" and not res["new"]["why"].startswith("incoming loss held") \
@@ -147,12 +155,13 @@ def run(root, only=(), out=None):
     for d in spaces(root, only):
         try:
             results.append(compare_space(d, st / "gitsync-compare" / "work"))
-        except Exception as exc:  # noqa: BLE001 -- a space that cannot be compared is an unexplained difference
-            results.append({"space": str(d), "differences": [], "unexplained": [
-                {"path": "(the comparison)", "class": None, "why": f"{type(exc).__name__}: {exc}"[:300]}]})
+        except Exception as exc:  # noqa: BLE001 -- could not compare is not a difference: reported (review 1)
+            results.append({"space": str(d), "differences": [], "unexplained": [],
+                            "failed": f"{type(exc).__name__}: {exc}"[:300]})
     now = datetime.now(timezone.utc)
     doc = {"host": socket.gethostname().split(".")[0], "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-           "unexplained": sum(len(r["unexplained"]) for r in results), "explained": EXPLAINED, "spaces": results}
+           "unexplained": sum(len(r["unexplained"]) for r in results), "explained": EXPLAINED, "spaces": results,
+           "failed": [f"{Path(r['space']).name}: {r['failed']}" for r in results if r.get("failed")]}
     out = Path(out or st / "gitsync-compare" / f"{now.strftime('%Y-%m-%dT%H%M%SZ')}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, indent=1, default=str))
@@ -167,12 +176,18 @@ def daily(root=None):
     if out.exists():
         return 0
     doc, out = run(root, out=out)
+    said = []
     if doc["unexplained"]:
         G.off_here().write_text(f"{doc['at']}: {doc['unexplained']} unexplained difference(s), see {out}\n")
-        print(f"gitsync comparison: {doc['unexplained']} unexplained difference(s); this machine is switched "
-              f"back to the old sync ({G.off_here()}); see {out}")
-        return 1
-    return 0
+        said.append(f"{doc['unexplained']} unexplained difference(s): this machine is switched back to the old sync "
+                    f"until a person removes {G.off_here()}; see {out}")
+    if doc["failed"]:
+        said.append(f"the comparison could not run for {'; '.join(doc['failed'])} (the switch is unchanged)")
+    if said:  # review 1: never silent
+        text = f"Sync comparison on {doc['host']}: " + " / ".join(said)
+        print(text)
+        G.send_alert(text)
+    return 1 if doc["unexplained"] else 0
 
 
 def main(argv=None):

@@ -587,15 +587,18 @@ def cycle(repo, online=True, writer=None, wait=120.0):
     why = safe_to_sync(repo, online)
     if why:
         return {"synced": [], "refused": why, "problems": [], "warnings": stale}
-    with _repo_lock(repo):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
-        writers = changed_writers(repo)
-        problems = []
-        for w in writers:  # every writer that changed here commits its own files first
-            problems += commit_own(repo, w)["refused"]
-        # Then one merge and push, without setting anything aside: a writer that appended after the list was
-        # taken keeps its lines where they are, and the next cycle commits them.
-        r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
-        problems += r["problems"] + r["refused"]
+    try:
+        with _repo_lock(repo, wait):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
+            writers = changed_writers(repo)
+            problems = []
+            for w in writers:  # every writer that changed here commits its own files first
+                problems += commit_own(repo, w)["refused"]
+            # Then one merge and push, without setting anything aside: a writer that appended after the list was
+            # taken keeps its lines where they are, and the next cycle commits them.
+            r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
+            problems += r["problems"] + r["refused"]
+    except _gitsync().Busy:  # a running task or another sync holds the space: it is synced after (review 1)
+        return {"synced": [], "refused": "", "problems": [], "warnings": stale + ["busy: another sync or a running task holds this space"]}
     # The old-ledger writes are a warning: a problem would stop the print and the night's run (verification).
     return {"synced": writers, "refused": "", "problems": problems, "warnings": stale}
 
@@ -615,9 +618,9 @@ def through_gitsync(repo, online=True, wait=120.0):
             "warnings": [f"{r['state']}: {r['why']}"] * (r["state"] not in G.CALM) + r["notes"]}
 
 
-def _repo_lock(repo):
+def _repo_lock(repo, wait=120.0):
     """The one sync lock per repository on this host (gitsync.lock): every syncer and the overnight run take it."""
-    return _gitsync().lock(Path(repo))
+    return _gitsync().lock(Path(repo), wait)
 
 
 def commit_own(repo, writer, result=None):

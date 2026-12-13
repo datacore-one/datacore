@@ -1120,11 +1120,10 @@ def main() -> int:
     verb = 'Committed' if execute else 'Would commit'
     print(f"{verb} {total_c} file(s); skipped {total_s} as junk.")
     held = [d for d in door if d["state"] == "blocked"]
-    if held:
+    if held:  # printed first; the old checks below still run for the other repositories (review 1)
         print(f"\nFAIL: {len(held)} repo(s) held by the one door (gitsync), each waiting for a person:")
         for d in held:
             print(f"  {d['name']}: {d['why']}")
-        return 1
 
     # Exit non-zero when a repo is genuinely stuck, so the caller — systemd,
     # cron, a shell pipeline — sees a failure instead of a green run.
@@ -1253,7 +1252,7 @@ def main() -> int:
               f"holding nothing to send — stale, not stuck. A deploy key fixes "
               f"the staleness; no work is at risk.")
 
-    return 0
+    return 1 if held else 0
 
 
 if __name__ == '__main__':

@@ -27,6 +27,7 @@ def private_home(tmp_path, monkeypatch):
         monkeypatch.setenv(f"GIT_{who}_NAME", "tester")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "tester@example.invalid")
     monkeypatch.setenv("DATACORE_STATE", str(home / "state"))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "cat > /dev/null")  # no test ever sends a real alert
     return home
 
 
@@ -1069,3 +1070,114 @@ def test_switch_a_space_by_its_own_marker_code_by_the_roots_and_off_per_machine(
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "gitsync-off").write_text("unexplained difference\n")
     assert not sync.switched(space, root, "knowledge") and not sync.switched(module, root, "code")
+
+
+
+# --- Review round 1 (independent reviewer, 13 December), each written failing first ---------------------
+
+def test_review1_the_ledger_push_never_brings_back_a_file_the_remote_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "me@here")
+    files = {f"notes/n{i}.md": f"{i}\n" for i in range(12)}
+    files["log/other@there/old.jsonl"] = '{"n":1}\n'
+    origin, a = make_origin(tmp_path, files=files)
+    other = clone(origin, tmp_path / "o")
+    for p in [*files]:
+        git(other, "rm", "-q", p)
+    git(other, "commit", "-q", "-m", "removed, held as a loss here")
+    git(other, "push", "-q", "origin", "main")
+    write(a, "ledger/me@here.jsonl", '{"n":1}\n')
+    r = sync.sync_repo(a, SPACE)
+    assert r["state"] == "blocked"
+    tree = git(origin, "ls-tree", "-r", "--name-only", "main").split()
+    assert "log/other@there/old.jsonl" not in tree, "another writer's deleted file came back"
+    assert "ledger/me@here.jsonl" in tree, "this machine's own new ledger file still goes out"
+
+
+@pytest.mark.parametrize("err", [
+    "error: failed to push some refs to 'github.com:o/r.git'",
+    "remote: error: hook declined to update refs/heads/main\n ! [remote rejected] main -> main (hook declined)",
+])
+def test_review1_a_refused_push_is_not_offline(err):
+    assert not sync.is_offline(err)
+
+
+def test_review1_a_push_the_pre_push_hook_refuses_is_held_and_alerted(tmp_path, monkeypatch):
+    origin, a = make_origin(tmp_path)
+    hook = a / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'secret scanner: refused' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    write(a, "ledger/me@here.jsonl", '{"n":1}\n')
+    r = sync.sync_repo(a, SPACE)
+    assert r["state"] == "blocked", r
+
+
+def test_review1_an_unreadable_file_is_held_back_and_the_rest_syncs(tmp_path):
+    origin, a = make_origin(tmp_path)
+    write(a, "secret.md", "x\n")
+    (a / "secret.md").chmod(0)
+    write(a, "fine.md", "fine\n")
+    try:
+        r = sync.sync_repo(a, SPACE)
+    finally:
+        (a / "secret.md").chmod(0o644)
+    assert r["state"] == "synced" and any("secret.md" in n for n in r["notes"]), r
+    assert git(origin, "show", "main:fine.md") == "fine"
+
+
+def test_review1_a_crash_inside_one_repository_is_a_result_never_an_exception(tmp_path, monkeypatch):
+    origin, a = make_origin(tmp_path)
+    monkeypatch.setattr(sync, "commit_work", lambda repo: 1 / 0)
+    r = sync.sync_repo(a, SPACE)
+    assert r["state"] == "blocked" and "ZeroDivisionError" in r["why"]
+
+
+def test_review1_a_run_of_named_repositories_keeps_the_others_records(tmp_path, monkeypatch):
+    root = tmp_path / "Data"
+    root.mkdir()
+    o1, _ = make_origin(tmp_path, name="s1")
+    clone(o1, root / "1-one")
+    registry(root, {"1-one": SPACE})
+    st = tmp_path / "state"
+    sync.report([blocked("0-personal")], st, partial=True)
+    sync.run(root, names=["1-one"], state_dir=st)
+    assert "0-personal" in (st / "sync-attention.txt").read_text()
+
+
+def test_review1_an_inbox_capture_during_the_sync_never_brings_back_a_processed_entry(tmp_path, monkeypatch):
+    origin, a = make_origin(tmp_path, files={"org/inbox.org": INBOX_BASE})
+    processed = INBOX_BASE.split("** TODO B")[0]
+    push_change(origin, tmp_path, "org/inbox.org", processed)  # B processed on another machine
+    late_write(monkeypatch, a, "org/inbox.org", "** TODO N\n:PROPERTIES:\n:ID: n1\n:END:\n")
+    r = sync.sync_repo(a, SPACE, file_task=lambda *x: None)
+    live = (a / "org/inbox.org").read_text()
+    assert ":ID: n1" in live and ":ID: b1" not in live, (r, live)
+
+
+def test_review1_the_lock_refuses_a_folder_that_is_not_a_repository(tmp_path):
+    with pytest.raises(RuntimeError):
+        with sync.lock(tmp_path):
+            pass
+
+
+def test_review1_the_clear_command_quotes_the_path(tmp_path):
+    files = {f"notes/n{i}.md": f"{i}\n" for i in range(12)}
+    origin, a = make_origin(tmp_path, name="my space", files=files)
+    other = clone(origin, tmp_path / "o")
+    for i in range(12):
+        git(other, "rm", "-q", f"notes/n{i}.md")
+    git(other, "commit", "-q", "-m", "oops")
+    git(other, "push", "-q", "origin", "main")
+    r = sync.sync_repo(a, SPACE)
+    assert f"git -C '{a}' merge origin/main" in r["why"], r["why"]
+
+
+def test_review1_a_log_file_conflict_after_a_ledger_push_files_no_task(tmp_path):
+    origin, a = make_origin(tmp_path, files={"log/me/x.jsonl": '{"n":1}\n'})
+    push_change(origin, tmp_path, "log/me/x.jsonl", '{"n":1}\n{"n":2}\n')
+    write(a, "log/me/x.jsonl", '{"n":1}\n{"n":2}\n{"n":3}\n')
+    git(a, "add", "-A")
+    git(a, "commit", "-q", "-m", "here")
+    tasks = []
+    r = sync.sync_repo(a, SPACE, file_task=lambda *x: tasks.append(x))
+    assert r["state"] == "synced" and tasks == [], (r, tasks)
+    assert git(origin, "show", "main:log/me/x.jsonl") + "\n" == '{"n":1}\n{"n":2}\n{"n":3}\n'
