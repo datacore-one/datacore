@@ -116,7 +116,9 @@ def test_a_plain_text_partial_view_counts_for_nothing(gate):
 
 def test_a_plain_text_reply_whose_file_quotes_the_notice_still_counts(gate):
     """The file's own lines carry a line number, so a quote never opens a line."""
-    gate.read("     1\tline 1\n     2\t" + NOTICE.format(path="x") + "\n")
+    gate.lines[1] = NOTICE.format(path="x")
+    gate.spill.write_text("\n".join(gate.lines) + "\n", encoding="utf-8")
+    gate.read("".join(f"{n:6d}\t{line}\n" for n, line in enumerate(gate.lines, 1)))
     assert not gate.armed()
 
 
@@ -136,3 +138,145 @@ def test_damaged_coverage_state_never_lifts_the_gate(gate):
     state = next(p for p in gate.state.rglob("*") if p.is_file() and "covered" in p.read_text())
     state.write_text(json.dumps({**json.loads(state.read_text()), "covered": [["x", None], 7]}))
     assert gate.armed()
+
+
+
+# ── D7 (review 2026-12-13): only what a reply SHOWS counts, whatever its shape ──
+@pytest.mark.parametrize("response", ["", {}, {"type": "text"}, "(no content)", "...",
+                                      {"type": "file_unchanged", "filePath": "x"},
+                                      {"type": "text", "content": "line 1\nline 2"}])
+def test_a_reply_that_shows_no_numbered_file_lines_counts_nothing(tmp_path, response):
+    g = Gate(tmp_path)
+    g.spill.write_text("".join(f"line {n}\n" for n in range(1, 11)), encoding="utf-8")
+    g.read(response)                                    # file_path only: the Read default, 2000 lines
+    assert g.armed(), f"{response!r} showed nothing and lifted the gate"
+
+
+def test_plain_text_counts_only_numbered_lines_that_match_the_file(tmp_path):
+    g = Gate(tmp_path)
+    g.spill.write_text("".join(f"line {n}\n" for n in range(1, 11)), encoding="utf-8")
+    g.read("     1\tline 1\n     2\tsomething else\n" + "".join(f"{n:6d}\tline {n}\n" for n in range(3, 11)))
+    assert "Not yet shown in full: line 2." in g.reason()
+    g.read("     2\tline 2\n", offset=2, limit=1)
+    assert not g.armed()
+
+
+def test_a_numbered_line_outside_the_requested_range_does_not_count(tmp_path):
+    g = Gate(tmp_path)
+    g.spill.write_text("".join(f"line {n}\n" for n in range(1, 11)), encoding="utf-8")
+    g.read("".join(f"{n:6d}\tline {n}\n" for n in range(1, 11)), offset=1, limit=3)
+    assert "Not yet shown in full: lines 4-10." in g.reason()
+
+
+# ── D8: a spill saved as UTF-16 (with its byte-order mark) can lift the gate ──
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_a_utf16_spill_lifts_after_a_full_read(tmp_path, codec):
+    g = Gate(tmp_path)
+    bom = b"\xff\xfe" if codec.endswith("le") else b"\xfe\xff"
+    g.spill.write_bytes(bom + "one\ntwo\nthree\nfour\n".encode(codec))
+    g.read({"type": "text", "file": {"filePath": str(g.spill), "content": "one\ntwo\nthree\nfour\n",
+                                     "numLines": 5, "startLine": 1, "totalLines": 5}})
+    assert not g.armed()
+
+
+# ── D6: a line no Read can return, and a Read refused only for want of room ──
+# PostToolUseFailure payloads as Claude Code 2.1.346 sent them (captured 2026-12-13,
+# review scratchpad readcap/cap/000-fail.json and readcap/cap2/003-fail.json).
+TOO_BIG = ("The requested line range contains over 3.1MB of text, more than a read can return. Use a smaller "
+           "limit — or, if a single line is this large, no limit will fit it: search for specific content "
+           "instead. Even with allow_large, this is more than fits in the context you have left this turn "
+           "(other large reads in the same turn share that room).")
+NO_ROOM = ("File content (81010 tokens) exceeds maximum allowed tokens (64770). Use offset and limit parameters "
+           "to read specific portions of the file, or search for specific content instead of reading the whole "
+           "file. Even with allow_large, this is more than fits in the context you have left this turn (other "
+           "large reads in the same turn share that room).")
+
+
+class HugeGate(Gate):
+    """Ten lines; line 2 is 3.3 MB, more than any Read returns."""
+
+    def __init__(self, tmp_path: Path):
+        super().__init__(tmp_path)
+        self.lines = [f"line {n}" for n in range(1, 11)]
+        self.lines[1] = "x" * 3_300_000
+        self.spill.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
+
+    def fail(self, error: str, event: str = "PostToolUseFailure", **ti) -> str:
+        return self.call("clear", hook_event_name=event, tool_name="Read",
+                         tool_input={"file_path": str(self.spill), **ti}, error=error, is_interrupt=False)
+
+
+@pytest.fixture
+def huge(tmp_path):
+    return HugeGate(tmp_path)
+
+
+def test_a_line_no_read_can_return_is_counted_and_said_once(huge):
+    huge.read_shown(1, 1)
+    huge.read_shown(3, 8)
+    assert "Not yet shown in full: line 2." in huge.reason()
+    out = huge.fail(TOO_BIG, offset=2, limit=1, allow_large=True)
+    assert not huge.armed(), "the line can never be shown; the gate must not hold the session forever"
+    note = json.loads(out)["hookSpecificOutput"]
+    assert note["hookEventName"] == "PostToolUseFailure"
+    assert "line 2 " in note["additionalContext"].lower() and "could not be shown" in note["additionalContext"]
+
+
+def test_while_still_armed_the_next_refusal_says_it_once(huge):
+    huge.read_shown(1, 1)
+    out = huge.fail(TOO_BIG, offset=2, limit=1, allow_large=True)
+    assert out == "", "still armed: the note goes in the next refusal, not twice"
+    first = huge.reason()
+    assert "line 2 could not be shown" in first.lower(), first
+    assert "Not yet shown in full: lines 3-10." in first
+    assert "could not be shown" not in huge.reason(), "said once"
+
+
+@pytest.mark.parametrize("ti", [dict(offset=2, limit=1), dict(offset=2, limit=2, allow_large=True),
+                                dict(offset=1, limit=1, allow_large=True)])
+def test_the_refusal_counts_only_for_a_one_line_allow_large_read_of_that_line(huge, ti):
+    huge.read_shown(1, 1) if ti["offset"] != 1 else None
+    huge.read_shown(3, 8)
+    huge.fail(TOO_BIG, **ti)
+    assert huge.armed(), ti
+
+
+def test_the_refusal_counts_only_on_the_failure_event(huge):
+    huge.read_shown(1, 1)
+    huge.read_shown(3, 8)
+    huge.call("clear", hook_event_name="PostToolUse", tool_name="Read", tool_response=TOO_BIG,
+              tool_input={"file_path": str(huge.spill), "offset": 2, "limit": 1, "allow_large": True})
+    assert huge.armed()
+
+
+def test_a_too_big_refusal_about_a_short_line_counts_nothing(gate):
+    """The harness names the size; a line far smaller than that was not the one refused."""
+    gate.read_shown(1, LONG - 1)
+    gate.read_shown(LONG + 1, TOTAL - LONG)
+    gate.call("clear", hook_event_name="PostToolUseFailure", tool_name="Read", error=TOO_BIG,
+              tool_input={"file_path": str(gate.spill), "offset": LONG, "limit": 1, "allow_large": True})
+    assert "Not yet shown in full: line 4." in gate.reason()
+
+
+def test_a_read_refused_only_for_want_of_room_says_so_instead_of_the_allow_large_advice(gate):
+    gate.read(gate.reply(gate.text()[:SHOWN_CHARS]))
+    gate.read_shown(5, TOTAL - 4)
+    gate.call("clear", hook_event_name="PostToolUseFailure", tool_name="Read", error=NO_ROOM,
+              tool_input={"file_path": str(gate.spill), "offset": LONG, "limit": 1, "allow_large": True})
+    reason = gate.reason()
+    assert gate.armed() and "Not yet shown in full: line 4." in reason
+    assert "no room" in reason and "this turn" in reason, reason
+    assert "allow_large: true" not in reason, "repeating the advice the harness just refused loops the model"
+    gate.read_shown(LONG, 1, allow_large=True)
+    assert not gate.armed()
+
+
+def test_the_clear_step_is_registered_for_failed_reads():
+    import yaml
+    reg = yaml.safe_load((LIB.parent / "registry" / "hooks.yaml").read_text())["claude_code"]
+    assert any(h.get("matcher") == "Read" and "injection_integrity_guard.py clear" in h.get("command", "")
+               for h in reg.get("PostToolUseFailure", [])), "a refused Read never reaches PostToolUse"
+    sys.path.insert(0, str(LIB / "hooks"))
+    import install_redaction_guards as inst
+    assert any(w[1] == "PostToolUseFailure" and w[2] == "Read" and w[3].endswith(" clear")
+               for w in inst.wiring_for(LIB / "hooks"))
