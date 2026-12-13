@@ -29,6 +29,9 @@ EXPLAINED = {  # class: where its explanation is recorded
                       "files the commit hook refuses stay on this machine, named in the door's notes",
     "inbox-merge": "owner, 13 December (requirement 4): the published inbox plus this machine's new entries",
     "loss-held": "sync SPEC invariant 8 and requirement 5: an incoming loss of 10 or more files is held",
+    "old-cycle-missed-a-writer": "old-code bug, recorded 13 December: taskledger.changed_writers reads git status "
+                                 "through a helper that strips it, so a changed writer file listed first is never "
+                                 "committed by the old cycle; the one door publishes its whole lines",
     "old-cycle-warning": "taskledger.old_ledger_writes: the old cycle logs a warning for each old-ledger commit "
                          "after the switch; its copy has no record of having reported them, so it logs them again",
 }
@@ -66,6 +69,21 @@ def old_door(copy, state):
 def new_door(copy, state):
     with private(state, off=False):
         return G.sync_repo(copy, "knowledge")
+
+
+def snapshot(space):
+    """What each changed path holds in the live space now: the object of its file (a ledger or log file by its
+    whole lines, as the door publishes it), or of HEAD for a committed path. Read before the doors run, so a
+    writer that keeps going in the live space is never taken for a difference (review 4)."""
+    head, objs = G.out(space, "rev-parse", "HEAD"), {}
+    for _, p in G.status(space):
+        f = space / p
+        if f.is_file() and not f.is_symlink():
+            data = f.read_bytes()
+            data = data[: data.rfind(b"\n") + 1] if p.startswith(LEDGER) else data
+            objs[p] = G.git(space, "hash-object", f"--path={p}", "--stdin", data=data).stdout.decode().strip() \
+                if not p.startswith(LEDGER) else G.git(space, "hash-object", "--stdin", data=data).stdout.decode().strip()
+    return lambda p: objs[p] if p in objs else G.out(space, "rev-parse", "-q", "--verify", f"{head}:{p}")
 
 
 def copy_of(space, work, side, branch, tip):
@@ -111,6 +129,8 @@ def classify(path, before, old, new, ro, rn, live, added=""):
         return "spaces-straight-to-main"
     if old == before and ro["state"] == "refused":
         return "old-cycle-refused"
+    if old == before and path.startswith(LEDGER) and new == live:
+        return "old-cycle-missed-a-writer"
     if Path(path).name == "inbox.org" and old != before and new != before:
         return "inbox-merge"
     return None
@@ -125,6 +145,7 @@ def compare_space(space, work):
         branch = G.default_branch(space)
         tip = G.out(space, "rev-parse", "-q", "--verify", f"origin/{branch}") or G.out(space, "rev-parse", "HEAD")
         res, tips = {}, {}
+        live_object = snapshot(space)
         copy_of(space, work, "old", branch, tip)  # one snapshot: the live space may move while the doors run
         copy_of(work / "old", work, "new", branch, tip)
         for side, door in (("old", old_door), ("new", new_door)):
@@ -137,7 +158,7 @@ def compare_space(space, work):
             before, old, new = (G.out(work / "old.git", "rev-parse", "-q", "--verify", f"{tip}:{p}"),
                                 blob("old", p), blob("new", p))
             if old != new:
-                live = G.out(space, "hash-object", f"--path={p}", "--", str(space / p)) if (space / p).is_file() else ""
+                live = live_object(p)
                 b_text, o_text = (G.git(work / "old.git", "cat-file", "blob", c).stdout if c else "" for c in (before, old))
                 added = o_text[len(b_text):] if o_text.startswith(b_text) else ""
                 diffs.append({"path": p, "class": classify(p, before, old, new, res["old"], res["new"], live, added),
@@ -154,8 +175,13 @@ def compare_space(space, work):
 
 
 def spaces(root, only=()):
+    """The spaces the one door would sync here: registered or marked, not code (an archive folder is not one)."""
+    try:
+        reg = G.registry(root)
+    except Exception:  # noqa: BLE001 -- review 4: an unreadable registry leaves each space's own marker to decide
+        reg = {}
     return [d for d in sorted(Path(root).glob("[0-9]*-*")) if not d.is_symlink() and (d / ".git").exists()
-            and (not only or d.name in only)]
+            and (not only or d.name in only) and G.category(d, Path(root), reg) not in (None, "code")]
 
 
 def run(root, only=(), out=None):

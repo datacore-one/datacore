@@ -5,6 +5,7 @@ the old cycle runs on one copy, the one door on the other, and what each publish
 A difference outside the registry of explained classes is unexplained: the daily run then writes this
 machine's off switch (owner, 13 December 2026)."""
 import json
+from pathlib import Path
 import subprocess
 
 import pytest
@@ -204,3 +205,74 @@ def test_the_old_cycles_own_warning_about_old_ledger_writes_is_explained(root, t
     monkeypatch.setattr(C, "old_door", old_with_warning)
     out = C.compare_space(space, tmp_path / "work")
     assert out["unexplained"] == [] and [d["class"] for d in out["differences"]] == ["old-cycle-warning"], out
+
+
+def test_a_repository_that_is_not_a_space_is_not_compared(root, tmp_path, monkeypatch):
+    # Seen on the overnight machine (13 December): `<space>-archive` folders are git repositories with no
+    # commits and no space marker; the comparison tried them and failed.
+    r, space, origin = root
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    subprocess.run(["git", "init", "-q", str(r / "4-forge-archive")], check=True)
+    doc, out = C.run(r)
+    assert [Path(s["space"]).name for s in doc["spaces"]] == ["2-space"] and doc["failed"] == []
+
+
+def test_a_writer_file_the_old_cycle_never_saw_is_an_explained_difference(root, tmp_path):
+    # Seen on the overnight machine (13 December): the old cycle reads `git status` through a helper that strips
+    # the output, so a modified file listed first loses its leading space and its writer is never committed
+    # (taskledger.changed_writers). The one door publishes the file's whole lines.
+    r, space, origin = root
+    (space / "log/aaa@m").mkdir(parents=True)
+    write(space, "log/aaa@m/2026-12.jsonl", '{"n":1}\n')
+    git(space, "add", "-A")
+    git(space, "commit", "-q", "-m", "log")
+    git(space, "push", "-q", "origin", "main")
+    write(space, "log/aaa@m/2026-12.jsonl", '{"n":1}\n{"n":2}\n{"n":')
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [], out
+    assert [d["class"] for d in out["differences"]] == ["old-cycle-missed-a-writer"], out
+
+
+def _log_space(space):
+    (space / "log/aaa@m").mkdir(parents=True)
+    write(space, "log/aaa@m/2026-12.jsonl", '{"n":1}\n')
+    git(space, "add", "-A")
+    git(space, "commit", "-q", "-m", "log")
+    git(space, "push", "-q", "origin", "main")
+    write(space, "log/aaa@m/2026-12.jsonl", '{"n":1}\n{"n":2}\n')
+
+
+def test_review4_a_live_append_while_the_doors_run_is_not_a_difference(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    _log_space(space)
+    real = C.old_door
+
+    def old_while_a_writer_appends(copy, state):
+        with (space / "log/aaa@m/2026-12.jsonl").open("a") as h:  # the live writer keeps going
+            h.write('{"n":3}\n')
+        write(space, "journal/later.md", "written after the snapshot\n")
+        return real(copy, state)
+    monkeypatch.setattr(C, "old_door", old_while_a_writer_appends)
+    out = C.compare_space(space, tmp_path / "work")
+    assert out["unexplained"] == [], out
+
+
+def test_review4_a_door_that_changes_a_published_log_line_is_unexplained(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    _log_space(space)
+    real = C.new_door
+
+    def door_that_rewrites(copy, state):
+        write(copy, "log/aaa@m/2026-12.jsonl", '{"n":1}\n{"n":999}\n')
+        return real(copy, state)
+    monkeypatch.setattr(C, "new_door", door_that_rewrites)
+    out = C.compare_space(space, tmp_path / "work")
+    assert [d["path"] for d in out["unexplained"]] == ["log/aaa@m/2026-12.jsonl"], out
+
+
+def test_review4_a_broken_registry_still_compares_the_spaces(root, tmp_path, monkeypatch):
+    r, space, origin = root
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(C.G, "registry", lambda root: 1 / 0)
+    doc, out = C.run(r)
+    assert [Path(s["space"]).name for s in doc["spaces"]] == ["2-space"]
