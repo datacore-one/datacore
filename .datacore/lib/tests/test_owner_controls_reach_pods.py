@@ -181,3 +181,95 @@ def test_require_controls_on_the_command_line_and_its_stop_is_a_failed_run(tmp_p
     assert R.main(["run", "--writer", TRIS, "--space", str(tmp_path), "--executor", "standin", "--offline",
                    "--require-controls"]) == 3
     assert got["require_controls"] is True
+
+
+# Review of PR 508, round 1 -----------------------------------------------------------------------------------------
+
+def test_a_resume_reaches_a_paused_pod_the_paused_run_still_syncs(tmp_path):
+    work(tmp_path, "Research the market")
+    carried(tmp_path, json.dumps({"tris": {"paused": True}}))
+    syncs = []
+
+    def sync(space):
+        syncs.append(space)
+        carried(space, json.dumps({"tris": {"paused": False}}))
+        return True
+    stand = Stand()
+    rec = go([tmp_path], stand, sync=sync)
+    assert syncs and rec["stopped"] is None and stand.calls == ["Research the market"]
+
+
+def test_a_copy_in_a_space_that_sat_out_does_not_count(tmp_path):
+    firm, other = tmp_path / "3-firm", tmp_path / "1-datacore"
+    firm.mkdir()
+    other.mkdir()
+    carried(firm, "{}")  # an old "nobody paused" copy, in a space that cannot sync now
+    work(other, "Research the market")
+    stand = Stand()
+    rec = go([firm, other], stand, sync=lambda space: space != firm, require_controls=True)
+    assert stand.calls == [] and rec["stopped"].startswith("the owner's controls are not here")
+
+
+def test_the_committed_copy_counts_not_an_edit_in_the_working_tree(tmp_path):
+    space, origin = space_with_origin(tmp_path)
+    OC.publish(space, cos(tmp_path, control=json.dumps({"tris": {"paused": True}})))
+    (space / ".datacore/controls/agent-control.json").write_text("{}")  # an agent un-pausing itself on disk
+    work(space, "Research the market")
+    stand = Stand()
+    rec = go([space], stand, require_controls=True)
+    assert stand.calls == [] and rec["stopped"].startswith("paused by the owner")
+
+
+def test_a_publish_that_could_not_push_is_pushed_on_the_next_run(tmp_path):
+    space, origin = space_with_origin(tmp_path)
+    git("remote", "set-url", "origin", str(tmp_path / "nowhere.git"), cwd=space)
+    src = cos(tmp_path, control=json.dumps({"tris": {"paused": True}}))
+    with pytest.raises(Exception):
+        OC.publish(space, src)
+    git("remote", "set-url", "origin", str(origin), cwd=space)
+    assert OC.publish(space, src) == "published"
+    shown = git("--git-dir", str(origin), "show", "main:.datacore/controls/agent-control.json", cwd=tmp_path)
+    assert json.loads(shown) == {"tris": {"paused": True}}
+
+
+def test_the_publisher_refuses_a_branch_other_than_main(tmp_path):
+    space, _ = space_with_origin(tmp_path)
+    git("checkout", "-q", "-b", "elsewhere", cwd=space)
+    with pytest.raises(RuntimeError, match="main"):
+        OC.publish(space, cos(tmp_path))
+
+
+def test_only_the_pause_is_published(tmp_path):
+    space, _ = space_with_origin(tmp_path)
+    src = cos(tmp_path, control=json.dumps({"tris": {"paused": True, "reason": "private note"}}),
+              policy="enabled: true\nsnoozed_until: null\npaused_cadences: [secret-cadence]\n"
+                     "attention_overrides: {someone: {force_band: red}}\n")
+    OC.publish(space, src)
+    text = (space / ".datacore/controls/policies.yaml").read_text() + \
+        (space / ".datacore/controls/agent-control.json").read_text()
+    assert "secret-cadence" not in text and "someone" not in text and "private note" not in text
+    assert json.loads((space / ".datacore/controls/agent-control.json").read_text()) == {"tris": {"paused": True}}
+
+
+def test_a_control_that_cannot_be_read_on_the_box_makes_every_pod_refuse(tmp_path):
+    space, _ = space_with_origin(tmp_path)
+    OC.publish(space, cos(tmp_path, control="{not json"))
+    work(space, "Research the market")
+    stand = Stand()
+    assert go([space], stand)["stopped"].startswith("the pause control cannot be read") and stand.calls == []
+
+
+def test_on_a_pod_a_missing_roster_refuses_the_agents_other_names_would_be_missed(tmp_path, monkeypatch):
+    import actor_identity
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", tmp_path / "absent.yaml")
+    carried(tmp_path)
+    work(tmp_path, "Research the market")
+    stand = Stand()
+    assert go([tmp_path], stand, require_controls=True)["stopped"].startswith("the owner's controls are not here")
+
+
+def test_the_publishers_commit_is_not_an_escape_from_the_task():
+    token = {"writer": "winston@winston", "is_person": lambda a: False, "same_agent": lambda a, b: False}
+    for name in ("agent-control.json", "policies.yaml"):
+        assert R.added_here(".", token, "0" * 40, f".datacore/controls/{name}")
+    assert not R.added_here(".", token, "0" * 40, ".datacore/controls/other.json")
