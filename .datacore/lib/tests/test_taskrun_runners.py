@@ -129,7 +129,7 @@ def test_a_paused_agent_starts_nothing(tmp_path):
 def test_a_pause_set_during_a_run_stops_it_before_the_next_task(tmp_path):
     work(tmp_path, "First", priority="A")
     work(tmp_path, "Second", priority="B")
-    answers = iter(["", "", "paused by the owner until resumed"])
+    answers = iter(["", "", "", "paused by the owner until resumed"])  # start, after the sync, First, Second
     stand = Stand()
     rec = go([tmp_path], stand, paused=lambda agent: next(answers, "paused by the owner until resumed"))
     assert [c[0] for c in stand.calls] == ["First"]
