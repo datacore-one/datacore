@@ -273,3 +273,10 @@ def test_the_publishers_commit_is_not_an_escape_from_the_task():
     for name in ("agent-control.json", "policies.yaml"):
         assert R.added_here(".", token, "0" * 40, f".datacore/controls/{name}")
     assert not R.added_here(".", token, "0" * 40, ".datacore/controls/other.json")
+
+
+def test_a_paused_run_leaves_no_record_to_commit_every_fifteen_minutes(tmp_path):
+    work(tmp_path, "Research the market")
+    carried(tmp_path, json.dumps({"tris": {"paused": True}}))
+    go([tmp_path], Stand())
+    assert not (tmp_path / "log").exists()

@@ -304,22 +304,55 @@ def pause_reason(agent, path=None, names=None):
 CARRIED = Path(".datacore") / "controls"  # the owner's controls as carried into a space (owner_controls.py)
 
 
-def carried(spaces):
-    """The policy paths of the owner's controls carried into these spaces (agent-control.json beside each)."""
-    return [Path(s) / CARRIED / "policies.yaml" for s in spaces if (Path(s) / CARRIED / "agent-control.json").exists()]
+CARRIED_PATHS = {str(CARRIED / "agent-control.json"), str(CARRIED / "policies.yaml")}
+
+
+def committed(space, name):
+    """The committed copy of a carried control (the remote's main after the sync, else HEAD), never the working
+    tree: an edit on disk by an agent un-pausing itself does not count (review of PR 508). Not a checkout: the
+    file on disk. None when there is no copy."""
+    space = Path(space)
+    if not (space / ".git").exists():
+        f = space / CARRIED / name
+        return f.read_bytes() if f.exists() else None
+    for ref in ("origin/main", "HEAD"):
+        if git(space, "rev-parse", "--verify", "-q", ref):
+            shown = L.git(space, "show", f"{ref}:{CARRIED / name}", check=False)
+            return shown.stdout.encode() if shown.returncode == 0 else None
+    return None
 
 
 def owners_pause(agent, spaces, require=False):
-    """Why `agent` may not start: this machine's own controls, then every copy carried into the run's spaces
-    (owner, 14 December: the pause reaches every pod). `require` (an agent pod): no copy is a refusal."""
+    """Why `agent` may not start: this machine's own controls, then the owner's controls carried into `spaces`
+    (the run's spaces that synced; owner, 14 December: the pause reaches every pod). `require` (an agent pod,
+    after the sync): no carried copy, or no roster to read the agent's other names, is a refusal."""
+    import tempfile
     why = pause_reason(agent)
     if why:
         return why
-    copies = carried(spaces)
-    if require and not copies:
-        return (f"the owner's controls are not here: no {CARRIED}/agent-control.json in "
-                + ", ".join(map(str, spaces)))[:300]
-    return next((w for w in (pause_reason(agent, p) for p in copies) if w), "")
+    found = 0
+    for space in spaces:
+        control = committed(space, "agent-control.json")
+        if control is None:
+            continue
+        found += 1
+        policy = committed(space, "policies.yaml")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()  # the policy reader refuses a path through a symlink
+            (d / "agent-control.json").write_bytes(control)
+            if policy is not None:
+                (d / "policies.yaml").write_bytes(policy)
+            why = pause_reason(agent, d / "policies.yaml")
+        if why:
+            return why
+    if require:
+        import actor_identity
+        if not found:
+            return (f"the owner's controls are not here: no {CARRIED}/agent-control.json committed in a space "
+                    "that synced: " + ", ".join(map(str, spaces)))[:300]
+        if not Path(actor_identity.PRINCIPALS).exists():
+            return "the owner's controls are not here: no roster, so the agent's other names cannot be checked"
+    return ""
 
 
 def repository(space):
@@ -417,6 +450,8 @@ def added_here(space, token, sha, path):
     if not token.get("writer"):
         return False
     if path == "org/nightshift.org":  # the runner's own printed view: nothing reads tasks from it
+        return True
+    if path in CARRIED_PATHS:  # the owner's controls, published on this machine (owner_controls.py)
         return True
     stat = (git(space, "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--numstat", sha, "--", path) or "").splitlines()
     if not stat or any(x.split("\t")[1] != "0" for x in stat):
@@ -569,8 +604,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
     `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task."""
     agent = L.actor(writer)
-    synced = []  # the copies carried into a space are required once the spaces are synced, not before
-    paused = paused or (lambda a: owners_pause(a, spaces, require_controls and bool(synced)))
+    synced = []  # the spaces that synced: only their committed copies count, and only after the sync
+    after_sync = []  # set once the spaces have synced: from then on a pod requires the carried copy
+    paused = paused or (lambda a: owners_pause(a, synced, require_controls and bool(after_sync)))
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
@@ -592,6 +628,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     def write_records():
         rec["plan_only"].sort()
         rec["finished"] = now()
+        if (str(rec["stopped"] or "").startswith("paused by the owner") and not rec["tasks"] and not rec["adopted"]
+                and not rec["released"]):
+            return  # a paused pod's run did nothing: no record to commit every 15 minutes (review of PR 508)
         for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
             here, exists = str(space), space.exists()
             try:
@@ -637,7 +676,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 else:
                     rec["sat_out"].append(str(space))
                     rec["why_sat_out"][str(space)] = why or "sync failed"
-            synced.append(True)
+            synced.extend(live)
+            after_sync.append(True)
             why = paused(agent)  # read again: the sync may have brought the owner's pause (or its absence)
             if why:
                 rec["stopped"] = why
