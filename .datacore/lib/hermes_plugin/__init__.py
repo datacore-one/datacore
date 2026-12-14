@@ -74,9 +74,11 @@ def _root() -> Path:
 
 # These modules carry identity, authorization and data-preservation decisions.
 # One interpreter must not combine them from different installed releases.
+# The old ledger package (ledger/) was deleted on 13 December 2026: requiring it made every updated machine refuse
+# every Hermes tool call ("Datacore identity unresolved"). A core missing any of these files still refuses.
 _CORE_MODULES = frozenset({"actor_identity", "tool_policy", "yaml_safety",
-                           "file_utils", "process_run", "spaces", "ledger"})
-_CORE_FILES = tuple(name + ".py" for name in sorted(_CORE_MODULES - {"ledger"})) + ("ledger/__init__.py",)
+                           "file_utils", "process_run", "spaces"})
+_CORE_FILES = tuple(name + ".py" for name in sorted(_CORE_MODULES))
 
 
 def lib_candidates() -> list[Path]:

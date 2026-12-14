@@ -1138,3 +1138,36 @@ def test_in_a_switched_space_the_model_never_chooses_the_task_id(as_tris, tmp_pa
                                        payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
         assert out.startswith("appended item.create"), out
     assert len(taskledger.state_of(space)[0]) == 2
+
+
+def test_every_core_file_the_plugin_requires_ships_in_this_core():
+    """14 December 2026: the plugin required ledger/__init__.py, deleted with the old ledger the day before, so on
+    every machine whose core was updated identity() failed and every Hermes tool call was refused."""
+    lib = Path(hp.__file__).resolve().parent.parent
+    missing = [name for name in hp._CORE_FILES if not (lib / name).is_file()]
+    assert missing == [], f"the plugin requires core files this core does not ship: {missing}"
+
+
+def test_a_core_missing_a_required_file_still_refuses(tmp_path, monkeypatch):
+    partial = tmp_path / "lib"
+    partial.mkdir()
+    for name in hp._CORE_FILES[1:]:  # everything but one
+        (partial / name).write_text("")
+    monkeypatch.setenv("DATACORE_LIB", str(partial))
+    assert hp._lib() is False
+
+
+def test_this_core_resolves_the_identity_and_an_unreadable_registry_still_refuses(tmp_path, monkeypatch):
+    import actor_identity
+    lib = Path(hp.__file__).resolve().parent.parent
+    monkeypatch.setenv("DATACORE_LIB", str(lib))
+    monkeypatch.setenv("DATACORE_ACTOR", "tris")
+    good = tmp_path / "principals.yaml"
+    good.write_text("version: 1\nprincipals:\n  tris: {kind: agent, writes_as: [tris]}\n")
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", good)
+    assert hp.identity(refresh=True)["ok"] is True
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("principals: [not, a, mapping]\n")
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", bad)
+    assert hp.identity(refresh=True)["ok"] is False
+    hp.identity(refresh=True)

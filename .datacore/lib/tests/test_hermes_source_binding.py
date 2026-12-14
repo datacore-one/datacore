@@ -10,7 +10,7 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 REQUIRED = ['actor_identity.py', 'tool_policy.py', 'yaml_safety.py',
-            'file_utils.py', 'process_run.py', 'spaces.py', 'ledger/__init__.py']
+            'file_utils.py', 'process_run.py', 'spaces.py']  # ledger/ was deleted on 13 December 2026
 
 
 def library(path, source):
