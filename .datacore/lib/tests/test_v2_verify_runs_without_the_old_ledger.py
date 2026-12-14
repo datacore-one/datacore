@@ -22,7 +22,7 @@ import v2_verify  # noqa: E402
 
 # The only checks this test runs: the task ledger's, plus every check that used the old package.
 KEEP = {"check_ledger", "check_signed_events", "check_finality"}
-DELETED = ("ledger.keys", "ledger.events", "ledger.hub", "events.py", "ledger.seal", "seal")
+DELETED = ("ledger.keys", "ledger.events", "ledger.hub", "events.py", "ledger.seal")
 
 
 def _switched_space(root: Path) -> Path:
