@@ -420,64 +420,11 @@ def check_principals(rep: Report) -> None:
 
 
 def check_signed_events(rep: Report) -> None:
-    """Stage 8: are this writer's events signed, and do the signatures verify
-    with the key the keys registry holds for it? Off is reported, not hidden."""
-    sys.path.insert(0, str(LIB))
-    import socket
-    try:
-        from actor_identity import this_actor
-        from ledger.keys import verify as key_verify, DEFAULT_REGISTRY_PATH
-        from ledger.events import canonical_bytes, body_dict
-    except Exception as exc:  # noqa: BLE001
-        rep.add("0044", "events signed", None, f"signing libs unusable: {exc}")
-        return
-    ident = _read_identity_env()
-    if ident.get("DATACORE_LEDGER_SIGN") != "1":
-        rep.add("0044", "events signed", None, "signing off (DATACORE_LEDGER_SIGN is not 1 in identity.env)")
-        return
-    actor = this_actor()
-    checked = bad = 0
-    for f in ROOT.glob(f"[0-9]*-*/.datacore/events/{actor}.jsonl"):
-        lines = [l for l in f.read_text(errors="replace").splitlines() if l.strip()][-20:]
-        for line in lines:
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            sig = e.get("sig")
-            if not sig:
-                continue
-            checked += 1
-            body = {k: v for k, v in e.items() if k not in ("sig", "hash")}  # log.py signs the body before hash and sig are added
-            try:
-                if not key_verify(actor, canonical_bytes(body), sig):
-                    bad += 1
-            except Exception:  # noqa: BLE001
-                bad += 1
-    if not checked:
-        # Signing was just switched on and this writer has appended nothing
-        # since: not a failure, a "not yet". The first append makes it a pass
-        # or a fail.
-        rep.add("0044", "events signed", None, f"signing on; no signed event from {actor} yet (nothing appended since the switch)")
-    else:
-        rep.add("0044", "events signed", bad == 0, f"{checked - bad}/{checked} recent signatures verify" + (f"; {bad} bad" if bad else ""))
-
-
-def _read_identity_env() -> dict:
-    p = Path.home() / ".datacore" / "identity.env"
-    out = {}
-    try:
-        for raw in p.read_text().splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[7:].lstrip()
-            k, v = line.split("=", 1)
-            out[k.strip()] = v.strip().strip("\"'")
-    except OSError:
-        pass
-    return out
+    """Retired 14 December 2026: verified the old ledger's per-event signatures against its keys registry
+    (`ledger.keys`), both deleted on 13 December. The task ledger has no signatures by design (DIP-0034,
+    "Why no signatures and no seals"); what guards each writer's file now is the hash chain row above.
+    Adds no row. The name stays only because the could-not-check promise eval (OPS-2) lists every check by
+    name; it goes when that list is re-stated."""
 
 
 # ── DIP-0046: git transport ─────────────────────────────────────────────────
@@ -1303,52 +1250,12 @@ def _alias_configured(alias: str) -> bool:
     return opts(out) != opts(base)
 
 
-# ── DIP-0042: sequencer / finality ──────────────────────────────────────────
 def check_finality(rep: Report) -> None:
-    """DIP-0042 is cited by DIP-0046 but has never been written or built.
-
-    Listed explicitly rather than omitted: a checklist that silently skips the
-    unbuilt part reports a system as complete because nobody asked about the
-    missing piece. `n-a` here is the honest answer and keeps the gap visible on
-    every run.
-    """
-    try:
-        ev = (LIB / "ledger" / "events.py").read_text(errors="replace")
-    except OSError:
-        rep.add("0042", "finality / sequencer", None, "events.py unreadable")
-        return
-    if "ledger.seal" not in ev:
-        rep.add("0042", "finality / sequencer", None,
-                "NOT IMPLEMENTED — no finality event type; all reads use the tip")
-        return
-    rep.add("0042", "finality vocabulary", True, "ledger.seal")
-
-    # Verify every sealed space. An UNSEALED space is n-a, not a failure:
-    # sealing is the sequencer's job and most spaces will sit unsealed between
-    # runs. A seal that does NOT verify is a real alarm — it means the
-    # sequencer's claim disagrees with the events on this machine.
-    sys.path.insert(0, str(LIB))
-    try:
-        from ledger.hub import seal_status
-    except Exception as exc:  # noqa: BLE001
-        rep.add("0042", "seals verify", None, f"import failed: {exc}")
-        return
-    bad, sealed, unsealed = [], 0, 0
-    for s_ in spaces():
-        try:
-            ok, _d = seal_status(s_)          # through admission (round 5, amendment 5)
-        except Exception:  # noqa: BLE001
-            continue
-        if ok is True:
-            sealed += 1
-        elif ok is False:
-            bad.append(s_.name)
-        else:
-            unsealed += 1
-    rep.add("0042", "seals verify", None if (sealed == 0 and not bad) else not bad,
-            f"{sealed} sealed, {unsealed} unsealed"
-            + (f"; MISMATCH: {', '.join(bad)}" if bad else ""))
-
+    """Retired 14 December 2026: looked for the old ledger's finality event (`ledger.seal` in
+    `ledger/events.py`) and verified its seals (`ledger.hub.seal_status`), all deleted on 13 December.
+    DIP-0042 is superseded by DIP-0034, which leaves seals out on purpose. Adds no row. The name stays only
+    because the could-not-check promise eval (OPS-2) lists every check by name; it goes when that list is
+    re-stated."""
 
 
 def foreign_home_links(bindirs=("/usr/local/bin",)) -> list[str]:
@@ -1534,12 +1441,10 @@ def main() -> int:
     check_trust_labels(rep);                  _print()
     check_hooks(rep);                         _print()
     check_migration_leftovers(rep);           _print()
-    check_finality(rep);                      _print()
     check_app(rep);                           _print()
     check_declared_identity(rep);             _print()
     check_writer_authorship(rep);             _print()
     check_principals(rep);                    _print()
-    check_signed_events(rep);                 _print()
     check_egress(rep);                        _print()
     if not a.quick:
         check_fleet(rep);                     _print()
