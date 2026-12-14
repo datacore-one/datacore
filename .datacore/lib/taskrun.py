@@ -776,11 +776,14 @@ def claude_code(writer):
 #: and the old runner's tasks.
 OVERNIGHT = ("standin", "claude-code")
 #: Each starts the agent as a child of this process, so NIGHTSHIFT_RUN (the commit guard) and the executor's policy
-#: settings reach every command it runs. OpenClaw's gateway route is not offered: its agent's tools run in the
-#: gateway's own server process, which this run's environment never reaches (independent review, 13 December).
+#: settings reach every command it runs -- except the routes in GUARD_IN_GATEWAY, whose tools run in the gateway's
+#: own server process, which this run's environment never reaches (independent review, 13 December). Such a route
+#: carries the guard only in the gateway's own configuration (owner, 14 December: Data stays on his gateway and
+#: subscription; fleet chart agents.<name>.gateway.env sets NIGHTSHIFT_RUN=1).
+GUARD_IN_GATEWAY = ("openclaw-gateway",)
 EXECUTORS = {"standin": lambda writer: standin,
              **{name: (lambda writer, name=name: agent_executor(name, writer))
-                for name in ("claude-code", "hermes", "openclaw")}}
+                for name in ("claude-code", "hermes", "openclaw", *GUARD_IN_GATEWAY)}}
 #: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
 FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read",
                 "the owner's controls are not here")
