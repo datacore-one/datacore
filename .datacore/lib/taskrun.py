@@ -301,6 +301,27 @@ def pause_reason(agent, path=None, names=None):
     return f"paused by the owner ({', '.join(stopped)}) until resumed" if stopped else ""
 
 
+CARRIED = Path(".datacore") / "controls"  # the owner's controls as carried into a space (owner_controls.py)
+
+
+def carried(spaces):
+    """The policy paths of the owner's controls carried into these spaces (agent-control.json beside each)."""
+    return [Path(s) / CARRIED / "policies.yaml" for s in spaces if (Path(s) / CARRIED / "agent-control.json").exists()]
+
+
+def owners_pause(agent, spaces, require=False):
+    """Why `agent` may not start: this machine's own controls, then every copy carried into the run's spaces
+    (owner, 14 December: the pause reaches every pod). `require` (an agent pod): no copy is a refusal."""
+    why = pause_reason(agent)
+    if why:
+        return why
+    copies = carried(spaces)
+    if require and not copies:
+        return (f"the owner's controls are not here: no {CARRIED}/agent-control.json in "
+                + ", ".join(map(str, spaces)))[:300]
+    return next((w for w in (pause_reason(agent, p) for p in copies) if w), "")
+
+
 def repository(space):
     """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
     without credentials or `.git`, else its own path."""
@@ -542,12 +563,14 @@ def one_locked(space, *args, **kwargs):
 
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
-        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True):
+        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True,
+        require_controls=False):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks.
     `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
     `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task."""
     agent = L.actor(writer)
-    paused = paused or pause_reason
+    synced = []  # the copies carried into a space are required once the spaces are synced, not before
+    paused = paused or (lambda a: owners_pause(a, spaces, require_controls and bool(synced)))
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
@@ -614,9 +637,13 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 else:
                     rec["sat_out"].append(str(space))
                     rec["why_sat_out"][str(space)] = why or "sync failed"
+            synced.append(True)
+            why = paused(agent)  # read again: the sync may have brought the owner's pause (or its absence)
+            if why:
+                rec["stopped"] = why
             for space in live:
                 release_left_over(space, writer, rec)
-            for space in live if overnight else []:  # the tag is enough: take on approved AI work, up to the limit
+            for space in live if overnight and not rec["stopped"] else []:  # the tag is enough: take on approved AI work, up to the limit
                 state, events = L.state_of(space)[0], L.load(space)[0]
                 mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
                 refused = []
@@ -632,7 +659,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
                 rec["refused"] += refused
                 where.update({tid: str(space) for tid in refused})
-            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
+            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit] if not rec["stopped"] else []:
                 if space in dirty:  # held for a person: nothing more runs on whatever the agent left
                     continue
                 why = paused(agent)  # the owner may pause while the run is under way
@@ -714,7 +741,8 @@ EXECUTORS = {"standin": lambda writer: standin,
              **{name: (lambda writer, name=name: agent_executor(name, writer))
                 for name in ("claude-code", "hermes", "openclaw")}}
 #: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
-FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read")
+FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read",
+                "the owner's controls are not here")
 
 
 def is_overnight_writer(writer):
@@ -739,6 +767,8 @@ def main(argv=None):
     r.add_argument("--offline", action="store_true", help="do not sync (tests, a dry look)")
     r.add_argument("--executor", choices=sorted(EXECUTORS), required=True)
     r.add_argument("--today")
+    r.add_argument("--require-controls", action="store_true",
+                   help="an agent pod: refuse unless the owner's controls are carried into a space of the run")
     r.add_argument("--people", help="comma-separated actors counted as people (default: the identity roster)")
     a = ap.parse_args(argv)
     if not a.writer:
@@ -753,7 +783,8 @@ def main(argv=None):
     people = set(a.people.split(",")).__contains__ if a.people else None
     rec = run(spaces, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
               sync=(lambda space: True) if a.offline else None, online=not a.offline,
-              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer))
+              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer),
+              require_controls=a.require_controls)
     print(json.dumps(rec, indent=1))
     stopped = rec["stopped"] or ""
     return 2 if stopped.startswith("another run") else 3 if stopped.startswith(FAILED_STOPS) else 0
