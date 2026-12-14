@@ -67,6 +67,10 @@ def _recheck_with_one_repair(tmp_path, monkeypatch, *, yesterday=False, pr=""):
     monkeypatch.setattr(M, "FRAGMENTS", tmp_path / "frag")
     monkeypatch.setattr(M, "_pull_request", lambda iid: (True, pr))
     monkeypatch.setattr(M, "_dead_lettered", lambda iid: False)
+    # The repair task as the ledger would fold it, held by its assignee: these
+    # tests are about paging and pull requests, never the live ledger (2026-12-13).
+    monkeypatch.setattr(M, "_repair_task", lambda iid: ("found", {"id": iid, "state": "TODO",
+                                                                   "holder": "miles@test", "worker": "miles@test"}))
     day = M.datetime.now(M.timezone.utc).date().isoformat()
     (tmp_path / "state").mkdir()
     v2 = {"id": "v2-egress", "kind": "v2", "title": "v2-verify: egress", "item": "repair-v2-egress"}

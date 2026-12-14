@@ -362,12 +362,27 @@ def _repair_items() -> dict:
             return {}
         out: dict = {}
         for t in taskledger.state_of(space)[0].values():
-            if str(t.get("key") or "").startswith("repair:"):
-                status = "created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW") else "closed"
-                out.setdefault(t["key"][len("repair:"):], []).append((t["id"], status))
+            fault = _fault_of_task(t)
+            if fault:
+                status = ("created" if t["state"] in ("TODO", "NEXT", "WAITING", "REVIEW")
+                          else "done" if t["state"] == "DONE" else "closed")
+                out.setdefault(str(fault), []).append((t["id"], status))
         return out
     except Exception:  # noqa: BLE001
         return {}
+
+
+def _fault_of_task(t: dict) -> str | None:
+    """The fault a repair task is for: its key repair:<fault>, or -- for a repair
+    migrated from the old ledger, which has no key (repair-<fault>[-<date>]) -- its
+    recorded fault (2026-12-13)."""
+    key = str(t.get("key") or "")
+    if key.startswith("repair:"):
+        return key[len("repair:"):]
+    tid = str(t.get("id") or "")
+    if tid.startswith("repair-"):   # most migrated repairs carry no `fault`: the id is the link
+        return str(t.get("fault") or re.sub(r"-\d{8}$", "", tid[len("repair-"):]))
+    return None
 
 
 def _open_items(existing: dict, fid: str) -> list[str]:
@@ -408,7 +423,38 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     if not taskledger.switched(space):
         f["delegation_error"] = f"{space.name} does not run on the task ledger; nowhere to file the repair"
         return ""
-    # One repair per fault, under its key; a declined one is not refiled.
+    # One repair task per fault, keyed or migrated (memory note ENG-2026-12-06-053).
+    # The newest closed one decides (review of #488, round 2): DONE is reopened
+    # with a clean run; CANCELLED or DEFERRED was declined and is never refiled.
+    try:
+        closed = sorted((t for t in taskledger.state_of(space)[0].values()
+                         if _fault_of_task(t) == f["id"] and t.get("state") in ("DONE", "CANCELLED", "DEFERRED")),
+                        key=lambda t: (str(t.get("closed") or t.get("created") or ""),
+                                       str(t.get("key") or "").startswith("repair:")))
+    except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
+        f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return ""
+    deferred = [t for t in closed if t["state"] == "DEFERRED"]
+    if deferred:                    # a deferral has no close time: it stands whenever it was made
+        f["reused"] = True
+        return deferred[-1]["id"]
+    if closed and closed[-1]["state"] != "DONE":
+        f["reused"] = True          # declined: the owner's no stands
+        return closed[-1]["id"]
+    if closed:
+        tid = closed[-1]["id"]
+        try:
+            taskledger.Ledger(space, taskledger.writer_here()).set(
+                tid, state="TODO", reopen=True, assignee=f["assignee"], body=body,
+                reopened=datetime.now(timezone.utc).date().isoformat(),
+                reopened_after=_actor(closed[-1].get("worker")) or None,
+                **{k: None for k in ("failures", "plan", "waiting_for", "attempt", "closed_reason", "resolution")})
+        except Exception as exc:  # noqa: BLE001 -- report, never crash the sweep
+            f["delegation_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            return ""
+        f["reused"] = True
+        return tid
+    # Otherwise one repair per fault, under its key; a declined one is not refiled.
     try:
         tid, _added = taskledger.Ledger(space, taskledger.writer_here()).ensure(
             f"Repair: {f['title']}", key=f"repair:{f['id']}", state="TODO", tags=["AI"], assignee=f["assignee"],
@@ -528,6 +574,12 @@ def _needs(f: dict) -> str:
             if ready is False:
                 return f"in review: a second model reviews the pull request {url} before you do"
             return f"review the pull request {url}" + ("" if ready else " (could not tell whether a second model reviewed it)")
+        # Who really holds it, from the task ledger (owner, 2026-12-13): "on it" was
+        # said for six days about tasks nobody had picked up while no overnight
+        # work ran. Unreadable -> the old line, as before.
+        line = _task_line(f["item"], who)
+        if line:
+            return line
         return (f"in repair: {who} is on it" if asked
                 else f"in repair: {who} is on it (could not tell whether a fix is waiting for review)")
     if f.get("kind") == "escalation":
@@ -537,6 +589,56 @@ def _needs(f: dict) -> str:
     if f.get("kind") == "delivery":
         return "a person: an alert or briefing reached nobody"
     return "a person: nothing could be delegated"
+
+
+def _repair_task(iid: str) -> tuple[str, dict | None]:
+    """("found", task) as the task ledger folds it, ("missing", None) when a readable
+    ledger has no such task, ("unreadable", None) when the space is not on the task
+    ledger or cannot be read."""
+    try:
+        from jobs.autofix import _space
+        import taskledger
+        space = _space(ROOT)
+        if not taskledger.switched(space):
+            return "unreadable", None
+        task = taskledger.state_of(space)[0].get(iid)
+    except Exception:  # noqa: BLE001 -- unreadable: say what we said before
+        return "unreadable", None
+    return ("found", task) if task else ("missing", None)
+
+
+def _actor(writer) -> str:
+    """`miles@dayshift` -> `miles`: the agent, not the machine it wrote from."""
+    return str(writer or "").split("@", 1)[0]
+
+
+def _task_line(iid: str, who: str) -> str:
+    """What is really happening to a repair task, from its state first (the runner
+    releases a task whenever an attempt ends, so outside a live run nobody holds
+    anything), then who holds or worked on it. '' when the ledger cannot be read."""
+    status, task = _repair_task(iid)
+    if status == "unreadable":
+        return ""
+    if status == "missing":
+        return f"assigned to {who}, but no repair task for it is in the task ledger"
+    state = str(task.get("state") or "")
+    if state == "REVIEW":
+        return "a fix is waiting for your review"
+    if state == "WAITING":
+        return f"waiting for: {str(task.get('waiting_for') or 'a reason not recorded')[:160]}"
+    if state in ("DONE", "CANCELLED", "DEFERRED"):
+        return f"the repair task was closed ({state}) but the check still fails"
+    if task.get("holder"):
+        return f"in repair: {_actor(task['holder'])} is on it"
+    if task.get("attempt"):  # the runner holds it for a person until `attempt` is cleared
+        who_ran = _actor(task.get("worker")) or who
+        return (f"held for you: {who_ran}'s last run ended without a result ({task['attempt']}); "
+                "clear it to let the runner try again")
+    if task.get("reopened") and task.get("worker") and _actor(task["worker"]) == task.get("reopened_after"):
+        return f"reopened: the fault came back after {_actor(task['worker'])}'s fix"
+    if task.get("worker"):
+        return f"{_actor(task['worker'])} tried and let it go; nobody holds it now"
+    return f"assigned to {who}; nobody has picked it up yet"
 
 
 def _dead_lettered(iid: str) -> bool:
