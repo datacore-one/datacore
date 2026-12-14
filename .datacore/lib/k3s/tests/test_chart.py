@@ -403,3 +403,14 @@ def test_standby_mounts_the_agents_secret_files_too():
     dep = {d["metadata"]["name"]: d for d in agent_deployments([d for d in yaml.safe_load_all(out) if d])}["winston"]
     c = _containers(dep)["standby"]
     assert any(x["mountPath"] == "/etc/datacored.env" for x in c["volumeMounts"])
+
+
+def test_a_gateway_only_setting_reaches_the_gateway_and_no_other_container():
+    """Owner, 14 December 2026: Data's commit guard (NIGHTSHIFT_RUN=1) goes into his gateway's own configuration,
+    covering chats and the runner's gateway turns, never his cron jobs (some commit to code checkouts on main)."""
+    deps = render_runtimes("--set", "agents.data.gateway.env[0].name=NIGHTSHIFT_RUN",
+                           "--set-string", "agents.data.gateway.env[0].value=1")
+    data = _containers(deps["data"])
+    assert _env(data["gateway"])["NIGHTSHIFT_RUN"] == "1"
+    assert all("NIGHTSHIFT_RUN" not in _env(c) for name, c in data.items() if name != "gateway")
+    assert all("NIGHTSHIFT_RUN" not in _env(c) for c in _containers(deps["tris"]).values())
