@@ -268,11 +268,31 @@ def test_on_a_pod_a_missing_roster_refuses_the_agents_other_names_would_be_misse
     assert go([tmp_path], stand, require_controls=True)["stopped"].startswith("the owner's controls are not here")
 
 
-def test_the_publishers_commit_is_not_an_escape_from_the_task():
+def test_the_publishers_commit_is_not_an_escape_from_the_task_but_an_agents_edit_is(tmp_path):
+    space, origin = space_with_origin(tmp_path)
+    OC.publish(space, cos(tmp_path, control=json.dumps({"tris": {"paused": True}}),
+                          policy="snoozed_until: null\n"))
+    git("pull", "-q", "origin", "main", cwd=space)
+    published = git("rev-parse", "HEAD", cwd=space)
     token = {"writer": "winston@winston", "is_person": lambda a: False, "same_agent": lambda a, b: False}
     for name in ("agent-control.json", "policies.yaml"):
-        assert R.added_here(".", token, "0" * 40, f".datacore/controls/{name}")
-    assert not R.added_here(".", token, "0" * 40, ".datacore/controls/other.json")
+        assert R.added_here(space, token, published, f".datacore/controls/{name}")
+    (space / ".datacore/controls/agent-control.json").write_text("{}")
+    git("commit", "-q", "-am", "un-pause myself", cwd=space)
+    assert not R.added_here(space, token, git("rev-parse", "HEAD", cwd=space), ".datacore/controls/agent-control.json")
+
+
+def test_a_publish_never_pushes_other_local_work(tmp_path):
+    """Local commits on the publishing machine can be held for a person: only the controls commit is pushed."""
+    space, origin = space_with_origin(tmp_path)
+    (space / "code.py").write_text("held for a person\n")
+    git("add", "code.py", cwd=space)
+    git("commit", "-q", "-m", "agent commit held for a person", cwd=space)
+    before = git("status", "--porcelain", cwd=space)
+    assert OC.publish(space, cos(tmp_path, control=json.dumps({"tris": {"paused": True}}))) == "published"
+    log = git("--git-dir", str(origin), "log", "--format=%s", "main", cwd=tmp_path)
+    assert "agent commit held for a person" not in log and log.startswith("owner controls")
+    assert git("status", "--porcelain", cwd=space) == before  # the shared working tree is not touched
 
 
 def test_a_paused_run_leaves_no_record_to_commit_every_fifteen_minutes(tmp_path):
