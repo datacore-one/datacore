@@ -12,8 +12,9 @@ files leaves the machine. No agent-control.json means nobody is paused: publishe
 pause" from "no copy". A source that cannot be read is published as a control that cannot be read, so every pod
 refuses as the source machine does.
 
-The remote is the truth: what is wanted is compared with the remote's copy, so a publish that could not push is
-pushed by the next run. The space's sync lock is held throughout, and a pull that does not merge is aborted.
+The remote is the truth: what is wanted is compared with the remote's main, and a change is one commit on top of
+it, built with git plumbing and pushed by its own id. The local branch, index and working tree are never touched
+(local commits can be held for a person); the space's own sync brings the commit in later.
 
     owner_controls.py publish --space DIR [--from ~/.datacore/cos]
 """
@@ -60,48 +61,46 @@ def wanted(source):
     return out
 
 
-def _git(space, *args, check=True):
-    p = subprocess.run(["git", "-C", str(space), *args], capture_output=True, text=True, timeout=120)
+MESSAGE = "owner controls: the owner's pause and snooze, carried to the agents"  # taskrun.added_here knows it
+
+
+def _git(space, *args, check=True, env=None, input=None):
+    p = subprocess.run(["git", "-C", str(space), *args], capture_output=True, text=True, timeout=120,
+                       env=env, input=input)
     if check and p.returncode != 0:
         raise RuntimeError(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()[-300:]}")
     return p
 
 
 def _publish(space, want):
+    """One commit on top of the remote's main holding only the two copies, pushed by its own id: never the local
+    branch (its commits can be held for a person), never the shared working tree or index (review of PR 508)."""
+    import os
+    import tempfile
     if _git(space, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != BRANCH:
         raise RuntimeError(f"{space} is not on {BRANCH}: the pods read {BRANCH}, so nothing would reach them")
     _git(space, "fetch", "-q", "origin", BRANCH)
-    remote = {n: _git(space, "show", f"origin/{BRANCH}:{CONTROLS / n}", check=False) for n in NAMES}
-    remote = {n: (p.stdout.encode() if p.returncode == 0 else None) for n, p in remote.items()}
-    if remote == want:
-        return "unchanged"
-    dest = space / CONTROLS
-    dest.mkdir(parents=True, exist_ok=True)
-    paths = [str(CONTROLS / n) for n in NAMES]  # exactly these two, never anything else put in the folder
+    base = _git(space, "rev-parse", f"origin/{BRANCH}").stdout.strip()
+    have = {}
     for n in NAMES:
-        out = dest / n
-        if want[n] is None:
-            out.unlink(missing_ok=True)
-        elif not out.exists() or out.read_bytes() != want[n]:
-            tmp = out.with_name(f".{n}.tmp")
-            tmp.write_bytes(want[n])
-            tmp.replace(out)
-    for n, path in zip(NAMES, paths):
-        if want[n] is None:
-            _git(space, "rm", "-q", "--cached", "--ignore-unmatch", "--", path)
-        else:
-            _git(space, "add", "--", path)
-    paths = [path for path in paths if _git(space, "ls-files", "--error-unmatch", "--", path, check=False).returncode == 0
-             or _git(space, "cat-file", "-e", f"HEAD:{path}", check=False).returncode == 0]
-    if _git(space, "diff", "--cached", "--quiet", "--", *paths, check=False).returncode:
-        _git(space, "commit", "-q", "-m", "owner controls: the owner's pause and snooze, carried to the agents",
-             "--", *paths)
-    pull = _git(space, "pull", "-q", "--no-rebase", "--no-edit", "origin", BRANCH, check=False)
-    if pull.returncode != 0:
-        if (Path(_git(space, "rev-parse", "--absolute-git-dir").stdout.strip()) / "MERGE_HEAD").exists():
-            _git(space, "merge", "--abort", check=False)  # never leave the shared tree mid-merge
-        raise RuntimeError(f"git pull failed: {(pull.stderr or pull.stdout).strip()[-300:]}")
-    _git(space, "push", "-q", "origin", f"HEAD:{BRANCH}")
+        shown = _git(space, "show", f"{base}:{CONTROLS / n}", check=False)
+        have[n] = shown.stdout.encode() if shown.returncode == 0 else None
+    if have == want:
+        return "unchanged"
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
+        _git(space, "read-tree", base, env=env)
+        for n in NAMES:
+            path = str(CONTROLS / n)
+            if want[n] is None:
+                _git(space, "update-index", "--force-remove", "--", path, env=env)
+            else:
+                blob = subprocess.run(["git", "-C", str(space), "hash-object", "-w", "--stdin"], input=want[n],
+                                      capture_output=True, timeout=60, check=True).stdout.decode().strip()
+                _git(space, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+        tree = _git(space, "write-tree", env=env).stdout.strip()
+    commit = _git(space, "commit-tree", tree, "-p", base, "-m", MESSAGE).stdout.strip()
+    _git(space, "push", "-q", "origin", f"{commit}:refs/heads/{BRANCH}")  # refused if main moved: next run retries
     return "published"
 
 

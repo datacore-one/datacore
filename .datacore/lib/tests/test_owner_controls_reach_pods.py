@@ -44,6 +44,13 @@ def space_with_origin(tmp_path):
     return space, origin
 
 
+def remote(tmp_path, name):
+    """The published copy on the remote's main (the publisher never touches the working tree), or None."""
+    p = subprocess.run(["git", "--git-dir", str(tmp_path / "origin.git"), "show", f"main:.datacore/controls/{name}"],
+                       capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
 def cos(tmp_path, control=None, policy=None):
     d = tmp_path / "cos"
     d.mkdir(exist_ok=True)
@@ -73,8 +80,8 @@ def test_the_publisher_carries_both_controls_into_the_space_and_pushes_only_them
 def test_no_pause_written_anywhere_is_published_as_an_empty_control(tmp_path):
     space, _ = space_with_origin(tmp_path)
     assert OC.publish(space, cos(tmp_path)) == "published"
-    assert json.loads((space / ".datacore/controls/agent-control.json").read_text()) == {}
-    assert not (space / ".datacore/controls/policies.yaml").exists()
+    assert json.loads(remote(tmp_path, "agent-control.json")) == {}
+    assert remote(tmp_path, "policies.yaml") is None
 
 
 def test_a_resume_is_carried_too(tmp_path):
@@ -83,7 +90,7 @@ def test_a_resume_is_carried_too(tmp_path):
     OC.publish(space, src)
     (src / "agent-control.json").write_text(json.dumps({"tris": {"paused": False}}))
     assert OC.publish(space, src) == "published"
-    assert json.loads((space / ".datacore/controls/agent-control.json").read_text()) == {"tris": {"paused": False}}
+    assert json.loads(remote(tmp_path, "agent-control.json")) == {"tris": {"paused": False}}
 
 
 def test_the_publisher_says_ok_or_fail_in_one_line(tmp_path, capsys):
@@ -213,6 +220,7 @@ def test_a_copy_in_a_space_that_sat_out_does_not_count(tmp_path):
 def test_the_committed_copy_counts_not_an_edit_in_the_working_tree(tmp_path):
     space, origin = space_with_origin(tmp_path)
     OC.publish(space, cos(tmp_path, control=json.dumps({"tris": {"paused": True}})))
+    (space / ".datacore/controls").mkdir(parents=True, exist_ok=True)
     (space / ".datacore/controls/agent-control.json").write_text("{}")  # an agent un-pausing itself on disk
     work(space, "Research the market")
     stand = Stand()
@@ -245,10 +253,9 @@ def test_only_the_pause_is_published(tmp_path):
               policy="enabled: true\nsnoozed_until: null\npaused_cadences: [secret-cadence]\n"
                      "attention_overrides: {someone: {force_band: red}}\n")
     OC.publish(space, src)
-    text = (space / ".datacore/controls/policies.yaml").read_text() + \
-        (space / ".datacore/controls/agent-control.json").read_text()
+    text = remote(tmp_path, "policies.yaml") + remote(tmp_path, "agent-control.json")
     assert "secret-cadence" not in text and "someone" not in text and "private note" not in text
-    assert json.loads((space / ".datacore/controls/agent-control.json").read_text()) == {"tris": {"paused": True}}
+    assert json.loads(remote(tmp_path, "agent-control.json")) == {"tris": {"paused": True}}
 
 
 def test_a_control_that_cannot_be_read_on_the_box_makes_every_pod_refuse(tmp_path):

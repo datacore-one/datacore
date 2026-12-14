@@ -451,8 +451,9 @@ def added_here(space, token, sha, path):
         return False
     if path == "org/nightshift.org":  # the runner's own printed view: nothing reads tasks from it
         return True
-    if path in CARRIED_PATHS:  # the owner's controls, published on this machine (owner_controls.py)
-        return True
+    if path in CARRIED_PATHS:  # the owner's controls, published on this machine: the publisher's commit only
+        import owner_controls
+        return (git(space, "log", "-1", "--format=%s", sha) or "") == owner_controls.MESSAGE
     stat = (git(space, "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--numstat", sha, "--", path) or "").splitlines()
     if not stat or any(x.split("\t")[1] != "0" for x in stat):
         return False
