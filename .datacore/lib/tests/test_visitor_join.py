@@ -34,6 +34,10 @@ def _state(tmp_path, monkeypatch):
     monkeypatch.setattr(vj, "RECORD", tmp_path / "join.json")
     monkeypatch.setattr(vj, "ATTEMPT", tmp_path / "join-attempt.json")
     monkeypatch.setattr(vj, "LOG", tmp_path / "join.log")
+    # Never the real checker or the real duties file: on the Mac `checkers()` names mac-job-verify, and a test
+    # run used to start it through jobs/run.py and rewrite ~/.datacore/state/join-duties.json (review, 15 Dec).
+    monkeypatch.setattr(vj, "DUTIES", tmp_path / "join-duties.json")
+    monkeypatch.setattr(vj, "run_checkers", lambda: {})
     monkeypatch.setattr(awake.sys, "platform", "darwin")
     monkeypatch.setattr(awake, "always_on", lambda machine, roster=None: False)
     monkeypatch.setattr(awake, "in_dark_wake", lambda **kw: False)

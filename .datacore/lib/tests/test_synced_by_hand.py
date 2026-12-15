@@ -90,7 +90,7 @@ def test_the_hourly_cycle_script_ends_ok_when_it_is_the_only_space_not_synced(ro
 
 
 def test_the_joins_measure_does_not_fetch_it(root, monkeypatch):
-    """The Mac's join measures every space before and after its cycle, with a fetch (visitor_join.measure)."""
+    """The Mac's join measures every space before and after its cycle (visitor_join.measure; until 15 Dec with a fetch)."""
     import visitor_join
     r, space, called = root
     (space / ".datacore" / "events").mkdir()
