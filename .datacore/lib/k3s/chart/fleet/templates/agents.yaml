@@ -181,6 +181,11 @@ spec:
           {{- end }}
           env:
             {{- include "fleet.agentEnv" (list $root $a) | nindent 12 }}
+            {{- /* The gateway's own settings, no other container's: e.g. the commit guard for every session the
+                   gateway runs (owner, 14 December 2026), never the agent's cron jobs. */}}
+            {{- range ($a.gateway.env | default list) }}
+            - {name: {{ .name | quote }}, value: {{ .value | quote }}}
+            {{- end }}
           {{- include "fleet.containerSecurity" . | nindent 10 }}
           resources: {{- toYaml $a.gateway.resources | nindent 12 }}
           volumeMounts:

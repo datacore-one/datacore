@@ -301,6 +301,60 @@ def pause_reason(agent, path=None, names=None):
     return f"paused by the owner ({', '.join(stopped)}) until resumed" if stopped else ""
 
 
+CARRIED = Path(".datacore") / "controls"  # the owner's controls as carried into a space (owner_controls.py)
+
+
+CARRIED_PATHS = {str(CARRIED / "agent-control.json"), str(CARRIED / "policies.yaml")}
+
+
+def committed(space, name):
+    """The committed copy of a carried control (the remote's main after the sync, else HEAD), never the working
+    tree: an edit on disk by an agent un-pausing itself does not count (review of PR 508). Not a checkout: the
+    file on disk. None when there is no copy."""
+    space = Path(space)
+    if not (space / ".git").exists():
+        f = space / CARRIED / name
+        return f.read_bytes() if f.exists() else None
+    for ref in ("origin/main", "HEAD"):
+        if git(space, "rev-parse", "--verify", "-q", ref):
+            shown = L.git(space, "show", f"{ref}:{CARRIED / name}", check=False)
+            return shown.stdout.encode() if shown.returncode == 0 else None
+    return None
+
+
+def owners_pause(agent, spaces, require=False):
+    """Why `agent` may not start: this machine's own controls, then the owner's controls carried into `spaces`
+    (the run's spaces that synced; owner, 14 December: the pause reaches every pod). `require` (an agent pod,
+    after the sync): no carried copy, or no roster to read the agent's other names, is a refusal."""
+    import tempfile
+    why = pause_reason(agent)
+    if why:
+        return why
+    found = 0
+    for space in spaces:
+        control = committed(space, "agent-control.json")
+        if control is None:
+            continue
+        found += 1
+        policy = committed(space, "policies.yaml")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d).resolve()  # the policy reader refuses a path through a symlink
+            (d / "agent-control.json").write_bytes(control)
+            if policy is not None:
+                (d / "policies.yaml").write_bytes(policy)
+            why = pause_reason(agent, d / "policies.yaml")
+        if why:
+            return why
+    if require:
+        import actor_identity
+        if not found:
+            return (f"the owner's controls are not here: no {CARRIED}/agent-control.json committed in a space "
+                    "that synced: " + ", ".join(map(str, spaces)))[:300]
+        if not Path(actor_identity.PRINCIPALS).exists():
+            return "the owner's controls are not here: no roster, so the agent's other names cannot be checked"
+    return ""
+
+
 def repository(space):
     """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
     without credentials or `.git`, else its own path."""
@@ -397,6 +451,9 @@ def added_here(space, token, sha, path):
         return False
     if path == "org/nightshift.org":  # the runner's own printed view: nothing reads tasks from it
         return True
+    if path in CARRIED_PATHS:  # the owner's controls, published on this machine: the publisher's commit only
+        import owner_controls
+        return (git(space, "log", "-1", "--format=%s", sha) or "") == owner_controls.MESSAGE
     stat = (git(space, "diff-tree", "--root", "-r", "-m", "--no-commit-id", "--numstat", sha, "--", path) or "").splitlines()
     if not stat or any(x.split("\t")[1] != "0" for x in stat):
         return False
@@ -542,12 +599,15 @@ def one_locked(space, *args, **kwargs):
 
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
-        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True):
+        sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True,
+        require_controls=False):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks.
     `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
     `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task."""
     agent = L.actor(writer)
-    paused = paused or pause_reason
+    synced = []  # the spaces that synced: only their committed copies count, and only after the sync
+    after_sync = []  # set once the spaces have synced: from then on a pod requires the carried copy
+    paused = paused or (lambda a: owners_pause(a, synced, require_controls and bool(after_sync)))
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
@@ -569,6 +629,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     def write_records():
         rec["plan_only"].sort()
         rec["finished"] = now()
+        if (str(rec["stopped"] or "").startswith("paused by the owner") and not rec["tasks"] and not rec["adopted"]
+                and not rec["released"]):
+            return  # a paused pod's run did nothing: no record to commit every 15 minutes (review of PR 508)
         for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
             here, exists = str(space), space.exists()
             try:
@@ -614,9 +677,14 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 else:
                     rec["sat_out"].append(str(space))
                     rec["why_sat_out"][str(space)] = why or "sync failed"
+            synced.extend(live)
+            after_sync.append(True)
+            why = paused(agent)  # read again: the sync may have brought the owner's pause (or its absence)
+            if why:
+                rec["stopped"] = why
             for space in live:
                 release_left_over(space, writer, rec)
-            for space in live if overnight else []:  # the tag is enough: take on approved AI work, up to the limit
+            for space in live if overnight and not rec["stopped"] else []:  # the tag is enough: take on approved AI work, up to the limit
                 state, events = L.state_of(space)[0], L.load(space)[0]
                 mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
                 refused = []
@@ -632,7 +700,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
                 rec["refused"] += refused
                 where.update({tid: str(space) for tid in refused})
-            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit]:
+            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit] if not rec["stopped"] else []:
                 if space in dirty:  # held for a person: nothing more runs on whatever the agent left
                     continue
                 why = paused(agent)  # the owner may pause while the run is under way
@@ -708,13 +776,17 @@ def claude_code(writer):
 #: and the old runner's tasks.
 OVERNIGHT = ("standin", "claude-code")
 #: Each starts the agent as a child of this process, so NIGHTSHIFT_RUN (the commit guard) and the executor's policy
-#: settings reach every command it runs. OpenClaw's gateway route is not offered: its agent's tools run in the
-#: gateway's own server process, which this run's environment never reaches (independent review, 13 December).
+#: settings reach every command it runs -- except the routes in GUARD_IN_GATEWAY, whose tools run in the gateway's
+#: own server process, which this run's environment never reaches (independent review, 13 December). Such a route
+#: carries the guard only in the gateway's own configuration (owner, 14 December: Data stays on his gateway and
+#: subscription; fleet chart agents.<name>.gateway.env sets NIGHTSHIFT_RUN=1).
+GUARD_IN_GATEWAY = ("openclaw-gateway",)
 EXECUTORS = {"standin": lambda writer: standin,
              **{name: (lambda writer, name=name: agent_executor(name, writer))
-                for name in ("claude-code", "hermes", "openclaw")}}
+                for name in ("claude-code", "hermes", "openclaw", *GUARD_IN_GATEWAY)}}
 #: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
-FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read")
+FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read",
+                "the owner's controls are not here")
 
 
 def is_overnight_writer(writer):
@@ -739,6 +811,8 @@ def main(argv=None):
     r.add_argument("--offline", action="store_true", help="do not sync (tests, a dry look)")
     r.add_argument("--executor", choices=sorted(EXECUTORS), required=True)
     r.add_argument("--today")
+    r.add_argument("--require-controls", action="store_true",
+                   help="an agent pod: refuse unless the owner's controls are carried into a space of the run")
     r.add_argument("--people", help="comma-separated actors counted as people (default: the identity roster)")
     a = ap.parse_args(argv)
     if not a.writer:
@@ -753,7 +827,8 @@ def main(argv=None):
     people = set(a.people.split(",")).__contains__ if a.people else None
     rec = run(spaces, a.writer, EXECUTORS[a.executor](a.writer), limit=a.limit, today=a.today, people=people,
               sync=(lambda space: True) if a.offline else None, online=not a.offline,
-              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer))
+              overnight=a.executor in OVERNIGHT and is_overnight_writer(a.writer),
+              require_controls=a.require_controls)
     print(json.dumps(rec, indent=1))
     stopped = rec["stopped"] or ""
     return 2 if stopped.startswith("another run") else 3 if stopped.startswith(FAILED_STOPS) else 0

@@ -129,7 +129,7 @@ def test_a_paused_agent_starts_nothing(tmp_path):
 def test_a_pause_set_during_a_run_stops_it_before_the_next_task(tmp_path):
     work(tmp_path, "First", priority="A")
     work(tmp_path, "Second", priority="B")
-    answers = iter(["", "", "paused by the owner until resumed"])
+    answers = iter(["", "", "", "paused by the owner until resumed"])  # start, after the sync, First, Second
     stand = Stand()
     rec = go([tmp_path], stand, paused=lambda agent: next(answers, "paused by the owner until resumed"))
     assert [c[0] for c in stand.calls] == ["First"]
@@ -386,10 +386,12 @@ def test_another_agent_with_the_overnight_executor_still_takes_nothing_unassigne
     assert got["overnight"] is False
 
 
-def test_the_gateway_route_is_not_offered_it_cannot_carry_the_commit_guard():
-    """OpenClaw's gateway runs the agent's tools in its own server process: NIGHTSHIFT_RUN never reaches a commit
-    the agent makes. Data runs through `openclaw agent exec`, a child of the runner."""
-    assert "openclaw-gateway" not in R.EXECUTORS and "openclaw" in R.EXECUTORS
+def test_the_gateway_route_is_offered_its_guard_lives_in_the_gateways_own_configuration():
+    """OpenClaw's gateway runs the agent's tools in its own server process, which the runner's NIGHTSHIFT_RUN never
+    reaches. Owner, 14 December 2026 (memory note ENG-2026-12-14-018): Data stays on the gateway and its
+    subscription, with the guard set in the gateway's own configuration (fleet chart: agents.data.gateway.env)."""
+    assert "openclaw-gateway" in R.EXECUTORS and "openclaw" in R.EXECUTORS
+    assert "openclaw-gateway" in R.GUARD_IN_GATEWAY
 
 
 def test_two_clones_with_any_remote_shape_are_one_repository_by_their_first_commit(tmp_path):

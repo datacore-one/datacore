@@ -47,7 +47,7 @@ def build(root: Path, today: str) -> str:
     w("")
     w(f"Generated {_literal(today)} by `.datacore/lib/intent_review.py`. "
       "Owner-private aggregate of `.datacore/intents.org` and discovered "
-      "spaces' `org/intents.org`, with priorities from `.datacore/cos/priorities.yaml`.")
+      "spaces' `org/intents.org`, with priorities from `0-personal/org/priorities.yaml`.")
     w("")
     w("| | |")
     w("|---|---|")

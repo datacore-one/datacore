@@ -24,7 +24,7 @@ def space(root, relative, name):
     return path
 
 
-@pytest.mark.parametrize('source', ['.datacore/intents.org', '.datacore/cos/priorities.yaml',
+@pytest.mark.parametrize('source', ['.datacore/intents.org', '0-personal/org/priorities.yaml',
                                     '.datacore/tags.yaml', 'team/org/next_actions.org'])
 def test_unreadable_input_cannot_be_an_empty_graph_or_task_set(tmp_path, source):
     space(tmp_path, 'team', 'team')
@@ -126,7 +126,7 @@ def test_ambiguous_or_unsafe_graph_is_refused(tmp_path, bad):
 @pytest.mark.parametrize('bad', ['spotlight: [', 'spotlight: []\nspotlight: [ghost]\n',
                                'spotlight: [{rank: -1}]\n', 'spotlight: [{keywords: string}]\n'])
 def test_invalid_spotlight_is_not_silently_neutral(tmp_path, bad):
-    write(tmp_path / '.datacore/cos/priorities.yaml', bad)
+    write(tmp_path / '0-personal/org/priorities.yaml', bad)
     with pytest.raises(ValueError):
         IntentGraph.load(tmp_path)
 

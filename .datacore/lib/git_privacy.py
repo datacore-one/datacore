@@ -102,7 +102,10 @@ def outgoing_commits(repo: Path, remote_name: str, lines) -> set[str]:
         local = commit_id(repo, local)
         if remote.strip("0"):
             remote = commit_id(repo, remote)
-            outgoing = git_bytes(repo, "rev-list", remote + ".." + local)
+            # Not on this branch's remote tip, and not on any other branch of the remote:
+            # a commit the remote already has is published, and scanning it again guards
+            # nothing (a merged-in public fixture once blocked a release-branch push).
+            outgoing = git_bytes(repo, "rev-list", local, "^" + remote, "--not", "--remotes=" + remote_name)
         else:
             outgoing = git_bytes(repo, "rev-list", local, "--not", "--remotes=" + remote_name)
         revisions.update(outgoing.decode().splitlines())
