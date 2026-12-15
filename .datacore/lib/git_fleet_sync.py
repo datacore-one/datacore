@@ -337,6 +337,10 @@ def sync_repo(repo: Path, execute: bool, hold: tuple = (), pull: bool = False) -
     if (repo / '.datacore-nosync').exists():
         result['status'] = 'SKIP — .datacore-nosync marker present'
         return result
+    from gitsync import by_hand
+    if by_hand(repo):
+        result['status'] = 'SKIP — synced by hand (.datacore/sync-phase says manual)'
+        return result
 
     if not branch:
         result['status'] = 'SKIP — detached HEAD'
@@ -1177,9 +1181,10 @@ def main() -> int:
     import socket
     import time as _time
     host = socket.gethostname().split('.')[0]
+    from gitsync import by_hand
     stranded = []
     for repo in repos:
-        if repo.name in hold:
+        if repo.name in hold or by_hand(repo):  # a person syncs it; its unpushed work is expected
             continue
         for branch, n, oldest in stranded_branches(repo):
             stranded.append((repo.name, branch, n, oldest))

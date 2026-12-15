@@ -678,6 +678,12 @@ def finalize_session_scope(dry_run: bool, allow_journal_shrink: bool = False) ->
             "left_for_other_sessions": others,
             "already_committed": already_committed,
         }
+        from gitsync import by_hand
+        if by_hand(repo):
+            entry.update(ok=None, note="synced by hand (.datacore/sync-phase says manual): "
+                                       "not committed or pushed here; a person syncs it")
+            results.append(entry)
+            continue
         if not staged:
             entry["ok"] = None
             # DO NOT ASSERT ATTRIBUTION FROM AN EMPTY SET. When the session's
@@ -908,8 +914,11 @@ def session_scope_rows(mine: list[str], repos: list[dict]) -> tuple[dict, str]:
         name = str(owner.relative_to(DATACORE_ROOT)) if owner != DATACORE_ROOT else "."
         by_repo.setdefault(name, set()).add(str(fp.relative_to(owner)))
     uncommitted, unpushed = [], []
+    from gitsync import by_hand
     for name, rel in sorted(by_repo.items()):
         repo = DATACORE_ROOT if name == "." else DATACORE_ROOT / name
+        if by_hand(repo):
+            continue  # finalize left it for a person (synced by hand): not scored
         left = sorted(rel & git_dirty(repo))
         if left:
             uncommitted.append(f"{name}: {left[:3]}")
