@@ -1181,9 +1181,10 @@ def main() -> int:
     import socket
     import time as _time
     host = socket.gethostname().split('.')[0]
+    from gitsync import by_hand
     stranded = []
     for repo in repos:
-        if repo.name in hold:
+        if repo.name in hold or by_hand(repo):  # a person syncs it; its unpushed work is expected
             continue
         for branch, n, oldest in stranded_branches(repo):
             stranded.append((repo.name, branch, n, oldest))

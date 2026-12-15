@@ -835,12 +835,14 @@ def switched(repo, root=None, cat=None):
 
 
 def by_hand(repo):
-    """True when the repository's own marker says `manual`: a person syncs it, no scheduled sync contacts its
-    remote (owner, 15 December 2026: a space whose server is reachable only from a network agents may not use)."""
-    try:
-        return (Path(repo) / MARKER).read_text().strip() == "manual"
-    except OSError:
-        return False
+    """True when the repository's marker, or the marker of a space it sits in, says `manual`: a person syncs it,
+    no scheduled sync contacts its remote (owner, 15 December 2026: a space whose server is reachable only from
+    a network agents may not use)."""
+    for place in (Path(repo).absolute(), *Path(repo).absolute().parents):
+        with suppress(OSError):
+            if (place / MARKER).read_text().strip().lower() == "manual":
+                return True
+    return False
 
 
 def check_repo(repo, category):

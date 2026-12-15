@@ -768,7 +768,7 @@ def _through_gitsync(path: Path, root: Path | None, cat: str | None = None):
     """The one door's result for a repository whose marker says so (DIP-0051), else None (the old way)."""
     import gitsync
     root = Path(root or _data_root())
-    if not gitsync.switched(path, root, cat):
+    if not (gitsync.switched(path, root, cat) or gitsync.by_hand(path)):  # by hand: the door skips it
         return None
     r = gitsync.sync_repo(path, cat or gitsync.category(Path(path), root, gitsync.registry(root)) or "knowledge")
     gitsync.report([r], partial=True)

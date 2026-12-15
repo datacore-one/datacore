@@ -2,6 +2,7 @@
 scheduled sync touches its remote -- the hourly cycle, the one door, the old fleet sync and the daily
 comparison each skip it, say so in one line, and do not count it as a failure. The space's remote here is a
 trap: any fetch, push or ls-remote against it leaves a file behind."""
+import json
 import os
 import subprocess
 import sys
@@ -96,3 +97,71 @@ def test_the_joins_measure_does_not_fetch_it(root, monkeypatch):
     monkeypatch.setattr(visitor_join, "ROOT", r)
     visitor_join.measure(fetch=True, sleep_log="")
     assert not called.exists()
+
+
+# --- independent review, 15 December 2026 -------------------------------------------------------------------
+
+
+def test_the_trap_springs_on_push_and_ls_remote_too(root):
+    r, space, called = root
+    git(space, "ls-remote", "origin", check=False)
+    assert called.exists()
+    called.unlink()
+    git(space, "push", "origin", "main", check=False)
+    assert called.exists()
+
+
+def test_review1_the_old_transport_door_skips_it(root):
+    """ledger_transport.converge and sync_outcomes (the box's 15-minute sync, /sync, /today, /tomorrow)."""
+    import ledger_transport
+    r, space, called = root
+    (r / ".datacore" / "registry").mkdir(parents=True)
+    (r / ".datacore" / "registry" / "repositories.yaml").write_text(
+        "repositories:\n  10-byhand:\n    category: knowledge\n")
+    res = ledger_transport.converge(space, root=r)
+    assert res.ok and "by-hand" in str(res.reason) + json.dumps(res.context, default=str), res
+    assert ledger_transport.sync_outcomes(r, include_code=False) == [("10-byhand", "knowledge", "by-hand")]
+    assert git(space, "log", "-1", "--format=%s") == "seed", "nothing may be committed for a sync"
+    assert not called.exists()
+
+
+def test_review2_an_agents_wrap_up_does_not_push_it(root, monkeypatch):
+    import wrap_up_mechanics as wm
+    r, space, called = root
+    monkeypatch.setattr(wm, "DATACORE_ROOT", r)
+    monkeypatch.setattr(wm, "spaces", lambda: [space])
+    monkeypatch.setattr(wm, "session_files", lambda: ([str(space / "journal/today.md")], None))
+    out = wm.finalize_session_scope(dry_run=False)
+    [entry] = [e for e in out["pushes"] if e["repo"] == "10-byhand"]
+    assert entry["ok"] is None and "by hand" in entry["note"], entry
+    assert not called.exists()
+
+
+def test_review3_a_project_inside_it_is_synced_by_hand_too(root, tmp_path):
+    import git_fleet_sync
+    r, space, called = root
+    origin, project = make_origin(tmp_path, name="proj")
+    (space / "2-projects").mkdir()
+    project = project.rename(space / "2-projects" / "proj")
+    trap = tmp_path / "trap-upload-pack"
+    git(project, "config", "remote.origin.uploadpack", str(trap))
+    git(project, "config", "remote.origin.receivepack", str(tmp_path / "trap-receive-pack"))
+    assert gitsync.by_hand(project)
+    assert git_fleet_sync.sync_repo(project, execute=True, pull=True)["status"].startswith("SKIP")
+    assert not called.exists()
+
+
+def test_review4_its_unpushed_work_is_not_a_fleet_sync_failure(root, monkeypatch, capsys):
+    import git_fleet_sync
+    r, space, called = root
+    monkeypatch.setattr(git_fleet_sync, "stranded_branches", lambda repo: [("side", 3, 1.0)])
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(r), "--execute", "--pull"])
+    git_fleet_sync.main()
+    assert "work older than a day" not in capsys.readouterr().out
+    assert not called.exists()
+
+
+def test_review6_the_marker_is_read_without_regard_to_case(root):
+    r, space, called = root
+    (space / ".datacore" / "sync-phase").write_text("Manual\n")
+    assert gitsync.by_hand(space)

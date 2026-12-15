@@ -678,6 +678,12 @@ def finalize_session_scope(dry_run: bool, allow_journal_shrink: bool = False) ->
             "left_for_other_sessions": others,
             "already_committed": already_committed,
         }
+        from gitsync import by_hand
+        if by_hand(repo):
+            entry.update(ok=None, note="synced by hand (.datacore/sync-phase says manual): "
+                                       "not committed or pushed here; a person syncs it")
+            results.append(entry)
+            continue
         if not staged:
             entry["ok"] = None
             # DO NOT ASSERT ATTRIBUTION FROM AN EMPTY SET. When the session's
