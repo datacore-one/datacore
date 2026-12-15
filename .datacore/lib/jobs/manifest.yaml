@@ -220,7 +220,7 @@ jobs:
   # ten minutes to push, was cleared by hand each morning, and came back each
   # night. Since 15 December 2026 the join measures from git alone (what is only
   # here: uncommitted files and unpushed commits on main), never with a fetch;
-  # detectors/seq_gap.py stays for its other readers (DIP-0035, visitors).
+  # detectors/seq_gap.py stays for its other readers (actor_presence, v2_verify).
   - name: mac-join
     scope: local
     why_local: "this machine's own arrival record: what it was holding, what it had missed, whether it converged"

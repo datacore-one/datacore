@@ -60,6 +60,12 @@ def _count(space: Path, revs: str) -> int | None:
     return int(r.stdout) if r.returncode == 0 and r.stdout.strip().isdigit() else None
 
 
+def _syncable(space: Path) -> bool:
+    """False for a space the sync leaves alone too: no remote, or no commit yet ("single host: nothing to do")."""
+    return all(subprocess.run(["git", "-C", str(space), *a], capture_output=True).returncode == 0
+               for a in (("remote", "get-url", "origin"), ("rev-parse", "--verify", "-q", "HEAD")))
+
+
 def measure(**_ignored) -> dict:
     """What is only here and what the last fetch brought, from git alone (no network). ahead: uncommitted files plus
     commits on the main branch its remote-tracking branch lacks; behind: the reverse; gap: those unpushed commits."""
@@ -68,7 +74,7 @@ def measure(**_ignored) -> dict:
     blocked: list[str] = []
     errors: list[str] = []
     for space in sorted(ROOT.glob("[0-9]*-*")):
-        if space.is_symlink() or not (space / ".git").exists() or by_hand(space):
+        if space.is_symlink() or not (space / ".git").exists() or by_hand(space) or not _syncable(space):
             continue
         branch = default_branch(space)
         mine, theirs = _count(space, f"origin/{branch}..{branch}"), _count(space, f"{branch}..origin/{branch}")
@@ -88,7 +94,7 @@ def converge() -> tuple[int, str]:
                            timeout=1500, env={**os.environ, "DATACORE_ROOT": str(ROOT)})
     except (OSError, subprocess.SubprocessError) as exc:
         return 2, f"{type(exc).__name__}: {exc}"
-    return p.returncode, p.stdout + p.stderr
+    return p.returncode, p.stdout + "\n" + p.stderr
 
 
 def failed_spaces(output: str) -> list[str]:
@@ -155,9 +161,10 @@ def _run(names, mark=None) -> dict:
 
 
 def run_duties(*, arrival: bool) -> dict:
-    now, gated, last, on_join = _clock(), gates(), _load(DUTIES), set(duties({"join"}))
-    return _run([n for n in duties({"join", "arrival"})
-                 if (_gate_due(n, gated[n], last, now) if n in gated else arrival or n in on_join)])
+    """This join's duties, except the checker: it has already run in this join (run_checkers)."""
+    now, gated, last, on_join, done = _clock(), gates(), _load(DUTIES), set(duties({"join"})), set(checkers())
+    return _run([n for n in duties({"join", "arrival"}) if n not in done
+                 and (_gate_due(n, gated[n], last, now) if n in gated else arrival or n in on_join)])
 
 
 def run_checkers() -> dict:
@@ -206,14 +213,10 @@ def is_arrival(prev: dict, *, log: str | None = None) -> bool:
     return bool(wake and wake > last)
 
 
-def _lock_path() -> Path:
-    return ATTEMPT.with_name("join.lock")
-
-
 @contextlib.contextmanager
 def _exclusive():
     """The join lock, or False when another join holds it: one join (or duty run between joins) at a time."""
-    path = _lock_path()
+    path = ATTEMPT.with_name("join.lock")  # resolved at call time: tests repoint ATTEMPT
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(path, "a") as fh:
         try:
@@ -240,20 +243,19 @@ def _join(*, now: float | None = None, log: str | None = None) -> dict:
     rc, output = converge()
     after = measure()
     converged = rc == 0 and after["gap"] == 0 and not after["errors"]
-    waiting = [] if converged else failed_spaces(output)
-    record = {"joined_at": now, "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
-              "converged": converged, "ahead_by": before["ahead"], "behind_by": before["behind"],
-              "cycle_rc": rc, "cycle": (output.strip().splitlines() or [""])[-1][:200],
-              "blocked": after["blocked"], "errors": after["errors"], "arrival": arrival,
-              "arrived_at": now if arrival else prev.get("arrived_at", now)}
-    if waiting:
-        record["failed_spaces"] = waiting
-    _write_atomic(ATTEMPT, {"at": now, "ok": converged, **({"failed_spaces": waiting} if waiting else {})})
+    held = [b.split(":")[0] for b in after["blocked"]]  # a clean cycle that left a commit only here (offline, busy)
+    waiting = [] if converged else failed_spaces(output) or (held if rc == 0 else [])
+    why = {k: v for k, v in (("failed_spaces", waiting), ("blocked", after["blocked"]), ("errors", after["errors"])) if v}
+    record = {"joined_at": now, "iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "converged": converged,
+              "ahead_by": before["ahead"], "behind_by": before["behind"], "blocked": after["blocked"],
+              "arrival": arrival, "arrived_at": now if arrival else prev.get("arrived_at", now), **why}
+    _write_atomic(ATTEMPT, {"at": now, "ok": converged, **why})
     LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with LOG.open("a") as fh:
         fh.write(f"{record['iso']} converged={converged} ahead_by={before['ahead']} behind_by={before['behind']} "
                  f"still_gap={after['gap']} rc={rc}" + (f" blocked={after['blocked'][0]}" if after["blocked"] else "")
-                 + (f" waiting={','.join(waiting)}" if waiting else "") + "\n")
+                 + (f" waiting={','.join(waiting)}" if waiting else "")
+                 + (f" errors={'; '.join(after['errors'])}" if after["errors"] else "") + "\n")
     checked = run_checkers()
     if converged or waiting:  # one failed space waits alone; the others' duties run (SYN-11)
         record["duties"] = {**run_duties(arrival=arrival), **checked}

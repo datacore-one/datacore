@@ -212,3 +212,52 @@ def test_decided_4_there_is_no_status_command(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         vj.main()
     assert e.value.code == 2
+
+
+def test_the_checker_runs_once_per_join(data, monkeypatch):
+    """Live trial, 15 December 2026: the checker is also a `join` duty, so it was started twice and the second start
+    was refused ("already running") -- in the old join as well."""
+    _cycle(monkeypatch, 0, "ok")
+    ran = []
+    monkeypatch.setattr(vj, "duties", lambda triggers, **kw: ["a-duty", "the-checker"])
+    monkeypatch.setattr(vj, "checkers", lambda **kw: ["the-checker"])
+    monkeypatch.setattr(vj, "gates", lambda **kw: {})
+    monkeypatch.setattr(vj, "run_duty", lambda n: ran.append(n) or {"rc": 0, "at": NOW, "seconds": 0, "last": ""})
+    rec = vj.join(now=NOW, log="")
+    assert sorted(ran) == ["a-duty", "the-checker"] and set(rec["duties"]) == {"a-duty", "the-checker"}
+
+
+# --- independent review of the rebuild, 15 December 2026 ---------------------------------------------------------
+
+def test_review_a_space_with_no_remote_or_no_commit_is_skipped_as_the_sync_skips_it(data):
+    """The one door calls these "single host: nothing to do"; an error here would keep the join unconverged for good."""
+    s = data["space"]("2-x")
+    git(s, "remote", "remove", "origin")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(data["root"] / "3-empty")], check=True)
+    m = vj.measure()
+    assert m["errors"] == [] and m["ahead"] == 0, m
+
+
+def test_review_why_a_join_did_not_converge_is_written_down(data, monkeypatch):
+    _cycle(monkeypatch, 0, "ok")
+    bad = {"ahead": 0, "behind": 0, "gap": 0, "blocked": [], "errors": ["2-x: cannot compare main with origin/main"]}
+    monkeypatch.setattr(vj, "measure", lambda **kw: bad)
+    monkeypatch.setattr(vj, "run_checkers", lambda: {})
+    vj.join(now=NOW, log="")
+    assert json.loads(vj.ATTEMPT.read_text())["errors"] == bad["errors"]
+    assert "cannot compare" in vj.LOG.read_text()
+
+
+def test_review_a_clean_cycle_that_left_a_commit_unpushed_names_that_space_and_runs_the_duties(data, monkeypatch):
+    """Offline, or the space was busy: the cycle ends 0 but a commit is still only here. That space waits alone."""
+    _cycle(monkeypatch, 0, "converge 2-x: offline; this host will receive it when the network returns\n")
+    after = {"ahead": 1, "behind": 0, "gap": 1, "blocked": ["2-x: 1 commit on main not on its remote"], "errors": []}
+    calls = iter([{**after, "gap": 0, "blocked": []}, after])
+    monkeypatch.setattr(vj, "measure", lambda **kw: next(calls))
+    ran = []
+    monkeypatch.setattr(vj, "duties", lambda triggers, **kw: ["a-duty"])
+    monkeypatch.setattr(vj, "checkers", lambda **kw: [])
+    monkeypatch.setattr(vj, "gates", lambda **kw: {})
+    monkeypatch.setattr(vj, "run_duty", lambda n: ran.append(n) or {"rc": 0, "at": NOW, "seconds": 0, "last": ""})
+    rec = vj.join(now=NOW, log="")
+    assert rec["converged"] is False and rec["failed_spaces"] == ["2-x"] and ran == ["a-duty"]
