@@ -204,9 +204,23 @@ def call_text(tool_input, tool_name: str | None = None) -> str:
     return "\n".join(parts)
 
 
-def classify(tool_name: str, tool_input, effects: dict[str, dict] | None = None) -> set[str]:
-    """The effects a call would cause, by the vocabulary in tool_effects.yaml."""
-    effects = effects if effects is not None else load_effects()
+def _normalize_calls(tool_name: str, tool_input, *, derived_paths=None,
+                     tool_kind=None, cwd: str | None = None) -> list[tuple[str, object]]:
+    """Normalize harness-specific tool names and inputs into canonical calls."""
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return [(tool_name, tool_input)]
+    from harness.normalize import normalize_calls
+    return normalize_calls(
+        tool_name,
+        tool_input,
+        derived_paths=derived_paths if isinstance(derived_paths, list) else None,
+        tool_kind=tool_kind if isinstance(tool_kind, str) else None,
+        cwd=cwd,
+        strict_shell=False,
+    )
+
+
+def _classify_one(tool_name: str, tool_input, effects: dict[str, dict]) -> set[str]:
     text = call_text(tool_input, tool_name)
     hit: set[str] = set()
     for name, spec in effects.items():
@@ -221,6 +235,15 @@ def classify(tool_name: str, tool_input, effects: dict[str, dict] | None = None)
             continue
         if text and any(r.search(text) for r in spec.get("patterns") or []):
             hit.add(name)
+    return hit
+
+
+def classify(tool_name: str, tool_input, effects: dict[str, dict] | None = None) -> set[str]:
+    """The effects a call would cause, by the vocabulary in tool_effects.yaml."""
+    effects = effects if effects is not None else load_effects()
+    hit: set[str] = set()
+    for norm_name, norm_input in _normalize_calls(tool_name, tool_input):
+        hit |= _classify_one(norm_name, norm_input, effects)
     return hit
 
 
@@ -576,7 +599,9 @@ def fingerprint(tool_name: str, tool_input) -> str:
     """The identity of ONE transaction: 16 hex of sha256 over the call's
     matchable text. A grant written `<effect>@<fingerprint>` covers exactly
     this call -- the same destination, the same amount -- and nothing else."""
-    return hashlib.sha256(call_text(tool_input, tool_name).encode()).hexdigest()[:16]
+    calls = _normalize_calls(tool_name, tool_input)
+    norm_name, norm_input = calls[0] if calls else (tool_name, tool_input)
+    return hashlib.sha256(call_text(norm_input, norm_name).encode()).hexdigest()[:16]
 
 
 def _grant_covers(effect: str, spec: dict, granted: set[str], tool_name: str, tool_input) -> bool:
@@ -596,12 +621,10 @@ def _grant_covers(effect: str, spec: dict, granted: set[str], tool_name: str, to
     return effect in granted and any(r.search(text) for r in spec.get("approved") or [])
 
 
-def decide(principal: str, tool_name: str, tool_input, granted=(),
-           effects: dict[str, dict] | None = None,
-           policy_path: Path | None = None) -> Decision:
+def _decide_one(principal: str, tool_name: str, tool_input, granted,
+                effects: dict[str, dict], policy_path: Path | None) -> Decision:
     never, cosign = limits_for(principal, policy_path)
-    effects = effects if effects is not None else load_effects()
-    hit = classify(tool_name, tool_input, effects)
+    hit = _classify_one(tool_name, tool_input, effects)
     if not hit:
         return Decision(True, hit, "no policy effect", "allow")
     forbidden = hit & never
@@ -614,13 +637,12 @@ def decide(principal: str, tool_name: str, tool_input, granted=(),
     needs = {e for e in hit & cosign
              if not _grant_covers(e, effects.get(e) or {}, grants, tool_name, tool_input)}
     # A push to the principal's own repository is not a shared push (owner
-    # decision 2026-09-30, Tris and tris-space). Only push.shared is released,
+    # decision 2026-09-30). Only push.shared is released,
     # and only when every push in the call provably lands in an own repo; a
     # force push was refused above as history.rewrite, a tag push stays prod.deploy.
     if "push.shared" in needs and pushes_only_to_own(tool_input, own_repos_for(principal, policy_path)):
         needs.discard("push.shared")
-    # A standing grant (owner decision 2026-09-30, Data's scheduled X post,
-    # whose gateway carries no per-task grant): one co-signed effect, only for
+    # A standing grant (owner decision 2026-09-30): one co-signed effect, only for
     # the commands it names. Never-effects were refused above; a
     # per-transaction effect (payment) always needs that exact call's grant.
     if needs:
@@ -634,6 +656,26 @@ def decide(principal: str, tool_name: str, tool_input, granted=(),
                                     f"carries none; the call is paused and recorded — leave the "
                                     f"step as a proposal for a human to grant", "cosign")
     return Decision(True, hit, f"{', '.join(sorted(hit))} granted on this task", "granted")
+
+
+def decide(principal: str, tool_name: str, tool_input, granted=(),
+           effects: dict[str, dict] | None = None,
+           policy_path: Path | None = None) -> Decision:
+    effects = effects if effects is not None else load_effects()
+    calls = _normalize_calls(tool_name, tool_input)
+    all_hits: set[str] = set()
+    last_allowed: Decision | None = None
+    for norm_name, norm_input in calls:
+        decision = _decide_one(principal, norm_name, norm_input, granted, effects, policy_path)
+        all_hits |= decision.effects
+        if not decision.allow:
+            return decision
+        last_allowed = decision
+    if last_allowed is not None:
+        if all_hits and last_allowed.kind == "allow":
+            return Decision(True, all_hits, f"{', '.join(sorted(all_hits))} granted on this task", "granted")
+        return Decision(True, all_hits, last_allowed.reason, last_allowed.kind)
+    return Decision(True, set(), "no policy effect", "allow")
 
 
 # ── the record ──────────────────────────────────────────────────────────────
@@ -699,8 +741,16 @@ def evaluate_hook(payload: dict, env=None, *, record: bool = True,
         return deny_output("invalid tool-policy request")
     tool_name = payload["tool_name"]
     tool_input = (payload or {}).get("tool_input") or {}
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
     try:
         ctx = context_from_env(env)
+        calls = _normalize_calls(
+            tool_name,
+            tool_input,
+            derived_paths=payload.get("derivedPaths"),
+            tool_kind=payload.get("toolKind"),
+            cwd=cwd,
+        )
         # A contained overnight task (Phase 5A, 2026-10-04): the per-task
         # half -- environment dumps, hosts off its allowlist, deletes outside
         # its workspace, writes into another space's inbox -- before the
@@ -708,29 +758,30 @@ def evaluate_hook(payload: dict, env=None, *, record: bool = True,
         import tool_containment
         live_env = os.environ if env is None else env
         if tool_containment.active(live_env):
-            cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
-            hit = tool_containment.check(tool_name, tool_input, live_env, cwd=cwd)
-            if hit is not None:
-                kind, what, reason = hit
-                tool_containment.note_refusal(ctx["task"], kind, what)
-                if record:
-                    record_refusal(Decision(False, {f"contain.{kind}"}, reason, "contain"),
-                                   principal=ctx["principal"], tool_name=tool_name,
-                                   space_dir=ctx["space"], task_id=ctx["task"],
-                                   detail=call_text(tool_input, tool_name)[:200])
-                return deny_output(reason)
+            for norm_name, norm_input in calls:
+                hit = tool_containment.check(norm_name, norm_input, live_env, cwd=cwd)
+                if hit is not None:
+                    kind, what, reason = hit
+                    tool_containment.note_refusal(ctx["task"], kind, what)
+                    if record:
+                        record_refusal(Decision(False, {f"contain.{kind}"}, reason, "contain"),
+                                       principal=ctx["principal"], tool_name=norm_name,
+                                       space_dir=ctx["space"], task_id=ctx["task"],
+                                       detail=call_text(norm_input, norm_name)[:200])
+                    return deny_output(reason)
         effects = effects if effects is not None else load_effects()
-        decision = decide(ctx["principal"], tool_name, tool_input, ctx["granted"], effects, policy_path)
+        for norm_name, norm_input in calls:
+            decision = _decide_one(ctx["principal"], norm_name, norm_input, ctx["granted"], effects, policy_path)
+            if not decision.allow:
+                if record:
+                    record_refusal(decision, principal=ctx["principal"], tool_name=norm_name,
+                                   space_dir=ctx["space"], task_id=ctx["task"],
+                                   detail=call_text(norm_input, norm_name)[:200])
+                return deny_output(decision.reason)
     except Exception as e:  # noqa: BLE001 — unavailable policy cannot authorize work
         print(f"[tool-policy] policy unavailable ({type(e).__name__}); call refused", file=sys.stderr)
         return deny_output("execution policy unavailable; restore valid policy before retrying")
-    if decision.allow:
-        return None
-    if record:
-        record_refusal(decision, principal=ctx["principal"], tool_name=tool_name,
-                       space_dir=ctx["space"], task_id=ctx["task"],
-                       detail=call_text(tool_input, tool_name)[:200])
-    return deny_output(decision.reason)
+    return None
 
 
 def hook_main() -> int:

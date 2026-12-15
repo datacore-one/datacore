@@ -47,6 +47,14 @@ data:
     acl allowed_http_names dstdomain {{ join " " $httpNames }}
     {{- end }}
     acl http_ports port {{ join " " (uniq $httpPorts) }}
+    # A websocket is passed on only to an allowed plain-HTTP destination (a team
+    # chat server); to anything else the proxy drops the upgrade, as by default.
+    {{- if $httpIps }}
+    http_upgrade_request_protocols websocket allow allowed_http
+    {{- end }}
+    {{- if $httpNames }}
+    http_upgrade_request_protocols websocket allow allowed_http_names
+    {{- end }}
     {{- if $sshIps }}
     http_access allow CONNECT ssh_ports allowed_ssh
     {{- end }}

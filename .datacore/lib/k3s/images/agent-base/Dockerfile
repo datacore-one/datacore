@@ -52,7 +52,10 @@ RUN curl -fsSLo /usr/local/bin/supercronic \
     && chmod 755 /usr/local/bin/supercronic
 
 # System Python packages the scheduled jobs import (org-workspace and friends).
-RUN pip3 install --no-cache-dir --break-system-packages \
+# --ignore-installed prevents pip from aborting on apt-installed packages
+# (such as python3-cryptography and python3-markdown-it) that ship without a
+# pip RECORD file.
+RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed \
       org-workspace==0.7.1 ruamel.yaml==0.19.1 feedparser==6.0.14 gTTS==2.5.4 \
       defusedxml==0.7.1 youtube-transcript-api==1.2.4 yt-dlp==2026.10.21 \
       cryptography==50.0.2 markdown-it-py==4.2.0

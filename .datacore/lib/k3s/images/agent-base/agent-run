@@ -7,8 +7,20 @@
 # writer on the ledger chain and a second poller of the bot. The lock makes
 # that second copy exit with status 75 instead. It waits up to 120 s first:
 # a replacement pod starts while the old one still has 90 s to stop.
+# Kubernetes `command:` overrides the image ENTRYPOINT, so agent-run starts as
+# PID 1 in pods. Without an init process (tini), PID 1 ignores default SIGTERM
+# and every pod stop hangs until terminationGracePeriodSeconds kills it.
+# Passing --no-fork to flock execs COMMAND in place so tini forwards SIGTERM
+# directly to COMMAND (and its process group) and waits for graceful shutdown.
 set -eu
 role=$1; shift
 lock="$HOME/.datacore/state/k3s-$role.lock"
 mkdir -p "$(dirname "$lock")"
-exec flock --wait 120 --conflict-exit-code 75 "$lock" "$@"
+tini="${AGENT_RUN_TINI:-/usr/bin/tini}"
+if [ -x "$tini" ]; then
+    if [ "$$" -eq 1 ]; then
+        exec "$tini" -g -- flock --no-fork --wait 120 --conflict-exit-code 75 "$lock" "$@"
+    fi
+    exec "$tini" -s -g -- flock --no-fork --wait 120 --conflict-exit-code 75 "$lock" "$@"
+fi
+exec flock --no-fork --wait 120 --conflict-exit-code 75 "$lock" "$@"

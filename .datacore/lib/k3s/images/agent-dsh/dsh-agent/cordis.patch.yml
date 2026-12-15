@@ -1,0 +1,17 @@
+# The harness profile's model settings, copied into the profile at every start by
+# prepare.d/50-dsh (which adds PLUR's store and scope for the agent after them).
+# The key is read from the environment; in a pod it comes from the agent's volume.
+- id: llm-pi-ai
+  config:
+    providers:
+      orgateway:
+        displayName: OpenRouter
+        apiKeyEnv: OPENROUTER_API_KEY
+        api: openai-completions
+        baseURL: https://openrouter.ai/api/v1
+        models:
+          - id: deepseek/deepseek-v4-pro
+- id: agent-default-model
+  config:
+    provider: orgateway
+    model: deepseek/deepseek-v4-pro

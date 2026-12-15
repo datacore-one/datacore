@@ -35,7 +35,8 @@ LIB = Path(__file__).resolve().parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-SHELL = {"exec", "exec_command", "bash", "shell", "shell_command"}
+SHELL = {"bash", "exec", "exec_command", "shell", "shell_command", "run_command", "runcommand",
+         "cmd", "sh", "terminal", "execute_command", "run_shell"}
 RENAME = {"write": "Write", "edit": "Edit", "read": "Read", "web_fetch": "WebFetch",
           "cron": "cronjob", "spawn_agent": "delegate_task", "browser": "browser_openclaw"}
 #: OpenClaw tools whose verb is their `action` param -> the action assumed when none is given.
@@ -59,7 +60,7 @@ def _path(p: str, cwd: str | None = None) -> str:
 
 
 def _command(params: dict) -> str | None:
-    for key in ("command", "cmd"):
+    for key in ("command", "cmd", "CommandLine", "command_line", "commandLine"):
         v = params.get(key)
         if isinstance(v, str) and v.strip():
             return v
@@ -72,6 +73,13 @@ def _command(params: dict) -> str | None:
 def translate(event: dict) -> list[tuple[str, dict]]:
     """The (tool_name, tool_input) calls the policy must allow for this event.
     Raises ValueError when the call cannot be read."""
+    try:
+        from harness.normalize import normalize_openclaw_event
+    except ImportError:
+        normalize_openclaw_event = None
+    if normalize_openclaw_event is not None:
+        return normalize_openclaw_event(event)
+
     name = event.get("toolName")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("tool call without a tool name")
@@ -86,9 +94,6 @@ def translate(event: dict) -> list[tuple[str, dict]]:
             if event.get("toolKind") == "code_mode_exec" or isinstance(params.get("code"), str):
                 return [("execute_code", params)]
             raise ValueError(f"cannot read the command of this {name} call")
-        # When the command was read from `cmd` (Codex's argv), that copy is the
-        # same call: dropping it keeps a standing grant from seeing the command
-        # twice. A `cmd` beside a `command` of its own stays and is judged.
         if not (isinstance(params.get("command"), str) and params["command"].strip()):
             params.pop("cmd", None)
         return [("Bash", {**params, "command": cmd})]
@@ -111,9 +116,6 @@ def translate(event: dict) -> list[tuple[str, dict]]:
     if low in RENAME:
         return [(RENAME[low], params)]
     if low in ACTION_QUALIFIED:
-        # The verb of these OpenClaw tools is their `action`; like an MCP
-        # tool's name, the qualified name carries it, so tool_effects.yaml can
-        # tell `message send` from `message read` (no action = a send).
         action = params.get("action")
         action = action.strip() if isinstance(action, str) and action.strip() else ACTION_QUALIFIED[low]
         return [(f"openclaw_{low}.{action}", params)]

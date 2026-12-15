@@ -1,0 +1,8 @@
+{
+  "name": "@datacore-one/dsh-plugin",
+  "version": "0.1.0",
+  "description": "Datacore governance plugin for DeepSeek Harness (DSH) — pipes before_tool_call events to harness.adapters.dsh fail-closed.",
+  "type": "module",
+  "main": "index.mjs",
+  "license": "MIT"
+}
