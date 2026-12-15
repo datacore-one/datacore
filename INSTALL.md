@@ -89,6 +89,7 @@ cp .datacore/templates/org/inbox.org.example 0-personal/org/inbox.org
 cp .datacore/templates/org/next_actions.org.example 0-personal/org/next_actions.org
 cp .datacore/templates/org/someday.org.example 0-personal/org/someday.org
 cp .datacore/templates/org/habits.org.example 0-personal/org/habits.org
+cp .datacore/templates/org/priorities.yaml.example 0-personal/org/priorities.yaml
 
 # Build CLAUDE.md from layers (see Layered Context Pattern below)
 python .datacore/lib/context_merge.py rebuild --path .

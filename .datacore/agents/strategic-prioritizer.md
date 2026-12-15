@@ -58,7 +58,7 @@ sources, highest band wins:
 
 | Band | Source | Meaning |
 |---|---|---|
-| 1000 | `.datacore/cos/priorities.yaml` | restated at weekly planning — what matters NOW |
+| 1000 | `0-personal/org/priorities.yaml` | restated at weekly planning — what matters NOW |
 | 500 | `0-personal/goals.yaml` (open, with `keywords`) | quarter-horizon commitments |
 | 200 | `[N]-*/venture.yaml` stage + autonomy | standing weight; paused ventures score **below** neutral |
 | 100 | `gtd/skills/intent-routing.md` | mission intents — why the work matters at all |
