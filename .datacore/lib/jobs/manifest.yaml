@@ -1014,8 +1014,8 @@ jobs:
   # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause or the
   # lock refusing a second run included. A usage or login limit, or a pause control that cannot be read, goes red.
   # Merged with the owner's helm upgrade that schedules them (8-firm values-firm.yaml), never before: a check with no
-  # running producer is red for nothing. Data's pod carries the same job (plur-claw-taskrun, executor openclaw) in
-  # its own manifest.local.yaml, added at the same time.
+  # running producer is red for nothing. Data's pod carries the same job (plur-claw-taskrun, executor openclaw-gateway,
+  # the commit guard in his gateway) in its own manifest.local.yaml, added at the same time.
   - name: hermes-taskrun
     machine: hermes
     schedule: "*/15 * * * *"
