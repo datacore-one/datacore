@@ -57,9 +57,10 @@ ORG = """\
 
 @pytest.fixture
 def root(tmp_path):
-    (tmp_path / ".datacore" / "cos").mkdir(parents=True)
+    (tmp_path / ".datacore").mkdir()
+    (tmp_path / "0-personal" / "org").mkdir(parents=True)
     (tmp_path / ".datacore" / "intents.org").write_text(ORG)
-    (tmp_path / ".datacore" / "cos" / "priorities.yaml").write_text(
+    (tmp_path / "0-personal" / "org" / "priorities.yaml").write_text(
         "priorities:\n"
         "  - id: nightshift-goal\n    rank: 1\n    priority: Ship nightshift\n"
         "    keywords: [nightshift]\n")
@@ -131,7 +132,7 @@ def test_token_boundaries(root):
 
 def test_spotlight_off_graph_is_reported(root):
     """A priority that serves no stated goal is the finding, not a silent 0."""
-    (root / ".datacore" / "cos" / "priorities.yaml").write_text(
+    (root / "0-personal" / "org" / "priorities.yaml").write_text(
         "priorities:\n  - rank: 1\n    priority: PLUR Enterprise\n"
         "    keywords: [enterprise]\n")
     kinds = {x["kind"] for x in IntentGraph.load(root).gaps()}

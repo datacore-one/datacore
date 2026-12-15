@@ -16,7 +16,7 @@ The pieces to answer it properly already existed and were never joined:
   roadmap_validate.py --coverage   intents that no roadmap item serves
   intent_tasks.py                  open tasks placed on the intent graph
   <space>/org/intents.org          the stated why, where it has been written
-  .datacore/cos/priorities.yaml    the owner's ranking, with a 30-day freshness
+  0-personal/org/priorities.yaml   the owner's ranking, with a 30-day freshness
                                    rule its own header states and nothing enforced
 
 DORMANT VENTURES ARE NOT FAILURES. A space without a roadmap or an intent graph
@@ -39,7 +39,7 @@ from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-PRIORITIES = Path.home() / "Data" / ".datacore" / "cos" / "priorities.yaml"
+PRIORITIES = REPO / "0-personal" / "org" / "priorities.yaml"
 VENTURES = REPO / ".datacore" / "registry" / "ventures.yaml"
 STALE_DAYS = 30
 

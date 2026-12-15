@@ -1,8 +1,9 @@
 # Stated priorities — the Chief of Staff reasons from these.
 #
-# TEMPLATE: copy to priorities.yaml and fill in your own priorities.
-# The real priorities.yaml is machine-local and gitignored — it contains
-# personal/business context and must NEVER be committed to a public repo.
+# TEMPLATE: copy to 0-personal/org/priorities.yaml and fill in your own.
+# The real file lives in your private personal space, whose git sync carries
+# every edit to every machine. It holds personal/business context, so it must
+# NEVER be committed to a public repo.
 #
 # This file is YOUR voice in the briefing. The CoS weighs every signal
 # (journals, tasks, ventures, engrams, metacognition) against these

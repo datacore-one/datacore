@@ -25,7 +25,7 @@ what-serves-what; `:SERVES:` carries the cross-branch edges that make it a DAG.
 Ranking follows the graph's OWN stated rules rather than invented weights:
 
   * "multi-intent projects get worked on first" (source doc, Priority rule)
-  * the weekly spotlight in .datacore/cos/priorities.yaml raises one branch
+  * the weekly spotlight in 0-personal/org/priorities.yaml raises one branch
     without rewriting the graph — priorities change while goals stay put
 
 And because the structure is explicit, absence is computable. gaps() answers
@@ -64,7 +64,9 @@ NODE_KINDS = ("project", "duty", "cadence", "operations", "constraint", "vision"
               "goal", "initiative")
 #: What a leaf may be: work with an end, work that recurs, or a rule the work must keep.
 LEAF_KINDS = {"project", "duty", "cadence", "operations", "constraint"}
-SPOTLIGHT_YAML = ".datacore/cos/priorities.yaml"
+#: The owner's stated priorities. In the private personal space so the git sync
+#: carries every edit to every machine; one path, no fallback (2026-12-15).
+SPOTLIGHT_YAML = "0-personal/org/priorities.yaml"
 
 
 @dataclass

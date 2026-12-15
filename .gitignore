@@ -341,9 +341,12 @@ node_modules/
 # neither tracked nor ignored, one `git add -A` from a public fork).
 .datacore/personas/
 
-# Personal CoS config — NEVER in the public repo (2026-07-16 incident;
-# deliver to replicas via chief-of-staff module deploy, like cos_* scripts).
+# Personal CoS config — NEVER in the public repo (2026-07-16 incident).
 # Whole directory ignored; only sanitized *.example templates are tracked.
+# Nothing delivers this folder to other machines: since 2026-10-01 the
+# chief-of-staff deploy is pull-only and carries scripts, not config. A file
+# that every machine must see belongs in the private personal space instead —
+# the owner's priorities moved to 0-personal/org/priorities.yaml (2026-12-15).
 .datacore/cos/*
 !.datacore/cos/*.example
 
