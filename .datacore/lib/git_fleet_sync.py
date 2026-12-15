@@ -337,6 +337,10 @@ def sync_repo(repo: Path, execute: bool, hold: tuple = (), pull: bool = False) -
     if (repo / '.datacore-nosync').exists():
         result['status'] = 'SKIP — .datacore-nosync marker present'
         return result
+    from gitsync import by_hand
+    if by_hand(repo):
+        result['status'] = 'SKIP — synced by hand (.datacore/sync-phase says manual)'
+        return result
 
     if not branch:
         result['status'] = 'SKIP — detached HEAD'

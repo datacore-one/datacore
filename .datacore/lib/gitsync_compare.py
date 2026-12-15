@@ -181,7 +181,8 @@ def spaces(root, only=()):
     except Exception:  # noqa: BLE001 -- review 4: an unreadable registry leaves each space's own marker to decide
         reg = {}
     return [d for d in sorted(Path(root).glob("[0-9]*-*")) if not d.is_symlink() and (d / ".git").exists()
-            and (not only or d.name in only) and G.category(d, Path(root), reg) not in (None, "code")]
+            and (not only or d.name in only) and G.category(d, Path(root), reg) not in (None, "code")
+            and not G.by_hand(d)]  # a space synced by hand is synced by neither door
 
 
 def run(root, only=(), out=None):

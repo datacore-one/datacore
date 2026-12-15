@@ -27,7 +27,7 @@ NETWORK = ("could not resolve", "timed out", "connection refused", "network is",
            "hung up", "early eof", "rpc failed", "undefined error")
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
-MARKER = Path(".datacore") / "sync-phase"  # says `gitsync` in a space, or in the root for code repositories
+MARKER = Path(".datacore") / "sync-phase"  # `gitsync` in a space (or the root, for code repositories); `manual`: by hand
 _HELD = threading.local()
 
 
@@ -690,6 +690,8 @@ def resolve_ledger_files(repo, paths):
 def sync_repo(repo, category, *, online=True, wait=120.0, file_task=None, resolve_ledger=None):
     """Sync one repository under its lock. A dict: repo, name, state, why, notes."""
     repo = Path(repo)
+    if by_hand(repo):
+        return result(repo, "by-hand", "synced by hand; no scheduled sync contacts it")
     try:
         with lock(repo, wait):
             if category == "code":
@@ -828,6 +830,15 @@ def switched(repo, root=None, cat=None):
     owner = root if cat == "code" or repo == root else repo
     try:
         return (owner / MARKER).read_text().strip() == "gitsync" and not off_here().exists()
+    except OSError:
+        return False
+
+
+def by_hand(repo):
+    """True when the repository's own marker says `manual`: a person syncs it, no scheduled sync contacts its
+    remote (owner, 15 December 2026: a space whose server is reachable only from a network agents may not use)."""
+    try:
+        return (Path(repo) / MARKER).read_text().strip() == "manual"
     except OSError:
         return False
 
