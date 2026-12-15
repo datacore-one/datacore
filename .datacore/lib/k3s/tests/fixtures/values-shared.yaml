@@ -1,0 +1,13 @@
+# Laid over values-runtimes.yaml: the two agents work in one shared folder.
+# One writes it, the other only reads it.
+sharedVolumes:
+  workspace: {storage: 2Gi}
+agents:
+  tris:
+    shared:
+      - {volume: workspace, path: /srv/workspace}
+  data:
+    shared:
+      - {volume: workspace, path: /srv/workspace, readOnly: true}
+      # One folder of the volume at a second path, for code that expects it there.
+      - {volume: workspace, path: /opt/lib, subPath: lib, readOnly: true}

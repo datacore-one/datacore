@@ -8,6 +8,11 @@
 {{- if not (hasKey $root.Values.runtimes $agent.runtime) }}{{ fail (printf "agent %s: unknown runtime %q (one of: %s)" $name $agent.runtime (keys $root.Values.runtimes | sortAlpha | join ", ")) }}{{ end }}
 {{- /* The agent's settings: defaults, then its runtime template, then its own values. */}}
 {{- $a := mergeOverwrite (deepCopy $d) (deepCopy (index $root.Values.runtimes $agent.runtime)) (deepCopy $agent) }}
+{{- range $s := ($a.shared | default list) }}
+{{- if not (hasKey ($root.Values.sharedVolumes | default dict) $s.volume) }}{{ fail (printf "agent %s: shared volume %q is not declared in sharedVolumes" $name $s.volume) }}{{ end }}
+{{- /* Over the agent's own files it would hide them from the agent and from the backup. */}}
+{{- if or (not (hasPrefix "/" $s.path)) (eq $s.path "/tmp") (hasPrefix "/tmp/" $s.path) (eq $s.path $a.home) (hasPrefix (printf "%s/" $a.home) $s.path) }}{{ fail (printf "agent %s: shared volume %q is mounted at %q; give an absolute path outside the home (%s) and /tmp" $name $s.volume $s.path $a.home) }}{{ end }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -151,6 +156,9 @@ spec:
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/agent-run", "standby", "sleep", "infinity"]
           workingDir: {{ $a.home }}
+          {{- if $a.envFromSecrets }}
+          {{- include "fleet.envFromSecrets" $a | nindent 10 }}
+          {{- end }}
           env:
             {{- include "fleet.agentEnv" (list $root $a) | nindent 12 }}
           {{- include "fleet.containerSecurity" . | nindent 10 }}
@@ -161,12 +169,16 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: agent-key, mountPath: {{ printf "%s/.datacore/keys/%s" $a.home $a.signingKeyName }}, subPath: {{ $a.signingKeyName }}, readOnly: true}
             {{- include "fleet.secretFileMounts" $a | nindent 12 }}
+            {{- include "fleet.sharedMounts" $a | nindent 12 }}
         {{- else }}
         - name: gateway
           image: {{ $a.image }}
           imagePullPolicy: IfNotPresent
           command: {{ toJson (concat (list "/usr/local/bin/agent-run" "gateway") $a.gateway.command) }}
           workingDir: {{ printf "%s/%s" $a.home $a.gateway.workingDir }}
+          {{- if $a.envFromSecrets }}
+          {{- include "fleet.envFromSecrets" $a | nindent 10 }}
+          {{- end }}
           env:
             {{- include "fleet.agentEnv" (list $root $a) | nindent 12 }}
           {{- include "fleet.containerSecurity" . | nindent 10 }}
@@ -177,11 +189,15 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: agent-key, mountPath: {{ printf "%s/.datacore/keys/%s" $a.home $a.signingKeyName }}, subPath: {{ $a.signingKeyName }}, readOnly: true}
             {{- include "fleet.secretFileMounts" $a | nindent 12 }}
+            {{- include "fleet.sharedMounts" $a | nindent 12 }}
         - name: cron
           image: {{ $a.image }}
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/agent-run", "cron", "/usr/local/bin/supercronic", "-passthrough-logs", "/etc/datacore/crontab"]
           workingDir: {{ $a.home }}
+          {{- if $a.envFromSecrets }}
+          {{- include "fleet.envFromSecrets" $a | nindent 10 }}
+          {{- end }}
           env:
             {{- include "fleet.agentEnv" (list $root $a) | nindent 12 }}
           {{- include "fleet.containerSecurity" . | nindent 10 }}
@@ -193,6 +209,7 @@ spec:
             - {name: crontab, mountPath: /etc/datacore, readOnly: true}
             - {name: agent-key, mountPath: {{ printf "%s/.datacore/keys/%s" $a.home $a.signingKeyName }}, subPath: {{ $a.signingKeyName }}, readOnly: true}
             {{- include "fleet.secretFileMounts" $a | nindent 12 }}
+            {{- include "fleet.sharedMounts" $a | nindent 12 }}
         {{- if and $a.stream $a.stream.enabled }}
         - name: stream
           image: {{ $a.image }}
@@ -205,6 +222,7 @@ spec:
           volumeMounts:
             - {name: home, mountPath: {{ $a.home }}}
             {{- include "fleet.sshMount" $a | nindent 12 }}
+            {{- include "fleet.sharedMounts" $a | nindent 12 }}
         {{- end }}
         {{- range $x := ($a.extraContainers | default list) }}
         # An extra process of the agent (e.g. a daemon), with the same mounts and env.
@@ -236,6 +254,7 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: agent-key, mountPath: {{ printf "%s/.datacore/keys/%s" $a.home $a.signingKeyName }}, subPath: {{ $a.signingKeyName }}, readOnly: true}
             {{- include "fleet.secretFileMounts" $a | nindent 12 }}
+            {{- include "fleet.sharedMounts" $a | nindent 12 }}
         {{- end }}
         {{- end }}
       volumes:
@@ -252,6 +271,7 @@ spec:
             secretName: {{ $a.signingKeySecret }}
             defaultMode: 0400
         {{- include "fleet.secretFileVolumes" $a | nindent 8 }}
+        {{- include "fleet.sharedVolumes" $a | nindent 8 }}
 ---
 {{- $ports := list }}
 {{- range ($a.extraContainers | default list) }}{{- range (.ports | default list) }}{{- $ports = append $ports .containerPort }}{{- end }}{{- end }}

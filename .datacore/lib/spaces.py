@@ -32,9 +32,10 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     import yaml
@@ -87,6 +88,12 @@ class Space:
     owner: str | None = None
     marked: bool = True
     """False when found only by the legacy glob — it has no marker yet."""
+    parent: str | None = None
+    """Canonical name of the nearest enclosing space (or declared logical parent)."""
+    backend: str = "local"
+    """Storage backend: ``"local"`` or ``"http"`` for ``type: remote`` spaces."""
+    remote_url: str | None = None
+    """Base HTTP(S) URL when ``type == "remote"`` and ``remote.url`` is declared."""
 
     @property
     def ordinal(self) -> int | None:
@@ -96,6 +103,77 @@ class Space:
         """
         head = self.path.name.split("-", 1)[0]
         return int(head) if head.isdigit() else None
+
+
+_FORBIDDEN_REMOTE_SECRET_KEYS: frozenset[str] = frozenset({
+    "token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "bearer",
+    "bearer_token",
+    "password",
+    "passwd",
+    "secret",
+    "client_secret",
+    "api_key",
+    "apikey",
+    "private_key",
+    "authorization",
+    "credentials",
+    "cookie",
+})
+
+_FORBIDDEN_REMOTE_SECRET_SUFFIXES: tuple[str, ...] = (
+    "_token",
+    "_secret",
+    "_password",
+    "_passwd",
+    "_api_key",
+    "_private_key",
+)
+
+
+def _has_forbidden_secret_key(obj: object) -> bool:
+    """Return True if a mapping/list tree contains credential-bearing key names."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            key_lower = key.lower() if isinstance(key, str) else ""
+            if (
+                key_lower in _FORBIDDEN_REMOTE_SECRET_KEYS
+                or key_lower.endswith(_FORBIDDEN_REMOTE_SECRET_SUFFIXES)
+            ):
+                return True
+            if _has_forbidden_secret_key(value):
+                return True
+    elif isinstance(obj, list):
+        for item in obj:
+            if _has_forbidden_secret_key(item):
+                return True
+    return False
+
+
+def _validate_remote_block(remote_block: object) -> None:
+    """Validate the ``remote:`` block for a ``type: remote`` space (DIP-0051)."""
+    if not isinstance(remote_block, dict):
+        raise ValueError("remote configuration must be a mapping")
+    if _has_forbidden_secret_key(remote_block):
+        raise ValueError("remote space configuration must not contain credentials")
+    url = remote_block.get("url")
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("remote.url must be a non-empty string")
+    parsed = urlsplit(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("remote.url must be a valid http(s) URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("remote.url must not embed credentials")
+    if "auth" in remote_block and remote_block["auth"] is not None:
+        if not isinstance(remote_block["auth"], str) or not remote_block["auth"].strip():
+            raise ValueError("remote.auth must be a non-empty string")
+    if "cache_ttl_seconds" in remote_block and remote_block["cache_ttl_seconds"] is not None:
+        ttl = remote_block["cache_ttl_seconds"]
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
+            raise ValueError("remote.cache_ttl_seconds must be a non-negative integer")
 
 
 def data_root() -> Path:
@@ -118,19 +196,26 @@ def _configuration(path: Path) -> dict | None:
         block = loaded['space']
         if not isinstance(block, dict):
             raise ValueError('space marker is not a mapping')
-        for key in ('name', 'type', 'owner'):
+        for key in ('name', 'type', 'owner', 'parent', 'backend'):
             if key in block and block[key] is not None and not isinstance(block[key], str):
                 raise ValueError('space identity fields must be strings')
+        if 'backend' in loaded and loaded['backend'] is not None and not isinstance(loaded['backend'], str):
+            raise ValueError('space backend must be a string')
+        if block.get('type') == 'remote':
+            if _has_forbidden_secret_key(loaded):
+                raise ValueError('remote space configuration must not contain credentials')
+            has_nested_remote = 'remote' in block and block['remote'] is not None
+            has_top_remote = 'remote' in loaded and loaded['remote'] is not None
+            if has_nested_remote and has_top_remote:
+                raise ValueError('duplicate remote configuration block')
+            remote_block = block['remote'] if has_nested_remote else loaded.get('remote')
+            if remote_block is not None:
+                _validate_remote_block(remote_block)
     return loaded
 
 
-def read_marker(path: Path, *, strict: bool = False) -> dict | None:
-    """The ``space:`` block from ``path``'s marker, or None if it is not a space.
-
-    Diagnostic discovery logs and excludes malformed or unreadable markers.
-    Strict callers instead refuse discovery, so an unreadable identity cannot
-    silently remove existing work from an automated admission decision.
-    """
+def _read_marker_with_config(path: Path, *, strict: bool = False) -> tuple[dict, dict] | None:
+    """Return ``(space_block, full_config)`` or None if ``path`` is not a space."""
     try:
         loaded = _configuration(path)
     except (yaml.YAMLError, OSError, UnicodeError, ValueError):
@@ -149,7 +234,18 @@ def read_marker(path: Path, *, strict: bool = False) -> dict | None:
         name = block.get('name')
         if not isinstance(name, str) or not name or name.strip() != name:
             raise ValueError('space identity invalid; discovery refused')
-    return block
+    return block, loaded
+
+
+def read_marker(path: Path, *, strict: bool = False) -> dict | None:
+    """The ``space:`` block from ``path``'s marker, or None if it is not a space.
+
+    Diagnostic discovery logs and excludes malformed or unreadable markers.
+    Strict callers instead refuse discovery, so an unreadable identity cannot
+    silently remove existing work from an automated admission decision.
+    """
+    pair = _read_marker_with_config(path, strict=strict)
+    return pair[0] if pair is not None else None
 
 
 def _walk(root: Path, depth: int = 1, *, reject_aliases: bool = False,
@@ -241,13 +337,28 @@ def _legacy_dirs(root: Path) -> list[Path]:
     )
 
 
-def _from_marker(path: Path, block: dict) -> Space:
+def _from_marker(path: Path, block: dict, config: dict | None = None) -> Space:
+    space_type = str(block.get("type") or "unknown")
+    remote_block = block.get("remote")
+    if remote_block is None and isinstance(config, dict):
+        remote_block = config.get("remote")
+    backend = block.get("backend")
+    if backend is None and isinstance(config, dict):
+        backend = config.get("backend")
+    if backend is None:
+        backend = "http" if space_type == "remote" else "local"
+    remote_url = None
+    if isinstance(remote_block, dict) and isinstance(remote_block.get("url"), str):
+        remote_url = remote_block["url"].strip()
     return Space(
         path=path,
         name=str(block.get("name") or _implied_name(path)),
-        type=str(block.get("type") or "unknown"),
+        type=space_type,
         owner=block.get("owner"),
         marked=True,
+        parent=block.get("parent"),
+        backend=str(backend),
+        remote_url=remote_url,
     )
 
 
@@ -293,15 +404,15 @@ def discover_spaces(
     found: dict[Path, Space] = {}
     aliases: list[Path] = []
 
-    block = read_marker(root, strict=reject_invalid)
-    if block is not None:
-        found[root] = _from_marker(root, block)
+    pair = _read_marker_with_config(root, strict=reject_invalid)
+    if pair is not None:
+        found[root] = _from_marker(root, pair[0], pair[1])
 
     for candidate in _walk(root, reject_aliases=reject_aliases, reject_invalid=reject_invalid,
                            aliases=aliases):
-        block = read_marker(candidate, strict=reject_invalid)
-        if block is not None:
-            found[candidate] = _from_marker(candidate, block)
+        pair = _read_marker_with_config(candidate, strict=reject_invalid)
+        if pair is not None:
+            found[candidate] = _from_marker(candidate, pair[0], pair[1])
 
     if include_legacy:
         for path in _legacy_dirs(root):
@@ -329,10 +440,58 @@ def discover_spaces(
             except (OSError, RuntimeError, ValueError):
                 raise ValueError('space alias has no canonical space within discovery boundary') from None
 
+    # Automatically compute parent for nested spaces (nearest enclosing discovered space).
+    resolved_paths = {p: p.resolve() for p in found}
+    for path, space in list(found.items()):
+        if space.parent is not None:
+            continue
+        target = resolved_paths[path]
+        nearest: Space | None = None
+        nearest_depth = -1
+        for other_path, other_space in found.items():
+            if other_path == path:
+                continue
+            other_resolved = resolved_paths[other_path]
+            if target.is_relative_to(other_resolved):
+                depth = len(other_resolved.parts)
+                if depth > nearest_depth:
+                    nearest = other_space
+                    nearest_depth = depth
+        if nearest is not None:
+            found[path] = replace(space, parent=nearest.name)
+
     spaces = sorted(found.values(), key=lambda s: s.path)
     if types is not None:
         spaces = [s for s in spaces if s.type in types]
     return spaces
+
+
+def space_tree(
+    root: Path | None = None,
+    *,
+    types: set[str] | None = None,
+    include_legacy: bool = True,
+    reject_aliases: bool = False,
+    reject_invalid: bool = False,
+) -> dict[str, list[Space]]:
+    """Hierarchy of discovered spaces keyed by parent space name.
+
+    Returns ``{space_name: [child_Space, ...]}``. Every discovered space is
+    present as a key (leaf spaces map to ``[]``), and every space with a
+    non-None ``parent`` appears in ``tree[space.parent]``.
+    """
+    spaces = discover_spaces(
+        root,
+        types=types,
+        include_legacy=include_legacy,
+        reject_aliases=reject_aliases,
+        reject_invalid=reject_invalid,
+    )
+    tree: dict[str, list[Space]] = {s.name: [] for s in spaces}
+    for space in spaces:
+        if space.parent is not None:
+            tree.setdefault(space.parent, []).append(space)
+    return tree
 
 
 def discovery_discrepancy(root: Path | None = None) -> tuple[set[Path], set[Path]]:

@@ -53,8 +53,38 @@ securityContext:
 {{- end }}
 {{- end }}
 
+{{/* Volumes an agent shares with other agents (shared: [{volume, path, subPath, readOnly}]), at their path. */}}
+{{- define "fleet.sharedMounts" -}}
+{{- range $s := (.shared | default list) }}
+- {name: {{ printf "shared-%s" $s.volume }}, mountPath: {{ $s.path }}{{ if $s.subPath }}, subPath: {{ $s.subPath }}{{ end }}{{ if $s.readOnly }}, readOnly: true{{ end }}}
+{{- end }}
+{{- end }}
+
+{{/* One pod volume per shared volume, however many of its folders the agent mounts:
+     Kubernetes mounts a claim once per pod. */}}
+{{- define "fleet.sharedVolumes" -}}
+{{- $seen := dict }}
+{{- range $s := (.shared | default list) }}
+{{- if not (hasKey $seen $s.volume) }}
+{{- $_ := set $seen $s.volume true }}
+- name: {{ printf "shared-%s" $s.volume }}
+  persistentVolumeClaim: {claimName: {{ printf "shared-%s" $s.volume }}}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- define "fleet.sshMount" -}}
 {{- if ne .home .imageHome }}
 - {name: home, mountPath: {{ printf "%s/.ssh" .imageHome }}, subPath: .ssh}
+{{- end }}
+{{- end }}
+
+{{/* Secrets injected as environment variables (envFromSecrets: [secretName, ...]). */}}
+{{- define "fleet.envFromSecrets" -}}
+{{- if .envFromSecrets }}
+envFrom:
+{{- range .envFromSecrets }}
+  - secretRef: {name: {{ . | quote }}}
+{{- end }}
 {{- end }}
 {{- end }}

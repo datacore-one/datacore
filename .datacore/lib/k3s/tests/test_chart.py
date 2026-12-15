@@ -223,6 +223,21 @@ def test_proxy_allow_list_is_rendered_and_ends_in_deny():
     assert "access_log stdio:/dev/stdout" in conf
 
 
+def test_a_websocket_is_passed_on_only_to_an_allowed_plain_http_destination():
+    # A team chat server inside the firewall speaks plain HTTP and pushes messages
+    # over a websocket; the proxy drops the upgrade unless told otherwise.
+    def conf(*extra):
+        cms = [c for c in of_kind(render(*extra), "ConfigMap") if c["metadata"]["name"] == "egress-config"]
+        return cms[0]["data"]["squid.conf"]
+    assert "http_upgrade_request_protocols" not in conf("--set", "egress.allowHttp=null")
+    by_ip = conf("--set", "egress.allowHttp[0].host=192.0.2.20", "--set", "egress.allowHttp[0].port=8065")
+    assert "http_upgrade_request_protocols websocket allow allowed_http\n" in by_ip + "\n"
+    by_name = conf("--set", "egress.allowHttp[0].host=chat.example.internal", "--set", "egress.allowHttp[0].port=8065")
+    assert "http_upgrade_request_protocols websocket allow allowed_http_names" in by_name
+    for c in (by_ip, by_name):
+        assert "http_upgrade_request_protocols websocket allow all" not in [l.strip() for l in c.splitlines()]
+
+
 def test_crontab_comes_from_values():
     cms = [c for c in of_kind(render(), "ConfigMap") if c["metadata"]["name"] == "tris-crontab"]
     tab = cms[0]["data"]["crontab"]
@@ -403,3 +418,35 @@ def test_standby_mounts_the_agents_secret_files_too():
     dep = {d["metadata"]["name"]: d for d in agent_deployments([d for d in yaml.safe_load_all(out) if d])}["winston"]
     c = _containers(dep)["standby"]
     assert any(x["mountPath"] == "/etc/datacored.env" for x in c["volumeMounts"])
+
+
+def test_env_from_secrets_omitted_by_default():
+    for dep in agent_deployments(render()):
+        for c in _containers(dep).values():
+            assert "envFrom" not in c, c["name"]
+    for dep in render_runtimes().values():
+        for c in _containers(dep).values():
+            assert "envFrom" not in c, (dep["metadata"]["name"], c["name"])
+
+
+def test_env_from_secrets_injected_on_gateway_and_cron():
+    deps = render_runtimes(
+        "--set", "agents.tris.envFromSecrets[0]=agent-api-keys",
+        "--set", "agents.tris.envFromSecrets[1]=agent-chat-env",
+    )
+    expected = [{"secretRef": {"name": "agent-api-keys"}}, {"secretRef": {"name": "agent-chat-env"}}]
+    tris = _containers(deps["tris"])
+    assert tris["gateway"]["envFrom"] == expected
+    assert tris["cron"]["envFrom"] == expected
+    data = _containers(deps["data"])
+    assert "envFrom" not in data["gateway"]
+    assert "envFrom" not in data["cron"]
+
+
+def test_env_from_secrets_reaches_standby_container_too():
+    deps = render_runtimes(
+        "--set", "agents.tris.mode=standby",
+        "--set", "agents.tris.envFromSecrets[0]=agent-api-keys",
+    )
+    standby = _containers(deps["tris"])["standby"]
+    assert standby["envFrom"] == [{"secretRef": {"name": "agent-api-keys"}}]

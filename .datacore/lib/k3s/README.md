@@ -12,6 +12,7 @@ images/agent-base/     what every agent image shares: OS, system Python, supercr
                        the agent user, the role lock and the start guard
 images/agent-hermes/   Hermes runtime on the base (Tris, Winston)
 images/agent-openclaw/ OpenClaw runtime on the base (Data)
+images/agent-dsh/      DeepSeek Harness runtime on the base (bridge not moved in yet; see its README)
 images/egress/         squid, the agents' only way out
 chart/fleet/           Helm chart: agents, proxy, network policies
 bin/fleetctl           kill switch: stop-all, resume-all, status
@@ -95,6 +96,35 @@ Image, gateway command, runtime environment, PATH and the list of state that git
 does not hold come from `runtimes.<name>` in `values.yaml`; any of them can be
 overridden per agent. A new runtime is a new image on `agent-base` (with its own
 `prepare.d` steps) plus one `runtimes:` entry.
+
+## A folder several agents share
+
+Every agent has its own home and nothing else. Agents that work on the same files
+(a team's workspace, its ledger) name a shared volume; it is a claim in the team
+namespace like a home, never a host path, and an uninstall keeps it:
+
+```yaml
+sharedVolumes:
+  team: {storage: 10Gi}
+agents:
+  worker:
+    shared:
+      - {volume: team, path: /workspace, subPath: workspace}
+      - {volume: team, path: /ledger, subPath: ledger, readOnly: true}
+```
+
+`subPath` mounts one folder of the volume; make the folders (owned by user 1000)
+before the first agent starts. A pod names each volume once however many of its
+folders it mounts. The nightly backup does not cover shared volumes yet.
+
+## A chat server inside the firewall (Mattermost)
+
+A team chat server that speaks plain HTTP goes into `egress.allowHttp` (host and
+port). The proxy then also passes a websocket on to that destination and to no
+other. Hermes 0.19.0's Mattermost listener ignores the proxy settings; the image
+from `agent-hermes` revision 8 on makes it read them (two lines, checked at build).
+Verified with one Hermes agent and one agent on
+DeepSeek Harness (`runtime: dsh`, whose bridge reads the chat by polling).
 
 ## Cutover (per agent)
 
