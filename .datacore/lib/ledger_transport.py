@@ -1380,7 +1380,7 @@ def sync_repo(repo: Path, quiet: bool = False, *, root: Path | None = None) -> s
     next fix to land on one side only — which is the defect DIP-0046 exists to
     remove, not a smaller instance of it worth keeping.
 
-    'clean' | 'waiting' | 'offline' | 'blocked' | 'conflict' | 'skipped'.
+    'clean' | 'waiting' | 'offline' | 'blocked' | 'conflict' | 'skipped' | 'by-hand'.
     'waiting' is a conflict already reported whose task is still open: it
     needs nothing new from anyone and is not an alert. The distinction
     that earns its keep is offline vs blocked: offline clears itself when the
@@ -1389,6 +1389,8 @@ def sync_repo(repo: Path, quiet: bool = False, *, root: Path | None = None) -> s
     res = converge(Path(repo), root=root) if root is not None else converge(Path(repo))
     if res.ok and res.context.get("single_host"):
         outcome = "local"
+    elif res.ok and str(res.reason).startswith("gitsync: by-hand"):
+        outcome = "by-hand"  # synced by hand: skipped, not clean
     elif res.ok and res.context.get("conflicts_handled"):
         # A conflict already reported, its task open: not a failure, not clean.
         outcome = "waiting"

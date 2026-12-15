@@ -834,14 +834,15 @@ def switched(repo, root=None, cat=None):
         return False
 
 
-def by_hand(repo):
-    """True when the repository's marker, or the marker of a space it sits in, says `manual`: a person syncs it,
-    no scheduled sync contacts its remote (owner, 15 December 2026: a space whose server is reachable only from
-    a network agents may not use)."""
-    for place in (Path(repo).absolute(), *Path(repo).absolute().parents):
+def by_hand(repo, root=None):
+    """True when the nearest marker, the repository's own or that of a folder it sits in below the Data root, says
+    `manual`: a person syncs it, no scheduled sync contacts its remote (owner, 15 December 2026: a space whose
+    server is reachable only from a network agents may not use). The root's own marker is for code repositories."""
+    root = Path(root or os.environ.get("DATACORE_ROOT") or Path.home() / "Data").absolute()
+    here = Path(repo).absolute()
+    for place in (here, *(p for p in here.parents if root in p.parents)):
         with suppress(OSError):
-            if (place / MARKER).read_text().strip().lower() == "manual":
-                return True
+            return (place / MARKER).read_text().strip().lower() == "manual"
     return False
 
 

@@ -914,8 +914,11 @@ def session_scope_rows(mine: list[str], repos: list[dict]) -> tuple[dict, str]:
         name = str(owner.relative_to(DATACORE_ROOT)) if owner != DATACORE_ROOT else "."
         by_repo.setdefault(name, set()).add(str(fp.relative_to(owner)))
     uncommitted, unpushed = [], []
+    from gitsync import by_hand
     for name, rel in sorted(by_repo.items()):
         repo = DATACORE_ROOT if name == "." else DATACORE_ROOT / name
+        if by_hand(repo):
+            continue  # finalize left it for a person (synced by hand): not scored
         left = sorted(rel & git_dirty(repo))
         if left:
             uncommitted.append(f"{name}: {left[:3]}")

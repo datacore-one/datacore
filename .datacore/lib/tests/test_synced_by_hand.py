@@ -165,3 +165,43 @@ def test_review6_the_marker_is_read_without_regard_to_case(root):
     r, space, called = root
     (space / ".datacore" / "sync-phase").write_text("Manual\n")
     assert gitsync.by_hand(space)
+
+
+# --- second review, 15 December 2026 ------------------------------------------------------------------------------
+
+
+def test_review2_1_the_wrap_up_audit_does_not_score_what_it_left_for_a_person(root, monkeypatch):
+    import wrap_up_mechanics as wm
+    r, space, called = root
+    monkeypatch.setattr(wm, "DATACORE_ROOT", r)
+    monkeypatch.setattr(wm, "spaces", lambda: [space])
+    scored, _ = wm.session_scope_rows([str(space / "journal/today.md")], [{"repo": "10-byhand", "unpushed_commits": 2, "dirty_files": 1}])
+    assert scored["ok"] is True, scored
+
+
+def test_review2_2_a_marker_above_the_data_root_does_not_count(root, tmp_path):
+    r, space, called = root
+    (space / ".datacore" / "sync-phase").write_text("gitsync\n")
+    (r / ".datacore").mkdir(exist_ok=True)
+    (r / ".datacore" / "sync-phase").write_text("manual\n")   # the root's marker is for code repositories
+    (tmp_path / ".datacore").mkdir(exist_ok=True)
+    (tmp_path / ".datacore" / "sync-phase").write_text("manual\n")
+    assert not gitsync.by_hand(space)
+
+
+def test_review2_2_the_nearest_marker_decides(root, tmp_path):
+    r, space, called = root
+    project = space / "2-projects" / "p"
+    (project / ".datacore").mkdir(parents=True)
+    (project / ".datacore" / "sync-phase").write_text("gitsync\n")
+    assert not gitsync.by_hand(project) and gitsync.by_hand(space / "2-projects" / "q")
+
+
+def test_review2_3_the_old_doors_word_for_it_is_by_hand_not_clean(root):
+    import ledger_transport
+    r, space, called = root
+    (r / ".datacore" / "registry").mkdir(parents=True)
+    (r / ".datacore" / "registry" / "repositories.yaml").write_text(
+        "repositories:\n  10-byhand:\n    category: knowledge\n")
+    assert ledger_transport.sync_repo(space, quiet=True, root=r) == "by-hand"
+    assert not called.exists()
