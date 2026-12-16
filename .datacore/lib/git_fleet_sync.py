@@ -752,6 +752,19 @@ def _land(repo: Path, result: dict, execute: bool, default: str) -> dict:
         result['status'] = 'INVENTORY FAILED — existing work retained; no publication attempted'
         return result
     code = not direct_publication(repo)
+    if code and inventory:
+        # Owner, 16 December 2026 (decision 5): never commit or push to a code repository, the sweep's own
+        # commit included. That morning the sweep committed an agent's edit on Winston's pod and pushed it to
+        # core's main (a5e21d5c) with no pull request. The work stays where it is, named here.
+        result['skipped'] = [(c.path, 'code repository: changes by pull request') for c in inventory]
+        foreign = foreign_commits(repo, default)
+        if foreign:
+            result['foreign'] = foreign
+        result['status'] = (f"HELD, PUSH REFUSED — {len(inventory)} uncommitted file(s) in a code repository: "
+                            "nothing committed or pushed (a code repository changes by pull request)"
+                            + (f"; and {len(foreign)} commit(s) on {default} this sweep did not make: "
+                               + '; '.join(foreign) if foreign else ''))[:240]
+        return result
     if not inventory:
         foreign = foreign_commits(repo, default) if code else []
         if foreign:

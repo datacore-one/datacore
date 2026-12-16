@@ -17,7 +17,7 @@ merges. So:
     the tree is clean and there is nothing to commit;
   * a knowledge space keeps its existing path (its default branch IS where
     knowledge lands, DIP-0046);
-  * a code repo whose only unpushed commit is the sweep's own still pushes.
+  * a code repo's uncommitted work is neither committed nor pushed (owner, 16 December 2026).
 """
 from __future__ import annotations
 
@@ -98,12 +98,20 @@ def test_main_fails_and_names_the_repo_and_commit(make, capsys, monkeypatch, tmp
     assert "work" in out and sha[:12] in out
 
 
-def test_code_repo_pushes_when_the_only_new_commit_is_the_sweeps_own(make):
+def test_code_repo_uncommitted_work_is_neither_committed_nor_pushed(make):
+    """Owner, 16 December 2026 (decision 5): the sweep never pushes commits to a code repository, its own
+    included. On 16 December it committed an agent's edit on Winston's pod and pushed it to core's main
+    (a5e21d5c) with no pull request. The work stays uncommitted where it is, and the run names it."""
     repo, origin = make("datacore")
+    before_origin, before_head = _git(origin, "rev-parse", "main"), _git(repo, "rev-parse", "HEAD")
     (repo / "notes.md").write_text("left uncommitted by an agent\n")
     r = fs.sync_repo(repo, execute=True)
-    assert r["status"].startswith("PUSHED"), r["status"]
-    assert _git(origin, "rev-parse", "main") == _git(repo, "rev-parse", "HEAD")
+    assert r["status"].startswith("HELD"), r["status"]
+    assert "code repository" in r["status"] and "pull request" in r["status"]
+    assert _git(origin, "rev-parse", "main") == before_origin
+    assert _git(repo, "rev-parse", "HEAD") == before_head            # nothing committed either
+    assert "notes.md" in _git(repo, "status", "--porcelain")
+    assert any(path == "notes.md" for path, _ in r["skipped"])
 
 
 def test_knowledge_space_keeps_its_direct_path(make, tmp_path, monkeypatch):
