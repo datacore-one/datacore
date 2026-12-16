@@ -79,3 +79,16 @@ def pytest_ignore_collect(collection_path, config):
     _m = _ilu.module_from_spec(_spec)
     _spec.loader.exec_module(_m)
     return True if _m.should_ignore(_P(str(collection_path))) else None
+
+
+@pytest.fixture(autouse=True)
+def _the_runner_never_reads_this_machines_morning(tmp_path_factory, monkeypatch):
+    """taskrun holds off while the chief of staff's morning run is in progress on the machine (16 December 2026).
+    Run on the box during the morning, every runner test would stop there: point it at an empty folder."""
+    try:
+        import taskrun
+    except Exception:  # noqa: BLE001 -- a suite that cannot import it has no runner to protect
+        return
+    here = tmp_path_factory.mktemp("no-morning")
+    monkeypatch.setattr(taskrun, "MORNING_RUN", here / "morning-run.json")
+    monkeypatch.setattr(taskrun, "MORNING_LOCK", here / "morning-run.lock")

@@ -1013,7 +1013,8 @@ jobs:
         max_age_hours: 26
 
   # Runners for the other agents (owner, 13 December 2026): taskrun with each agent's own executor, on its own pod,
-  # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause or the
+  # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause, the morning
+  # briefing holding the runner off (16 December) or the
   # lock refusing a second run included. A usage or login limit, or a pause control that cannot be read, goes red.
   # Merged with the owner's helm upgrade that schedules them (8-firm values-firm.yaml), never before: a check with no
   # running producer is red for nothing. Data's pod carries the same job (plur-claw-taskrun, executor openclaw-gateway,
@@ -1026,7 +1027,7 @@ jobs:
     artifacts:
       - path: "~/.datacore/state/taskrun.log"
         check: regex
-        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        arg: '"stopped": (null|"another run of |"paused by the owner|"the morning briefing is running)'
         max_age_hours: 2
 
   # The owner's pause and snooze, carried to every agent pod (owner, 14 December): copied from the box's
@@ -1050,7 +1051,7 @@ jobs:
     artifacts:
       - path: "~/.datacore/state/taskrun.log"
         check: regex
-        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        arg: '"stopped": (null|"another run of |"paused by the owner|"the morning briefing is running)'
         max_age_hours: 2
 
   - name: morning-repair-sweep
