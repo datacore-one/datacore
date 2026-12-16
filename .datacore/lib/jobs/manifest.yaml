@@ -218,7 +218,9 @@ jobs:
   # is gone is an hourly wall-clock contract on a machine that sleeps: it alerted
   # for a month about events "ten hours old" that the publisher had been given
   # ten minutes to push, was cleared by hand each morning, and came back each
-  # night. detectors/seq_gap.py is unchanged and is what the join calls.
+  # night. Since 15 December 2026 the join measures from git alone (what is only
+  # here: uncommitted files and unpushed commits on main), never with a fetch;
+  # detectors/seq_gap.py stays for its other readers (actor_presence, v2_verify).
   - name: mac-join
     scope: local
     why_local: "this machine's own arrival record: what it was holding, what it had missed, whether it converged"
@@ -1009,6 +1011,47 @@ jobs:
         check: regex
         arg: '"result": "(merged|current)"'
         max_age_hours: 26
+
+  # Runners for the other agents (owner, 13 December 2026): taskrun with each agent's own executor, on its own pod,
+  # every 15 minutes as the old claim loops ran. The log is the run's JSON; green while runs happen, a pause or the
+  # lock refusing a second run included. A usage or login limit, or a pause control that cannot be read, goes red.
+  # Merged with the owner's helm upgrade that schedules them (8-firm values-firm.yaml), never before: a check with no
+  # running producer is red for nothing. Data's pod carries the same job (plur-claw-taskrun, executor openclaw-gateway,
+  # the commit guard in his gateway) in its own manifest.local.yaml, added at the same time.
+  - name: hermes-taskrun
+    machine: hermes
+    schedule: "*/15 * * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer tris@tris --all-in ~/Data --limit 2 --require-controls"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/taskrun.log"
+        check: regex
+        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        max_age_hours: 2
+
+  # The owner's pause and snooze, carried to every agent pod (owner, 14 December): copied from the box's
+  # ~/.datacore/cos into the firm space, which every pod's runner syncs. Commits only when they change.
+  - name: box-owner-controls
+    machine: box
+    schedule: "*/5 * * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/owner-controls.log -- python3 ~/Data/.datacore/lib/owner_controls.py publish --space ~/Data/8-firm"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/owner-controls.log"
+        check: last_line_regex
+        arg: "^OK owner-controls "
+        max_age_hours: 1
+
+  - name: box-taskrun
+    machine: box
+    schedule: "5,20,35,50 * * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer winston@winston --all-in ~/Data --limit 2 --require-controls"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/taskrun.log"
+        check: regex
+        arg: '"stopped": (null|"another run of |"paused by the owner)'
+        max_age_hours: 2
 
   - name: morning-repair-sweep
     machine: box

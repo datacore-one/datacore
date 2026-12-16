@@ -575,7 +575,7 @@ def cycle(repo, online=True, writer=None, wait=120.0):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
     the space is off main or holds unpushed work beside the ledger (then a person looks first). Under the sync
     marker (.datacore/sync-phase) the one door syncs the whole space instead (DIP-0051)."""
-    if is_work_tree(repo) and _gitsync().switched(repo):
+    if is_work_tree(repo) and (_gitsync().switched(repo) or _gitsync().by_hand(repo)):  # by hand: skipped there
         return through_gitsync(repo, online, wait)
     if not is_work_tree(repo):
         return {"synced": [], "refused": f"{repo} is not a git work tree: nothing to sync", "problems": [],
