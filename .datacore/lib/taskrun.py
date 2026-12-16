@@ -355,6 +355,84 @@ def owners_pause(agent, spaces, require=False):
     return ""
 
 
+# --- the morning briefing's room, and what a task leaves running (16 December 2026) ---------------------------
+# The runner shares the cron container's memory with the chief of staff's morning run. On 16 December a repair
+# task's agent left two hand-started runs of the inbox job going (2.5 GB) as the briefing's generation began; the
+# kernel killed the whole container, briefing included.
+
+MORNING_RUN = Path.home() / ".datacore" / "cos" / "morning-run.json"  # written by the morning run (cos/morning.py)
+MORNING_MAX_HOURS = 4  # an unfinished record older than this holds nothing: the run cannot still be useful
+MORNING_BUSY = "the morning briefing is running"
+
+
+def process_start(pid):
+    """When the process holding `pid` started, as `ps` prints it (the morning record keeps the same), or None."""
+    try:
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def morning_busy(path=MORNING_RUN, clock=None):
+    """Why nothing may start: the morning run on this machine has started and not finished, and the process it
+    recorded is still that process (a restarted container reuses ids). No record, an unreadable one, a finished
+    one or one older than MORNING_MAX_HOURS: ''."""
+    try:
+        rec = json.loads(Path(path).read_text())
+        started = datetime.datetime.strptime(rec["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if rec.get("finished_at"):
+        return ""
+    if (clock or datetime.datetime.now(datetime.timezone.utc)) - started > datetime.timedelta(hours=MORNING_MAX_HOURS):
+        return ""
+    pid, recorded = rec.get("pid"), rec.get("proc_start")
+    if not pid or not recorded or process_start(pid) != recorded:
+        return ""
+    return f"{MORNING_BUSY} (started {rec['started_at']}, pid {pid}): the runner waits for it to finish"
+
+
+TASK_MARK = "DATACORE_TASKRUN_TASK"  # in the environment of everything one task's agent starts
+
+
+def stop_left_running(mark):
+    """Kill every process whose environment carries `mark` (Linux: /proc). Returns their pids. Hermes starts
+    each terminal command in a session of its own, so the executor's process group does not reach them; the
+    environment does, unless a process clears it on purpose."""
+    needle, killed = f"{TASK_MARK}={mark}".encode(), []
+    proc = Path("/proc")
+    if not (proc / "self" / "environ").exists():
+        return killed
+    for d in proc.iterdir():
+        if not d.name.isdigit() or int(d.name) == os.getpid():
+            continue
+        try:
+            if needle not in (d / "environ").read_bytes().split(b"\0"):
+                continue
+            os.kill(int(d.name), 9)
+            killed.append(int(d.name))
+        except (OSError, ProcessLookupError):
+            continue
+    return killed
+
+
+@contextlib.contextmanager
+def marked(mark):
+    """The task's mark in the environment while its agent runs; afterwards whatever still carries it is stopped."""
+    before, left = os.environ.get(TASK_MARK), []
+    os.environ[TASK_MARK] = mark
+    try:
+        yield left
+    finally:
+        if before is None:
+            os.environ.pop(TASK_MARK, None)
+        else:
+            os.environ[TASK_MARK] = before
+        left.extend(stop_left_running(mark))
+
+
 def repository(space):
     """Which repository a space is a checkout of: its first commit (any URL shape, any clone), else its origin
     without credentials or `.git`, else its own path."""
@@ -523,9 +601,12 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
         token.update(writer=writer, is_person=is_person, same_agent=same_agent)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
     try:
-        outcome, output = execute({**L.state_of(space)[0][tid], "space": str(space)}, plan_only, timeout)
+        with marked(f"{run_id}/{tid}") as left:
+            outcome, output = execute({**L.state_of(space)[0][tid], "space": str(space)}, plan_only, timeout)
     except Exception as err:  # the process died, the executor raised: effects may have happened
         outcome, output = "unknown", f"{type(err).__name__}: {err}"
+    if left:
+        out["left_running_stopped"] = left
     out["plan_only"] = plan_only
     out["output"] = str(output)[-2000:]  # the agent's answer, its end kept: that is where it names its files
     moved = escaped(space, token)
@@ -600,14 +681,17 @@ def one_locked(space, *args, **kwargs):
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
         sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True,
-        require_controls=False):
+        require_controls=False, morning=None):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks.
     `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
-    `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task."""
+    `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task.
+    `morning()` likewise: why nothing may start while the morning briefing runs on this machine."""
     agent = L.actor(writer)
     synced = []  # the spaces that synced: only their committed copies count, and only after the sync
     after_sync = []  # set once the spaces have synced: from then on a pod requires the carried copy
-    paused = paused or (lambda a: owners_pause(a, synced, require_controls and bool(after_sync)))
+    owner_paused = paused or (lambda a: owners_pause(a, synced, require_controls and bool(after_sync)))
+    morning = morning or (lambda: morning_busy(MORNING_RUN))
+    paused = lambda a: owner_paused(a) or morning()  # noqa: E731
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
@@ -629,8 +713,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     def write_records():
         rec["plan_only"].sort()
         rec["finished"] = now()
-        if (str(rec["stopped"] or "").startswith("paused by the owner") and not rec["tasks"] and not rec["adopted"]
-                and not rec["released"]):
+        if (str(rec["stopped"] or "").startswith(("paused by the owner", MORNING_BUSY)) and not rec["tasks"]
+                and not rec["adopted"] and not rec["released"]):
             return  # a paused pod's run did nothing: no record to commit every 15 minutes (review of PR 508)
         for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
             here, exists = str(space), space.exists()
