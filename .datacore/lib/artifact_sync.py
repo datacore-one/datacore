@@ -57,9 +57,11 @@ from pathlib import Path
 import config_plane
 
 # Remote base is deliberately a `~`-relative string, not expanded here --
-# it is expanded by the remote login shell when rsync invokes it over ssh
-# (`ssh_target:~/...`). The local base IS expanded (via `Path.home()`)
-# because it names a path on THIS machine, resolved right now.
+# over plain ssh the remote login shell expands it (`ssh_target:~/...`); on the
+# pod route fleet_reach strips the `~/` and the path is home-relative, since
+# kubectl exec starts in the agent's home and no shell expands anything. The
+# local base IS expanded (via `Path.home()`) because it names a path on THIS
+# machine, resolved right now.
 REMOTE_BASE = "~/.datacore/cos"
 LOCAL_BASE = Path.home() / ".datacore" / "cos"
 
@@ -115,12 +117,15 @@ def _pod_behind(ssh_target: str):
     since 2026-10-25: the briefing is written in Winston's pod, never in the host's home). None otherwise."""
     try:
         import fleet_reach
-        for name, cfg in fleet_reach.servers().items():
-            if isinstance(cfg, dict) and str(cfg.get("ssh_alias") or "") == ssh_target:
-                pl = fleet_reach.place(name)
-                return pl if pl.kind == "pod" else None
-    except Exception:  # noqa: BLE001 -- no roster here: the plain ssh pull, as before
+        entries = fleet_reach.servers()
+    except (ImportError, OSError):  # no roster (or no yaml) on this machine: the plain ssh pull, as before
         return None
+    for name, cfg in entries.items():
+        if isinstance(cfg, dict) and str(cfg.get("ssh_alias") or "") == ssh_target:
+            # A roster that names the box but cannot place it raises: a quiet fall back to the host's home
+            # would read files nothing writes and log "nothing published yet" (review, 16 December).
+            pl = fleet_reach.place(name)
+            return pl if pl.kind == "pod" else None
     return None
 
 

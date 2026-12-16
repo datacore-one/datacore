@@ -250,7 +250,11 @@ def main(argv_: list[str]) -> int:
         sys.stderr.write(r.stderr)
         return r.returncode
     if len(argv_) == 4 and argv_[0] == "pull":
-        return _rsync(rsync_argv(place(argv_[1]), argv_[2], argv_[3]))
+        try:
+            return _rsync(rsync_argv(place(argv_[1]), argv_[2], argv_[3]))
+        except (Unreachable, subprocess.TimeoutExpired, OSError) as err:
+            print(f"pull {argv_[1]}:{argv_[2]}: {type(err).__name__}: {err}", file=sys.stderr)
+            return 1
     print(__doc__)
     return 2
 
