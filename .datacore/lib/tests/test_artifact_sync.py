@@ -423,3 +423,12 @@ def test_a_box_whose_work_is_in_a_pod_is_pulled_through_the_pod(monkeypatch):
 def test_the_real_roster_puts_the_box_logins_work_in_a_pod():
     assert artifact_sync._pod_behind("winston") is not None
     assert artifact_sync._pod_behind("fake@host") is None
+
+
+
+def test_a_roster_that_cannot_place_the_box_is_an_error_line_never_a_raise(monkeypatch):
+    def broken(target):
+        raise RuntimeError("its cluster host has no ssh alias")
+    monkeypatch.setattr(artifact_sync, "_pod_behind", broken)
+    results = run_sync("client", dry_run=False, env={"COS_SERVER_SSH": "winston"}, today="2026-12-16")
+    assert len(results) == 1 and results[0].startswith("error: ") and "no ssh alias" in results[0]

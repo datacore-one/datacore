@@ -192,7 +192,11 @@ def run_sync(
 
     results: list[str] = []
     for remote_path, local_path in plan:
-        argv = _rsync_argv(ssh_target, remote_path, local_path)
+        try:
+            argv = _rsync_argv(ssh_target, remote_path, local_path)
+        except Exception as exc:  # noqa: BLE001 -- the roster names the box but cannot reach it: say so, never raise
+            results.append(f"error: {remote_path} -> {local_path}: {type(exc).__name__}: {exc}")
+            continue
 
         if dry_run:
             results.append(" ".join(argv))
