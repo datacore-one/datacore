@@ -165,3 +165,34 @@ def test_an_unregistered_repo_keeps_the_old_path(make, tmp_path, monkeypatch):
     (repo / "notes.md").write_text("left uncommitted by an agent\n")
     r = fs.sync_repo(repo, execute=True)
     assert r["status"].startswith("PUSHED"), r["status"]
+
+
+def test_junk_in_a_code_repository_is_not_held_work(make, tmp_path, monkeypatch, capsys):
+    """Review round 2, B: an agent backup file is junk; it never fails the run, however old."""
+    import os, time
+    _register(monkeypatch, tmp_path, "datacore", "code")
+    repo, origin = make("datacore")
+    junk = repo / "bot.py.bak-20261214"
+    junk.write_text("old copy\n")
+    old = time.time() - fs.STRANDED_AFTER_S - 60
+    os.utime(junk, (old, old))
+    r = fs.sync_repo(repo, execute=True)
+    assert not r.get("held_code"), r
+    monkeypatch.setattr(fs, "find_repos", lambda root: [repo])
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(tmp_path), "--execute"])
+    assert fs.main() == 0
+
+
+def test_a_held_deletion_ages_into_an_alert(make, tmp_path, monkeypatch):
+    """Review round 2, C: a deleted file has no time of its own; the held work still ages."""
+    import os, time
+    _register(monkeypatch, tmp_path, "datacore", "code")
+    repo, origin = make("datacore")
+    (repo / "a.txt").unlink()
+    old = time.time() - fs.STRANDED_AFTER_S - 60
+    os.utime(repo, (old, old))
+    r = fs.sync_repo(repo, execute=True)
+    assert r.get("held_code") == ["a.txt"] and r.get("held_code_oldest") is not None
+    monkeypatch.setattr(fs, "find_repos", lambda root: [repo])
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(tmp_path), "--execute"])
+    assert fs.main() == 1

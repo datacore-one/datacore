@@ -767,19 +767,30 @@ def _land(repo: Path, result: dict, execute: bool, default: str) -> dict:
         # Owner, 16 December 2026 (decision 5): never commit or push to a code repository, the sweep's own
         # commit included. That morning the sweep committed an agent's edit on Winston's pod and pushed it to
         # core's main (a5e21d5c) with no pull request. The work stays where it is, named here.
-        result['skipped'] = [(c.path, 'code repository: changes by pull request') for c in inventory]
+        junk = {c.path: why for c in inventory for why in [is_junk(repo, c.path, tracked)] if why}
+        held = [c for c in inventory if c.path not in junk]
+        result['skipped'] = ([(c.path, 'code repository: changes by pull request') for c in held]
+                             + [(path, why) for path, why in junk.items()])
+        if not held:  # only junk (agent backups, caches): nothing is held, nothing to alert on (review round 2)
+            result['status'] = 'clean (only junk in a code repository; nothing committed or pushed)'
+            return result
         mtimes = []
-        for c in inventory:
-            try:
-                mtimes.append((repo / c.path).stat().st_mtime)
-            except OSError:
-                pass
-        result['held_code'] = [c.path for c in inventory]
+        for c in held:
+            here = repo / c.path
+            while True:  # a deleted file has no time of its own: the nearest folder that exists (review round 2)
+                try:
+                    mtimes.append(here.stat().st_mtime)
+                    break
+                except OSError:
+                    if here == repo:
+                        break
+                    here = here.parent
+        result['held_code'] = [c.path for c in held]
         result['held_code_oldest'] = min(mtimes) if mtimes else None
         foreign = foreign_commits(repo, default)
         if foreign:
             result['foreign'] = foreign
-        result['status'] = (f"HELD, PUSH REFUSED — {len(inventory)} uncommitted file(s) in a code repository: "
+        result['status'] = (f"HELD, PUSH REFUSED — {len(held)} uncommitted file(s) in a code repository: "
                             "nothing committed or pushed (a code repository changes by pull request)"
                             + (f"; and {len(foreign)} commit(s) on {default} this sweep did not make: "
                                + '; '.join(foreign) if foreign else ''))[:240]
