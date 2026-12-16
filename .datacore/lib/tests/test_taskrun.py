@@ -3,6 +3,7 @@
 The task ledger is the live one (merged into .datacore/lib); the executor is a stand-in.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -321,7 +322,7 @@ def test_the_command_line_runs_a_space_with_the_stand_in(tmp_path):
     r = subprocess.run([sys.executable, str(Path(__file__).parent.parent / "taskrun.py"), "run", "--writer", AGENT,
                         "--space", str(tmp_path), "--offline", "--executor", "standin", "--today", TODAY,
                         "--people", "gregor"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env={**os.environ, "HOME": str(tmp_path / "home")})
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["tasks"][0]["outcome"] == "review"
 

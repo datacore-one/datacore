@@ -366,6 +366,7 @@ MORNING_RUN = Path.home() / ".datacore" / "cos" / "morning-run.json"  # written 
 MORNING_LOCK = Path.home() / ".datacore" / "cos" / "morning-run.lock"  # held by the morning run for its whole life
 MORNING_MAX_HOURS = 4  # an unfinished record older than this holds nothing: the run cannot still be useful
 MORNING_BUSY = "the morning briefing is running"
+MORNING_HUNG = "the morning run has held its lock for over"  # a red stop: a person looks at the hung run
 
 
 def process_start(pid):
@@ -392,12 +393,26 @@ def _lock_held(lock):
     return False
 
 
+def _started(path):
+    """When the morning record says the run started, or None."""
+    try:
+        return datetime.datetime.strptime(json.loads(Path(path).read_text())["started_at"],
+                                          "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def morning_busy(path=MORNING_RUN, clock=None, lock=MORNING_LOCK):
     """Why nothing may start: the morning run on this machine holds its lock (released by the kernel when the run
     ends or dies), or, for a morning run that keeps no lock, its record has started and not finished and the process
     it recorded is still that process (a restarted container reuses ids). Otherwise ''. A record older than
     MORNING_MAX_HOURS holds nothing."""
     if _lock_held(lock):
+        started = _started(path)
+        now_ = clock or datetime.datetime.now(datetime.timezone.utc)
+        if started and now_ - started > datetime.timedelta(hours=MORNING_MAX_HOURS):
+            return (f"{MORNING_HUNG} {MORNING_MAX_HOURS} hours (started {started:%Y-%m-%dT%H:%M:%SZ}): it may be hung, "
+                    "and the runner starts nothing while it holds it")
         return f"{MORNING_BUSY} (it holds {Path(lock).name}): the runner waits for it to finish"
     try:
         rec = json.loads(Path(path).read_text())
@@ -914,7 +929,7 @@ EXECUTORS = {"standin": lambda writer: standin,
                 for name in ("claude-code", "hermes", "openclaw", *GUARD_IN_GATEWAY)}}
 #: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
 FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read",
-                "the owner's controls are not here")
+                "the owner's controls are not here", MORNING_HUNG)
 
 
 def is_overnight_writer(writer):

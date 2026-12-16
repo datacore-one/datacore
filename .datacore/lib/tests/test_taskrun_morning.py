@@ -314,3 +314,23 @@ def test_a_process_that_ignores_the_request_is_killed(tmp_path):
     time.sleep(0.5)
     assert R.stop_left_running("run-s/task-s", grace=0.5) == [p.pid]
     assert p.wait(timeout=10) == -9
+
+
+def test_a_morning_run_holding_its_lock_too_long_is_a_red_stop(tmp_path):
+    """A hung morning run must not hold the runner off for days behind a green contract (review, round 2)."""
+    import fcntl
+    lock, m = tmp_path / "morning-run.lock", tmp_path / "morning-run.json"
+    record(m, started=datetime.now(timezone.utc) - timedelta(hours=R.MORNING_MAX_HOURS, minutes=60))
+    with lock.open("w") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        why = R.morning_busy(m, lock=lock)
+    assert why.startswith(R.MORNING_HUNG) and not why.startswith(R.MORNING_BUSY)
+    assert why.startswith(R.FAILED_STOPS)
+
+
+def test_a_held_lock_with_a_fresh_record_is_the_green_wait(tmp_path):
+    import fcntl
+    lock, m = tmp_path / "morning-run.lock", record(tmp_path / "morning-run.json")
+    with lock.open("w") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        assert R.morning_busy(m, lock=lock).startswith(R.MORNING_BUSY)
