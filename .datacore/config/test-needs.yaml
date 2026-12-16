@@ -189,6 +189,14 @@ tests:
     only: [test_our_own_actor_and_our_own_alias_pass]
     needs: [file:.datacore/config/approvals_policy.local.yaml]
     why: the call passes only when the install's policy declares the agent
+  - test: .datacore/lib/tests/test_artifact_sync.py
+    only: [test_the_real_roster_puts_the_box_logins_work_in_a_pod]
+    needs: [file:.datacore/registry/infrastructure.yaml]
+    why: the install's roster says where the box's work runs
+  - test: .datacore/lib/tests/test_jobs_manifest_mac_pulls.py
+    only: [test_the_effective_mail_pull_on_this_install_reads_the_pod]
+    needs: [file:.datacore/lib/jobs/manifest.local.yaml]
+    why: a local override replaces the tracked job by name
   - test: .datacore/lib/tests/test_job_verify.py
     only: [test_it_falls_back_to_the_manifest_beside_the_code]
     needs: [file:.datacore/registry/infrastructure.yaml]

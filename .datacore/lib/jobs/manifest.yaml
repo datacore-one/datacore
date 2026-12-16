@@ -1816,7 +1816,9 @@ jobs:
     schedule: "on join: visitor_join.py runs it after every converged join"
     # The pull writes its own exit line: rsync keeps the box's mtimes, so
     # audit.jsonl's age says when the box triaged, never whether this ran.
-    cmd: '{ rsync -az "$(python3 ~/Data/.datacore/lib/jobs/manifest.py ssh-alias box)":~/Data/.datacore/state/mail/ ~/Data/.datacore/state/mail/; rc=$?; echo "exit=$rc $(date)"; } >> ~/.datacore/state/mail-state-pull.log 2>&1; exit $rc'
+    # From where the box's work lives (16 December 2026): since 25 October the
+    # triage writes inside Winston's pod; the host's copy stopped on 25 October.
+    cmd: '{ python3 ~/Data/.datacore/lib/fleet_reach.py pull box Data/.datacore/state/mail/ ~/Data/.datacore/state/mail/; rc=$?; echo "exit=$rc $(date)"; } >> ~/.datacore/state/mail-state-pull.log 2>&1; exit $rc'
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/mail-state-pull.log"

@@ -57,9 +57,11 @@ from pathlib import Path
 import config_plane
 
 # Remote base is deliberately a `~`-relative string, not expanded here --
-# it is expanded by the remote login shell when rsync invokes it over ssh
-# (`ssh_target:~/...`). The local base IS expanded (via `Path.home()`)
-# because it names a path on THIS machine, resolved right now.
+# over plain ssh the remote login shell expands it (`ssh_target:~/...`); on the
+# pod route fleet_reach strips the `~/` and the path is home-relative, since
+# kubectl exec starts in the agent's home and no shell expands anything. The
+# local base IS expanded (via `Path.home()`) because it names a path on THIS
+# machine, resolved right now.
 REMOTE_BASE = "~/.datacore/cos"
 LOCAL_BASE = Path.home() / ".datacore" / "cos"
 
@@ -110,7 +112,28 @@ def sync_plan(role: str, today: str | None = None) -> list[tuple[str, str]]:
     ]
 
 
+def _pod_behind(ssh_target: str):
+    """The roster's place for the machine whose ssh login is `ssh_target`, when its work runs in a pod (the box
+    since 2026-10-25: the briefing is written in Winston's pod, never in the host's home). None otherwise."""
+    try:
+        import fleet_reach
+        entries = fleet_reach.servers()
+    except (ImportError, OSError):  # no roster (or no yaml) on this machine: the plain ssh pull, as before
+        return None
+    for name, cfg in entries.items():
+        if isinstance(cfg, dict) and str(cfg.get("ssh_alias") or "") == ssh_target:
+            # A roster that names the box but cannot place it raises: a quiet fall back to the host's home
+            # would read files nothing writes and log "nothing published yet" (review, 16 December).
+            pl = fleet_reach.place(name)
+            return pl if pl.kind == "pod" else None
+    return None
+
+
 def _rsync_argv(ssh_target: str, remote_path: str, local_path: str) -> list[str]:
+    pod = _pod_behind(ssh_target)
+    if pod is not None:
+        import fleet_reach
+        return fleet_reach.rsync_argv(pod, remote_path, local_path, timeout=RSYNC_TIMEOUT_SECONDS)
     return ["rsync", "-az", f"--timeout={RSYNC_TIMEOUT_SECONDS}", f"{ssh_target}:{remote_path}", local_path]
 
 
@@ -169,7 +192,11 @@ def run_sync(
 
     results: list[str] = []
     for remote_path, local_path in plan:
-        argv = _rsync_argv(ssh_target, remote_path, local_path)
+        try:
+            argv = _rsync_argv(ssh_target, remote_path, local_path)
+        except Exception as exc:  # noqa: BLE001 -- the roster names the box but cannot reach it: say so, never raise
+            results.append(f"error: {remote_path} -> {local_path}: {type(exc).__name__}: {exc}")
+            continue
 
         if dry_run:
             results.append(" ".join(argv))

@@ -24,6 +24,11 @@ itself the same roster runs k3s locally.
 
     fleet_reach.py place  <machine>
     fleet_reach.py run    <machine> <shell command> [--host]
+    fleet_reach.py pull   <machine> <remote path> <local path>
+
+A pull copies files from where the machine's work lives (rsync; a pod through
+`kubectl exec` as rsync's remote shell). The remote path is relative to the
+machine's home: no shell runs on a pod's side to expand `~`.
 """
 from __future__ import annotations
 
@@ -201,6 +206,30 @@ def run(machine: str, cmd: str, path: Path | None = None, host: bool = False, lo
                           capture_output=True, text=True, timeout=timeout)
 
 
+def rsync_argv(pl: Place, remote: str, local: str, timeout: int = 120) -> list[str]:
+    """rsync pulling `remote` (home-relative, or absolute) from this place into `local`.
+
+    Since 2026-10-25 the box's work writes inside its pod's volume; a pull from
+    the host's home read files nothing writes any more (16 December 2026)."""
+    remote = remote[2:] if remote.startswith("~/") else remote
+    base = ["rsync", "-az", f"--timeout={timeout}"]
+    if pl.kind == "pod":
+        out = ["-n", str(pl.k8s.get("namespace") or "default"), "exec", "-i", pl.target]
+        if pl.k8s.get("container"):
+            out += ["-c", str(pl.k8s["container"])]
+        # rsync runs `<shell> <host> rsync --server ...`: the host word `env` becomes the command in the pod.
+        return base + ["--blocking-io", "-e", shlex.join(_kubectl(pl, out + ["--"])), f"env:{remote}", local]
+    if pl.kind == "host" and not pl.k8s.get("run_as"):
+        return base + ["-e", shlex.join(SSH), f"{pl.target}:{remote}", local]
+    if pl.kind == "local":
+        return base + [remote if remote.startswith("/") else str(Path.home() / remote), local]
+    raise Unreachable(f"{pl.machine}: no pull from a {pl.kind} place")
+
+
+def _rsync(argv: list[str]) -> int:
+    return subprocess.run(argv, timeout=900).returncode
+
+
 def schedule_listing(pl: Place) -> str:
     """A shell snippet printing every scheduled command line at this place."""
     if pl.kind == "pod":
@@ -220,6 +249,12 @@ def main(argv_: list[str]) -> int:
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
+    if len(argv_) == 4 and argv_[0] == "pull":
+        try:
+            return _rsync(rsync_argv(place(argv_[1]), argv_[2], argv_[3]))
+        except (Unreachable, subprocess.TimeoutExpired, OSError) as err:
+            print(f"pull {argv_[1]}:{argv_[2]}: {type(err).__name__}: {err}", file=sys.stderr)
+            return 1
     print(__doc__)
     return 2
 

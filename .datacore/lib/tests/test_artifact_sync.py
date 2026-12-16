@@ -401,3 +401,34 @@ def test_an_unpublished_briefing_is_nothing_to_pull_not_a_failure(monkeypatch):
     other = subprocess.CompletedProcess([], 23, "", "rsync: permission denied (13)\n")
     monkeypatch.setattr(artifact_sync.subprocess, "run", lambda *a, **k: other)
     assert run_sync("client", env={"COS_SERVER_SSH": "fake@host"}, today="2026-09-25")[0].startswith("error:")
+
+
+# --- the box's work lives in a pod (16 December 2026) -----------------------
+# COS_SERVER_SSH names the box's ssh login. Since 25 October the briefing is
+# written inside Winston's pod, so a pull from the host's home found nothing
+# ("ok: nothing published yet" every join) and the Mac's copy went stale.
+
+
+def test_a_box_whose_work_is_in_a_pod_is_pulled_through_the_pod(monkeypatch):
+    import fleet_reach
+
+    pod = fleet_reach.Place("box", "pod", "deploy/winston",
+                            {"namespace": "firm", "container": "cron", "k3s": "winston"})
+    monkeypatch.setattr(artifact_sync, "_pod_behind", lambda target: pod if target == "winston" else None)
+    (cmd,) = run_sync("client", dry_run=True, env={"COS_SERVER_SSH": "winston"}, today="2026-12-16")
+    assert "kubectl -n firm exec -i deploy/winston -c cron --" in cmd
+    assert "env:.datacore/cos/briefings/2026-12-16/app-briefing.json" in cmd
+
+
+def test_the_real_roster_puts_the_box_logins_work_in_a_pod():
+    assert artifact_sync._pod_behind("winston") is not None
+    assert artifact_sync._pod_behind("fake@host") is None
+
+
+
+def test_a_roster_that_cannot_place_the_box_is_an_error_line_never_a_raise(monkeypatch):
+    def broken(target):
+        raise RuntimeError("its cluster host has no ssh alias")
+    monkeypatch.setattr(artifact_sync, "_pod_behind", broken)
+    results = run_sync("client", dry_run=False, env={"COS_SERVER_SSH": "winston"}, today="2026-12-16")
+    assert len(results) == 1 and results[0].startswith("error: ") and "no ssh alias" in results[0]
