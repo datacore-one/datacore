@@ -993,8 +993,12 @@ def run_nightly(agent: str, night: date | None = None, *, dry_run: bool = False,
            "brief": {"repo": ".datacore/modules/dev", "ref": "lab", "commit": brief_sha, "lenses": list(LENSES)},
            "promises": b["promises"], "read": b["read"], "not_read": b["not_read"],
            "reoffered": [r["id"] for r in reoffer], "cost_usd": round(turn["usd"], 4)}
-    raw = parse_findings(turn["text"])
-    doc["findings"], doc["rejected"] = normalize(raw, doc, ROOT, set(b["promises"]))
+    if turn["text"].strip():
+        raw = parse_findings(turn["text"])
+        doc["findings"], doc["rejected"] = normalize(raw, doc, ROOT, set(b["promises"]))
+    else:
+        doc["findings"], doc["rejected"] = [], []
+        doc["error"] = turn.get("error", "model produced no answer text")
     _write_yaml(out, doc)
     errors = stamp_validation(out, repo=ROOT)
     if errors:
@@ -1122,7 +1126,11 @@ def run_calibration(agent: str, *, dry_run: bool = False, commit: bool = False, 
            "night": today.isoformat(), "repo": repo_rel, "root": root, "commit": sha,
            "brief": {"repo": ".datacore/modules/dev", "ref": "lab", "commit": brief_sha, "lenses": list(LENSES)},
            "cost_usd": round(turn["usd"], 4)}
-    doc["findings"], doc["rejected"] = normalize(parse_findings(turn["text"]), doc, ROOT / repo_rel, None)
+    if turn["text"].strip():
+        doc["findings"], doc["rejected"] = normalize(parse_findings(turn["text"]), doc, ROOT / repo_rel, None)
+    else:
+        doc["findings"], doc["rejected"] = [], []
+        doc["error"] = turn.get("error", "model produced no answer text")
     _write_yaml(out, doc)
     errors = stamp_validation(out, repo=ROOT)
     if errors:
