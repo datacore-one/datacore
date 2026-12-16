@@ -170,8 +170,13 @@ def test_a_run_held_off_by_the_morning_leaves_no_record(tmp_path):
     assert runs(space) == []
 
 
+def _default(name):
+    import inspect
+    return inspect.signature(R.morning_busy).parameters[name].default   # the module paths, before any test patch
+
+
 def test_the_real_runner_reads_the_morning_record_in_the_chief_of_staffs_folder():
-    assert R.MORNING_RUN == Path.home() / ".datacore" / "cos" / "morning-run.json"
+    assert _default("path") == Path.home() / ".datacore" / "cos" / "morning-run.json"
 
 
 # What the agent leaves running ---------------------------------------------------------------------------------
@@ -248,3 +253,64 @@ def test_only_processes_carrying_this_tasks_mark_are_stopped(tmp_path):
         if other.poll() is None:
             other.kill()
             other.wait()
+
+
+# Review of 16 December ------------------------------------------------------------------------------------------
+
+def test_a_held_morning_lock_holds_the_runner_without_any_record(tmp_path):
+    """The morning run holds a lock for its whole life; the kernel lets go of it when the run dies (crash, memory
+    kill), so no process ids, `ps` output, time zone or locale are compared (review finding 3)."""
+    import fcntl
+    lock = tmp_path / "morning-run.lock"
+    with lock.open("w") as h:
+        fcntl.flock(h, fcntl.LOCK_EX)
+        assert R.morning_busy(tmp_path / "none.json", lock=lock).startswith(R.MORNING_BUSY)
+    assert R.morning_busy(tmp_path / "none.json", lock=lock) == ""
+
+
+def test_an_idle_morning_lock_file_holds_nothing(tmp_path):
+    lock = tmp_path / "morning-run.lock"
+    lock.write_text("")
+    assert R.morning_busy(tmp_path / "none.json", lock=lock) == ""
+
+
+def test_the_real_runner_probes_the_chief_of_staffs_morning_lock():
+    assert _default("lock") == Path.home() / ".datacore" / "cos" / "morning-run.lock"
+
+
+def test_the_hermes_executor_hands_the_mark_to_its_agent(monkeypatch):
+    """The mark reaches Hermes's commands only through the environment the executor builds (review finding 2)."""
+    import types
+    from executors.hermes import HermesExecutor
+    monkeypatch.setitem(sys.modules, "tool_policy", types.SimpleNamespace(principal_for=lambda actor: actor))
+    ex = HermesExecutor()
+    ex._actor, ex._item, ex._space = "winston", None, None
+    with R.marked("run-x/task-y"):
+        env = ex._execution_env()
+    assert env.get(R.TASK_MARK) == "run-x/task-y"
+
+
+@linux
+def test_what_was_left_running_is_asked_to_stop_before_it_is_killed(tmp_path):
+    """git removes its lock files on SIGTERM, never on SIGKILL: a killed commit would leave index.lock behind and
+    the space would sit out every sync after (review finding 1)."""
+    said = tmp_path / "terminated"
+    code = ("import signal, sys, time, pathlib\n"
+            f"signal.signal(signal.SIGTERM, lambda *a: (pathlib.Path({str(said)!r}).write_text('bye'), sys.exit(0)))\n"
+            "time.sleep(60)\n")
+    env = {**os.environ, R.TASK_MARK: "run-t/task-t"}
+    p = subprocess.Popen([sys.executable, "-c", code], env=env, start_new_session=True)
+    time.sleep(0.5)
+    assert R.stop_left_running("run-t/task-t") == [p.pid]
+    p.wait(timeout=10)
+    assert said.read_text() == "bye"
+
+
+@linux
+def test_a_process_that_ignores_the_request_is_killed(tmp_path):
+    code = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"
+    env = {**os.environ, R.TASK_MARK: "run-s/task-s"}
+    p = subprocess.Popen([sys.executable, "-c", code], env=env, start_new_session=True)
+    time.sleep(0.5)
+    assert R.stop_left_running("run-s/task-s", grace=0.5) == [p.pid]
+    assert p.wait(timeout=10) == -9

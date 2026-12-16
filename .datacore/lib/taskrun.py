@@ -30,7 +30,9 @@ import json
 import os
 import re
 import subprocess
+import signal
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -361,6 +363,7 @@ def owners_pause(agent, spaces, require=False):
 # kernel killed the whole container, briefing included.
 
 MORNING_RUN = Path.home() / ".datacore" / "cos" / "morning-run.json"  # written by the morning run (cos/morning.py)
+MORNING_LOCK = Path.home() / ".datacore" / "cos" / "morning-run.lock"  # held by the morning run for its whole life
 MORNING_MAX_HOURS = 4  # an unfinished record older than this holds nothing: the run cannot still be useful
 MORNING_BUSY = "the morning briefing is running"
 
@@ -374,10 +377,28 @@ def process_start(pid):
     return out.stdout.strip() or None
 
 
-def morning_busy(path=MORNING_RUN, clock=None):
-    """Why nothing may start: the morning run on this machine has started and not finished, and the process it
-    recorded is still that process (a restarted container reuses ids). No record, an unreadable one, a finished
-    one or one older than MORNING_MAX_HOURS: ''."""
+def _lock_held(lock):
+    """Is someone holding `lock`? Probed read-only; only "would block" counts (a missing file or no permission:
+    not held)."""
+    try:
+        with Path(lock).open("r") as h:
+            try:
+                fcntl.flock(h, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(h, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
+
+
+def morning_busy(path=MORNING_RUN, clock=None, lock=MORNING_LOCK):
+    """Why nothing may start: the morning run on this machine holds its lock (released by the kernel when the run
+    ends or dies), or, for a morning run that keeps no lock, its record has started and not finished and the process
+    it recorded is still that process (a restarted container reuses ids). Otherwise ''. A record older than
+    MORNING_MAX_HOURS holds nothing."""
+    if _lock_held(lock):
+        return f"{MORNING_BUSY} (it holds {Path(lock).name}): the runner waits for it to finish"
     try:
         rec = json.loads(Path(path).read_text())
         started = datetime.datetime.strptime(rec["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
@@ -397,25 +418,48 @@ def morning_busy(path=MORNING_RUN, clock=None):
 TASK_MARK = "DATACORE_TASKRUN_TASK"  # in the environment of everything one task's agent starts
 
 
-def stop_left_running(mark):
-    """Kill every process whose environment carries `mark` (Linux: /proc). Returns their pids. Hermes starts
-    each terminal command in a session of its own, so the executor's process group does not reach them; the
-    environment does, unless a process clears it on purpose."""
-    needle, killed = f"{TASK_MARK}={mark}".encode(), []
-    proc = Path("/proc")
-    if not (proc / "self" / "environ").exists():
-        return killed
-    for d in proc.iterdir():
+def _carrying(needle):
+    found = []
+    for d in Path("/proc").iterdir():
         if not d.name.isdigit() or int(d.name) == os.getpid():
             continue
         try:
-            if needle not in (d / "environ").read_bytes().split(b"\0"):
-                continue
-            os.kill(int(d.name), 9)
-            killed.append(int(d.name))
-        except (OSError, ProcessLookupError):
+            if needle in (d / "environ").read_bytes().split(b"\0"):
+                stat = (d / "stat").read_text()
+                if stat.rsplit(")", 1)[-1].split()[0] != "Z":  # a zombie holds nothing and cannot be signalled away
+                    found.append(int(d.name))
+        except OSError:
             continue
-    return killed
+    return found
+
+
+def stop_left_running(mark, grace=5.0, rounds=3):
+    """Stop every process whose environment carries `mark` (Linux: /proc). Returns their pids. Hermes starts each
+    terminal command in a session of its own, so the executor's process group does not reach them; the environment
+    does, unless a process clears it on purpose. Asked first (SIGTERM: git removes its lock files), killed after
+    `grace` seconds; scanned again for children forked meanwhile, at most `rounds` times."""
+    needle, stopped = f"{TASK_MARK}={mark}".encode(), []
+    if not Path("/proc/self/environ").exists():
+        return stopped
+    for _ in range(rounds):
+        pids = _carrying(needle)
+        if not pids:
+            break
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        end = time.monotonic() + grace
+        while time.monotonic() < end and any(p in _carrying(needle) for p in pids):
+            time.sleep(0.1)
+        for pid in _carrying(needle):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        stopped += [p for p in pids if p not in stopped]
+    return stopped
 
 
 @contextlib.contextmanager
@@ -690,7 +734,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     synced = []  # the spaces that synced: only their committed copies count, and only after the sync
     after_sync = []  # set once the spaces have synced: from then on a pod requires the carried copy
     owner_paused = paused or (lambda a: owners_pause(a, synced, require_controls and bool(after_sync)))
-    morning = morning or (lambda: morning_busy(MORNING_RUN))
+    morning = morning or (lambda: morning_busy(MORNING_RUN, lock=MORNING_LOCK))
     paused = lambda a: owner_paused(a) or morning()  # noqa: E731
     spaces = list(dict.fromkeys(Path(s) for s in spaces))  # a space named twice runs once
     today = today or now()[:10]
