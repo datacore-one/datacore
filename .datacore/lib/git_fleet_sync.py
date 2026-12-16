@@ -716,6 +716,17 @@ def direct_publication(repo: Path) -> bool:
     return bool(result.ok and result.reason in ('knowledge', 'agent-personal'))
 
 
+def registered_code(repo: Path) -> bool:
+    """True only when the registry classifies `repo` as code. One it cannot classify is not held by the code rule
+    below (review of 16 December: a registry error must not silently stop every space)."""
+    try:
+        from ledger_transport import classify
+        result = classify(repo)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(result.ok and result.reason == 'code')
+
+
 def foreign_commits(repo: Path, default: str, tip: str = 'HEAD') -> list[str]:
     """Non-merge commits on `tip` that origin/<default> lacks and this sweep did not make.
 
@@ -752,11 +763,19 @@ def _land(repo: Path, result: dict, execute: bool, default: str) -> dict:
         result['status'] = 'INVENTORY FAILED — existing work retained; no publication attempted'
         return result
     code = not direct_publication(repo)
-    if code and inventory:
+    if code and inventory and registered_code(repo):
         # Owner, 16 December 2026 (decision 5): never commit or push to a code repository, the sweep's own
         # commit included. That morning the sweep committed an agent's edit on Winston's pod and pushed it to
         # core's main (a5e21d5c) with no pull request. The work stays where it is, named here.
         result['skipped'] = [(c.path, 'code repository: changes by pull request') for c in inventory]
+        mtimes = []
+        for c in inventory:
+            try:
+                mtimes.append((repo / c.path).stat().st_mtime)
+            except OSError:
+                pass
+        result['held_code'] = [c.path for c in inventory]
+        result['held_code_oldest'] = min(mtimes) if mtimes else None
         foreign = foreign_commits(repo, default)
         if foreign:
             result['foreign'] = foreign
@@ -1242,7 +1261,17 @@ def main() -> int:
         # a person settles it -- the rest of each space already went through.
         print(f"\nFAIL: {len(waiting)} repo(s) met a new conflict that waits for a person "
               f"(a task names it; the rest of each space went through).")
-    if forked or deleting or refused or stranded or losing or foreign or waiting:
+    # Work held in a code repository (owner, 16 December 2026: the sweep never commits or pushes to one).
+    # Named every run; older than a day it fails the run, naming the host (SYN-5: lands, or the owner is told).
+    now_s = _time.time()
+    held_code = [r for r in results if r.get('held_code')]
+    old_code = [r for r in held_code if r.get('held_code_oldest') and now_s - r['held_code_oldest'] > STRANDED_AFTER_S]
+    if held_code:
+        print(f"\n{'FAIL' if old_code else 'Held'}: uncommitted work in a code repository on {host} "
+              f"(it changes by pull request; nothing committed or pushed):")
+        for r in held_code:
+            print(f"  {host}: {r['name']}: {', '.join(r['held_code'][:8])}")
+    if forked or deleting or refused or stranded or losing or foreign or waiting or old_code:
         return 1
 
     if conflicts:

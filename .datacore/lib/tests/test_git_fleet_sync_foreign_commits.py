@@ -98,10 +98,19 @@ def test_main_fails_and_names_the_repo_and_commit(make, capsys, monkeypatch, tmp
     assert "work" in out and sha[:12] in out
 
 
-def test_code_repo_uncommitted_work_is_neither_committed_nor_pushed(make):
+def _register(monkeypatch, tmp_path, repo, category):
+    root = tmp_path / "install"
+    (root / ".datacore" / "registry").mkdir(parents=True, exist_ok=True)
+    (root / ".datacore" / "registry" / "repositories.yaml").write_text(
+        f"repositories:\n  {repo}:\n    category: {category}\n    repo: {repo}\n")
+    monkeypatch.setenv("DATACORE_ROOT", str(root))
+
+
+def test_code_repo_uncommitted_work_is_neither_committed_nor_pushed(make, tmp_path, monkeypatch):
     """Owner, 16 December 2026 (decision 5): the sweep never pushes commits to a code repository, its own
     included. On 16 December it committed an agent's edit on Winston's pod and pushed it to core's main
     (a5e21d5c) with no pull request. The work stays uncommitted where it is, and the run names it."""
+    _register(monkeypatch, tmp_path, "datacore", "code")
     repo, origin = make("datacore")
     before_origin, before_head = _git(origin, "rev-parse", "main"), _git(repo, "rev-parse", "HEAD")
     (repo / "notes.md").write_text("left uncommitted by an agent\n")
@@ -126,5 +135,33 @@ def test_knowledge_space_keeps_its_direct_path(make, tmp_path, monkeypatch):
     repo, origin = make("datacore-space")                # registered knowledge (2-datacore)
     _agent_commit(repo)
     (repo / "notes.md").write_text("journal\n")
+    r = fs.sync_repo(repo, execute=True)
+    assert r["status"].startswith("PUSHED"), r["status"]
+
+
+def test_held_code_work_older_than_a_day_fails_the_run_and_names_the_host(make, tmp_path, monkeypatch, capsys):
+    """SYN-5: work lands, or the owner is told which machine holds it (review of 16 December)."""
+    import os, time
+    _register(monkeypatch, tmp_path, "datacore", "code")
+    repo, origin = make("datacore")
+    f = repo / "notes.md"
+    f.write_text("left uncommitted by an agent\n")
+    monkeypatch.setattr(fs, "find_repos", lambda root: [repo])
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(tmp_path), "--execute"])
+    assert fs.main() == 0                                            # fresh: named, not failed
+    old = time.time() - fs.STRANDED_AFTER_S - 60
+    os.utime(f, (old, old))
+    assert fs.main() == 1
+    out = capsys.readouterr().out
+    assert "notes.md" in out and "code repository" in out
+
+
+def test_an_unregistered_repo_keeps_the_old_path(make, tmp_path, monkeypatch):
+    """Only a repository the registry classifies as code is held; one it cannot classify keeps the sweep's path
+    (the promise evals' fixtures are unregistered), as before."""
+    (tmp_path / "empty-install").mkdir()
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path / "empty-install"))
+    repo, origin = make("datacore")
+    (repo / "notes.md").write_text("left uncommitted by an agent\n")
     r = fs.sync_repo(repo, execute=True)
     assert r["status"].startswith("PUSHED"), r["status"]
