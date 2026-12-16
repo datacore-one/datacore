@@ -187,14 +187,14 @@ def _compute_note_etag(title: str, body: str, kind: str, tags: list[str], attach
             "title": str(title),
             "body": str(body),
             "kind": str(kind),
-            "tags": sorted(str(t) for t in tags),
+            "tags": [str(t) for t in tags],
             "attachments": attachments,
         },
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
     ).encode("utf-8")
-    return f'"{hashlib.sha256(canonical).hexdigest()[:32]}"'
+    return f'"{hashlib.sha256(canonical).hexdigest()}"'
 
 
 def _render_markdown(item: dict[str, Any]) -> str:
@@ -354,9 +354,11 @@ def cmd_pull(space_name: str, space_dir: Path, meta: dict[str, Any]) -> int:
         safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", slug).strip("-") or "note"
         out_path = kdir / f"{safe}.md"
         out_path.write_text(_render_markdown(item), encoding="utf-8")
+        written_local_etag = _parse_markdown(out_path)["local_etag"]
         state.setdefault("knowledge", {})[slug] = {
             "id": item.get("id") or "",
             "etag": item.get("etag") or "",
+            "local_etag": written_local_etag,
             "path": str(out_path.relative_to(space_dir)),
             "updated_at": item.get("updated_at") or "",
         }
@@ -405,7 +407,8 @@ def cmd_push(space_name: str, space_dir: Path, meta: dict[str, Any]) -> int:
         slug = parsed["slug"]
         recorded = (state.get("knowledge") or {}).get(slug) or {}
         base_etag = recorded.get("etag") or parsed["etag"] or None
-        if base_etag and parsed["local_etag"] == base_etag:
+        saved_local_etag = recorded.get("local_etag") or ""
+        if base_etag and (parsed["local_etag"] == base_etag or (saved_local_etag and parsed["local_etag"] == saved_local_etag)):
             continue
         try:
             res = client.put_knowledge(
@@ -424,6 +427,7 @@ def cmd_push(space_name: str, space_dir: Path, meta: dict[str, Any]) -> int:
                 state.setdefault("knowledge", {})[slug] = {
                     "id": item.get("id") or "",
                     "etag": item.get("etag") or "",
+                    "local_etag": _parse_markdown(md)["local_etag"],
                     "path": str(md.relative_to(space_dir)),
                     "updated_at": item.get("updated_at") or "",
                 }
@@ -461,12 +465,15 @@ def cmd_verify(space_name: str, space_dir: Path, meta: dict[str, Any]) -> int:
             remote_ahead.append(slug)
             continue
         loc = local_notes[slug]
-        base_etag = str(((state.get("knowledge") or {}).get(slug) or {}).get("etag") or loc["etag"] or "")
-        if loc["local_etag"] == r_etag:
+        rec = (state.get("knowledge") or {}).get(slug) or {}
+        base_etag = str(rec.get("etag") or loc["etag"] or "")
+        saved_local_etag = str(rec.get("local_etag") or "")
+        local_clean = loc["local_etag"] == base_etag or (bool(saved_local_etag) and loc["local_etag"] == saved_local_etag)
+        if loc["local_etag"] == r_etag or (r_etag == base_etag and local_clean):
             continue
-        if loc["local_etag"] == base_etag and r_etag != base_etag:
+        if local_clean and r_etag != base_etag:
             remote_ahead.append(slug)
-        elif r_etag == base_etag and loc["local_etag"] != base_etag:
+        elif r_etag == base_etag and not local_clean:
             local_ahead.append(slug)
         else:
             diverged.append(slug)
