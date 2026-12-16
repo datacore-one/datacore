@@ -110,7 +110,25 @@ def sync_plan(role: str, today: str | None = None) -> list[tuple[str, str]]:
     ]
 
 
+def _pod_behind(ssh_target: str):
+    """The roster's place for the machine whose ssh login is `ssh_target`, when its work runs in a pod (the box
+    since 2026-10-25: the briefing is written in Winston's pod, never in the host's home). None otherwise."""
+    try:
+        import fleet_reach
+        for name, cfg in fleet_reach.servers().items():
+            if isinstance(cfg, dict) and str(cfg.get("ssh_alias") or "") == ssh_target:
+                pl = fleet_reach.place(name)
+                return pl if pl.kind == "pod" else None
+    except Exception:  # noqa: BLE001 -- no roster here: the plain ssh pull, as before
+        return None
+    return None
+
+
 def _rsync_argv(ssh_target: str, remote_path: str, local_path: str) -> list[str]:
+    pod = _pod_behind(ssh_target)
+    if pod is not None:
+        import fleet_reach
+        return fleet_reach.rsync_argv(pod, remote_path, local_path, timeout=RSYNC_TIMEOUT_SECONDS)
     return ["rsync", "-az", f"--timeout={RSYNC_TIMEOUT_SECONDS}", f"{ssh_target}:{remote_path}", local_path]
 
 

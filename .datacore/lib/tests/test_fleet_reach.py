@@ -156,3 +156,41 @@ def test_a_pod_is_reached_through_its_host_when_no_kubeconfig_is_kept_here(tmp_p
     assert here[:4] == ["sudo", "-n", "k3s", "kubectl"]
     # The host's own duties are still plain ssh.
     assert fr.argv(fr.place("box", p, host=True, local="mac"), "uptime")[-2:] == ["winston", "uptime"]
+
+
+# Pulling files from where the work lives (16 December 2026) ----------------------------------------------------
+# Since the move into pods (25 October) the box's work writes inside the pod's own volume; the Mac's pulls kept
+# reading the box host's home, where nothing is written any more (mail state stale since 25 October).
+
+def test_a_pull_from_a_pod_uses_kubectl_exec_as_rsyncs_remote_shell(roster, tmp_path):
+    argv = fr.rsync_argv(fr.place("box", roster), "~/Data/.datacore/state/mail/", str(tmp_path / "mail") + "/")
+    assert argv[0] == "rsync" and "--blocking-io" in argv
+    shell = argv[argv.index("-e") + 1]
+    assert shell.startswith("kubectl --kubeconfig ")
+    assert shell.endswith("-n firm exec -i deploy/winston -c cron --")
+    # no shell runs on the pod's side, so `~` would not expand: a home-relative path (the container starts at home)
+    assert argv[-2] == "env:Data/.datacore/state/mail/"
+
+
+def test_a_pull_from_a_pod_through_its_cluster_host_goes_over_ssh(tmp_path):
+    p = tmp_path / "infrastructure.yaml"
+    p.write_text("servers:\n  box:\n    ssh_alias: winston\n    access:\n      k8s: {via: box, namespace: firm, "
+                 "deployment: winston, container: cron}\n  mac:\n    ssh_alias: '-'\n")
+    pl = fr.place("box", p, local="mac")
+    shell = fr.rsync_argv(pl, "Data/x/", "/tmp/x/")
+    assert shell[shell.index("-e") + 1].startswith("ssh -o BatchMode=yes -o ConnectTimeout=10 winston ")
+    assert "'sudo -n k3s kubectl -n firm exec -i deploy/winston -c cron --'" in shell[shell.index("-e") + 1]
+
+
+def test_a_pull_from_a_host_is_plain_rsync_over_ssh(roster):
+    argv = fr.rsync_argv(fr.place("nightshift", roster), "~/notes/", "/tmp/notes/")
+    assert argv[argv.index("-e") + 1] == "ssh -o BatchMode=yes -o ConnectTimeout=10"
+    assert argv[-2:] == ["nightshift:notes/", "/tmp/notes/"]
+
+
+def test_the_pull_command_runs_the_transfer_and_passes_its_exit_code_on(roster, monkeypatch):
+    ran = []
+    monkeypatch.setattr(fr, "_rsync", lambda argv: ran.append(argv) or 23)
+    monkeypatch.setattr(fr, "_roster_path", lambda path: roster)
+    assert fr.main(["pull", "box", "Data/.datacore/state/mail/", "/tmp/mail/"]) == 23
+    assert ran and ran[0][-1] == "/tmp/mail/"
