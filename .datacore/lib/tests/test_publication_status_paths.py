@@ -157,6 +157,7 @@ def test_wrap_up_inventory_failure_cannot_pass_as_clean(tmp_path):
 def test_fleet_sweep_cannot_include_preexisting_staged_private_file(repo, tmp_path, monkeypatch):
     import git_fleet_sync
     monkeypatch.setattr(git_fleet_sync, 'review_gate', lambda *args: '')
+    monkeypatch.setattr(git_fleet_sync, 'direct_publication', lambda repo: True)  # a knowledge space (16 Dec)
     origin = tmp_path / 'origin.git'
     git(tmp_path, 'init', '--bare', '-q', '-b', 'main', str(origin))
     git(repo, 'remote', 'add', 'origin', str(origin))
@@ -174,6 +175,7 @@ def test_fleet_sweep_cannot_include_preexisting_staged_private_file(repo, tmp_pa
 def test_fleet_rename_requires_review(repo, monkeypatch):
     import git_fleet_sync
     monkeypatch.setattr(git_fleet_sync, 'review_gate', lambda *args: '')
+    monkeypatch.setattr(git_fleet_sync, 'direct_publication', lambda repo: True)  # a knowledge space (16 Dec)
     git(repo, 'mv', '--', 'seed', 'renamed')
     result = git_fleet_sync.sync_repo(repo, execute=False)
     assert result['committed'] == []

@@ -60,6 +60,13 @@ def _clone(origin: Path, dest: Path) -> Path:
     return dest
 
 
+
+@pytest.fixture(autouse=True)
+def _a_knowledge_space(monkeypatch):
+    """The repositories here stand for a space ("1-space"), where the sweep commits and pushes. A code
+    repository's work is never committed or pushed by the sweep (owner, 16 December 2026)."""
+    monkeypatch.setattr(fs, "direct_publication", lambda repo: True)
+
 @pytest.fixture
 def repo(tmp_path):
     origin = tmp_path / 'origin.git'

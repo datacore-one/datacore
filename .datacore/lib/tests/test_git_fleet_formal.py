@@ -24,6 +24,13 @@ if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
 import git_fleet_sync as fs  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _a_knowledge_space(monkeypatch):
+    """These repositories stand for a knowledge space, where the sweep commits and pushes. A code repository's
+    work is never committed or pushed by the sweep (owner, 16 December 2026): test_git_fleet_sync_foreign_commits."""
+    monkeypatch.setattr(fs, "direct_publication", lambda repo: True)
 import git_relay  # noqa: E402
 import taskledger  # noqa: E402
 
