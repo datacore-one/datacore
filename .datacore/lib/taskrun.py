@@ -108,11 +108,28 @@ def is_mine(t, agent, overnight=True):
                                                 or (not assignee and t.get("runner") == OLD_RUNNER)))
 
 
+def resident_agent(machine):
+    """The agent living on `machine` (the roster), or None."""
+    try:
+        import roster
+        return roster.resident_agent(str(machine)) if machine else None
+    except Exception:  # noqa: BLE001 -- no roster: nobody is known to live there
+        return None
+
+
+def fixes_itself(task, agent):
+    """A repair of a job on this agent's own machine: an agent does not fix itself (owner, 16 December 2026)."""
+    resident = resident_agent(task.get("machine"))
+    return (str(task.get("key") or "").startswith("repair:") and bool(resident)
+            and (resident == agent or same_agent(resident, agent)))
+
+
 def query(state, agent, today, refused=None, overnight=True):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
     refused = [] if refused is None else refused
-    return sorted(for_agents([t for t in readable(state, refused) if is_mine(t, agent, overnight) and free(t, today)],
-                             refused), key=order)
+    mine = [t for t in readable(state, refused) if is_mine(t, agent, overnight) and free(t, today)]
+    refused += [t["id"] for t in mine if fixes_itself(t, agent)]
+    return sorted(for_agents([t for t in mine if not fixes_itself(t, agent)], refused), key=order)
 
 
 def safe(is_person):
@@ -190,8 +207,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
-    repair = False  # the one check's own repair task runs without a person (owner, 6 December, board jobs-fat-loss),
-    foreign = False  # ... only while nobody but the check (or a person) has changed what the work is (review, 13 Dec)
+    repair = False  # a repair the job check filed: only a person approves it (owner, 16 December 2026)
     standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -215,7 +231,6 @@ def _approved(events, task, is_person, agent, runner, source_ok):
                 approved_at = i
         elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
             changed_at = i
-            foreign = foreign or who != "jobcheck"
         elif repair and data.get("reopen") and not is_person(who) and who != "jobcheck":
             changed_at = i  # an agent reopening the check's repair does not inherit the check's approval
         own = not is_person(who) and made_by is not None and who == made_by  # the same agent, any machine
@@ -223,13 +238,15 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
         # stamps); never on a task it made (owner, 6 December).
         by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos and agent != cos
-                  and (who == cos or (who == "migration" and e["type"] == "create")))  # nor its own run (review)
+                  and (who == cos or (who == "migration" and e["type"] == "create"))  # nor its own run (review)
+                  and not repair)  # a check-filed repair waits for a person (owner, 16 December 2026)
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
+        # Owner, 16 December 2026 (reversing A1 of 6 December): the check's own writes on a repair no longer approve
+        # it -- a repair is a plan until a person approves it, until "code only through a pull request" is enforced.
         if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
-                                                              and data.get("assignee") == agent and agent) or (repair and not foreign and who == "jobcheck"
-                                                                   and (e["type"] == "create" or data.get("reopen") or "check" in data)):
+                                                              and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 
@@ -652,6 +669,9 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
         led.release(tid)
         return {**out, "outcome": "taken"}, False
     if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")):  # renamed into cap-table work
+        led.release(tid)
+        return {**out, "outcome": "refused"}, False
+    if fixes_itself(now_, agent):  # reassigned or re-keyed since the query: an agent does not fix itself
         led.release(tid)
         return {**out, "outcome": "refused"}, False
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)

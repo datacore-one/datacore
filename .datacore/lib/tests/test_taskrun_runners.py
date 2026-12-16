@@ -407,3 +407,35 @@ def test_two_clones_with_any_remote_shape_are_one_repository_by_their_first_comm
     subprocess.run(["git", "clone", "-q", str(a), str(b)], check=True)
     subprocess.run(["git", "-C", str(b), "remote", "set-url", "origin", "host.example:org/space"], check=True)
     assert R.repository(a) == R.repository(b) and R.repository(a).startswith("root:")
+
+
+# An agent does not fix itself (owner, 16 December 2026) -------------------------------------------------------
+
+def test_a_repair_of_the_agents_own_job_is_never_run_by_it(tmp_path, monkeypatch):
+    """Even approved by a person and assigned to it, a repair of a job on the agent's own machine is refused."""
+    monkeypatch.setattr(R, "resident_agent", lambda machine: {"box": "winston", "hermes": "tris"}.get(machine))
+    own = work(tmp_path, "Repair hermes-x: failing on hermes", key="repair:hermes-x", machine="hermes",
+               properties={"APPROVED_BY": "gregor"})
+    other = work(tmp_path, "Repair box-y: failing on box", key="repair:box-y", machine="box",
+                 properties={"APPROVED_BY": "gregor"})
+    stand = Stand()
+    rec = go([tmp_path], stand)
+    assert [t for t, _ in stand.calls] == ["Repair box-y: failing on box"]
+    assert own in rec["refused"] and other not in rec["refused"]
+    assert state(tmp_path)[own]["state"] == "NEXT"
+
+
+def test_an_ordinary_task_assigned_by_a_person_still_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "resident_agent", lambda machine: "tris")
+    work(tmp_path, "Write the weekly scan", machine="hermes")
+    stand = Stand()
+    go([tmp_path], stand)
+    assert stand.calls == [("Write the weekly scan", False)]
+
+
+def test_a_repair_of_its_own_job_under_its_other_name_is_refused(tmp_path, monkeypatch):
+    """The overnight agent also writes as `nightshift`; its own machine's repair is still its own (review)."""
+    monkeypatch.setattr(R, "resident_agent", lambda machine: "miles" if machine == "nightshift" else None)
+    monkeypatch.setattr(R, "same_agent", lambda a, b: {a, b} <= {"miles", "nightshift"})
+    assert R.fixes_itself({"key": "repair:ns-x", "machine": "nightshift"}, "nightshift")
+    assert not R.fixes_itself({"key": "repair:box-x", "machine": "box"}, "nightshift")

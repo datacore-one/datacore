@@ -270,14 +270,14 @@ def check_job(job, now=None, join=None):
 # ---- verdicts and repairs -----------------------------------------------------------------
 
 def assignee(job, roster):
-    """(who, is_person): the machine's own agent; a person on a person's machine, or for a job the
+    """(who, is_person): another agent than the machine's own; a person on a person's machine, or for a job the
     list gives to a person (`repair: host`, `delegate: false`); (None, False) when nobody."""
     person = roster.person_on(job["machine"])
     if job.get("repair") == "host" or job.get("delegate") is False:
         return person or roster.owner(), True
     if person:
         return person, True
-    agent = roster.resident_agent(job["machine"])
+    agent = roster.repairer(job["machine"])          # never the agent whose job failed (owner, 16 December 2026)
     return (agent, False) if agent else (None, False)
 
 
@@ -306,7 +306,15 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
             continue
         failing += 1
         if any(t["state"] != "DONE" for t in keyed):
-            continue  # one repair per job: it is open, or a person cancelled it
+            # One repair per job: it is open, or a person cancelled it. An open one still held by the machine's own
+            # agent (filed before 16 December 2026) goes to the repairer: an agent does not fix itself.
+            resident = roster.resident_agent(machine)
+            for t in keyed:
+                if t["state"] in OPEN and resident and t.get("assignee") == resident:
+                    who, person = assignee(j, roster)
+                    if who and who != resident and not dry:
+                        led.set(t["id"], assignee=who)
+            continue
         who, person = assignee(j, roster)
         if not who:
             notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
@@ -371,6 +379,9 @@ class LiveRoster:
 
     def resident_agent(self, m):
         return self.r.resident_agent(m)
+
+    def repairer(self, m):
+        return self.r.repairer(m)
 
     def owner(self):
         return self.r.owner()
