@@ -36,11 +36,17 @@ Tone references only, never repost or paraphrase them:
 ## Steps
 
 1. **Sync:** `git pull` in this space.
-2. **Avoid repeats:** read the last 14 records in `1-tracks/comms/x/`; vary subject and structure.
+2. **Avoid repeats:** read the account's last 100 posts:
+   `python3 ~/Data/.datacore/modules/comms/lib/x_poster.py --account plur --recent 100`.
+   Pick a subject none of them used, and another form than the last three (dialogue,
+   one-liner, two-step observation, question, list of two). Worn out, do not open with them:
+   "AI could …", "AI can …", "An AI that …", "A useful memory …".
 3. **Draft, then critique:** would a stranger understand it, is the situation recognizable,
    can words be cut? Revise a weak draft; do not post it.
-4. **Post:** with the workspace environment loaded (`set -a; . ~/Data/.datacore/env/.env; set +a`),
-   `XPoster(account='plur')` from `~/Data/.datacore/modules/comms/lib/x_poster.py`.
+4. **Check, then post,** always with the script, never by importing it. With the text in `post.txt`:
+   `… x_poster.py --account plur --check-file post.txt`, then the same with `--post-file`.
+   Exit 5 means it repeats an earlier post: write about something else, do not reword it.
+   After three refused drafts, stop; no post today is better than a repeat.
 5. **Record:** write `1-tracks/comms/x/x-post-YYYY-MM-DD.md` (date from
    `python3 ~/Data/.datacore/lib/date_utils.py today`), headed `# X post — YYYY-MM-DD`,
    with the post text and the URL X returned. Commit it; `git push`.
