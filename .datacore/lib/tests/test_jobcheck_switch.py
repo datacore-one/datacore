@@ -143,7 +143,7 @@ def test_review_2_a_repair_another_writer_changed_needs_a_person_again(tmp_path)
     led = L.Ledger(s, "jobcheck@box")
     tid, _ = led.ensure("Repair x: failing on box", key="repair:x", state="TODO", tags=["AI"], assignee="winston")
     led.set(tid, check="true")
-    assert TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
+    assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")  # 16 Dec: a plan
     led.set(tid, state="DONE", resolution="passed")
     L.Ledger(s, "winston@box").set(tid, reopen=True, state="TODO")            # an agent reopens: not the check's
     assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")

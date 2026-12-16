@@ -270,14 +270,14 @@ def check_job(job, now=None, join=None):
 # ---- verdicts and repairs -----------------------------------------------------------------
 
 def assignee(job, roster):
-    """(who, is_person): the machine's own agent; a person on a person's machine, or for a job the
+    """(who, is_person): another agent than the machine's own; a person on a person's machine, or for a job the
     list gives to a person (`repair: host`, `delegate: false`); (None, False) when nobody."""
     person = roster.person_on(job["machine"])
     if job.get("repair") == "host" or job.get("delegate") is False:
         return person or roster.owner(), True
     if person:
         return person, True
-    agent = roster.resident_agent(job["machine"])
+    agent = roster.repairer(job["machine"])          # never the agent whose job failed (owner, 16 December 2026)
     return (agent, False) if agent else (None, False)
 
 
@@ -371,6 +371,9 @@ class LiveRoster:
 
     def resident_agent(self, m):
         return self.r.resident_agent(m)
+
+    def repairer(self, m):
+        return self.r.repairer(m)
 
     def owner(self):
         return self.r.owner()

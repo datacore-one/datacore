@@ -25,6 +25,10 @@ class Roster:
     def resident_agent(self, m):
         return None if self.person_on(m) else self.agents.get(m)
 
+    def repairer(self, m):
+        """The chief of operations (miles), or the chief of staff (winston) on miles's own machine."""
+        return next((a for a in ("miles", "winston") if a in self.agents.values() and a != self.resident_agent(m)), None)
+
     def owner(self):
         return "gregor"
 
@@ -226,7 +230,7 @@ def test_a_failing_job_gets_exactly_one_repair_however_often_it_is_checked(tmp_p
     for _ in range(4):
         run(jobs, space)
     (r,) = repairs(space)
-    assert r["key"] == "repair:bad" and r["state"] == "TODO" and r["assignee"] == "winston"
+    assert r["key"] == "repair:bad" and r["state"] == "TODO" and r["assignee"] == "miles"   # not box's own agent
     assert "AI" in r["tags"] and r["job"] == "bad" and r["machine"] == "box"
     assert r["contract"] == J.contract(jobs[0])
     assert "jobcheck.py check --job bad --machine box --contract " + r["contract"] in r["check"]
@@ -348,16 +352,26 @@ def runner(tmp_path):
     return taskrun
 
 
-def test_a_repair_the_check_filed_runs_without_approval(tmp_path, space):
-    """A1: a repair runs without approval; its code change is still a pull request only the owner merges."""
+def test_a_repair_the_check_filed_is_a_plan_until_a_person_approves(tmp_path, space):
+    """Owner, 16 December 2026 (reversing A1 of 6 December): a repair the check files no longer runs on its own,
+    until "code changes only through a pull request" is enforced in code. A person's approval still makes it run."""
     TR, person = runner(tmp_path), (lambda a: a == "gregor")
     run([job("bad", str(tmp_path / "none"))], space)
     (r,) = repairs(space)
-    assert TR.approved(L.load(space)[0], r["id"], person, agent="winston", runner="winston@box")
-    L.Ledger(space, "winston@box").set(r["id"], body="do something else")   # an agent changing the work voids it
-    assert not TR.approved(L.load(space)[0], r["id"], person, agent="winston", runner="winston@box")
-    tid = L.Ledger(space, "winston@box").add("Repair x: failing on box", key="repair:x")
-    assert not TR.approved(L.load(space)[0], tid, person, agent="winston", runner="winston@box")
+    assert not TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")
+    L.Ledger(space, "gregor@mac").set(r["id"], properties={"APPROVED_BY": "gregor (2026-12-16)"})
+    assert TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")
+
+
+def test_a_repair_goes_to_an_agent_other_than_the_one_whose_job_failed(tmp_path, space):
+    """Owner, 16 December 2026: an agent does not fix itself; another agent repairs its jobs."""
+    run([job("on-box", str(tmp_path / "none")), job("on-ns", str(tmp_path / "none2"), machine="nightshift")],
+        space, machine="box")
+    run([job("on-box", str(tmp_path / "none")), job("on-ns", str(tmp_path / "none2"), machine="nightshift")],
+        space, machine="nightshift")
+    by_job = {t["job"]: t for t in repairs(space)}
+    assert by_job["on-box"]["assignee"] == "miles"            # winston's machine: the chief of operations repairs
+    assert by_job["on-ns"]["assignee"] == "winston"           # miles's machine: the chief of staff repairs
 
 
 def test_a_cancelled_repair_stays_cancelled_after_the_job_passes_and_fails_again(tmp_path, space):
@@ -380,7 +394,7 @@ def test_the_error_text_never_decides_who_repairs(tmp_path, space, monkeypatch):
     p = write(tmp_path / "f", "fatal: Permission denied; no space left on device\n")
     run([job("j", p, "last_line_regex", "ok")], space)
     (r,) = repairs(space)
-    assert r["assignee"] == "winston" and "AI" in r["tags"]
+    assert r["assignee"] == "miles" and "AI" in r["tags"]   # another agent (16 December)
 
 
 def test_only_jobs_in_the_list_are_judged(tmp_path, space, monkeypatch):

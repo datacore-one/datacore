@@ -88,6 +88,21 @@ def resident_agent(host: str, path: Path | None = None) -> str | None:
     return None
 
 
+REPAIRER_ROLES = ("chief of operations", "chief of staff")
+
+
+def repairer(host: str, path: Path | None = None) -> str | None:
+    """The agent that repairs a failing job on `host`: the chief of operations, or the chief of staff when the job
+    is on the chief of operations' own machine. Never the agent living on `host` (owner, 16 December 2026: an agent
+    does not fix itself; other agents fix it)."""
+    resident = resident_agent(host, path)
+    for role in REPAIRER_ROLES:
+        name = by_role(role, path)
+        if name and name != resident:
+            return name
+    return None
+
+
 def display(name: str, path: Path | None = None) -> str:
     """A principal's display name; the name itself when it has none."""
     return str((_principals(path).get(name) or {}).get("display") or name)

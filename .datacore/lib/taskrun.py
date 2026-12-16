@@ -108,11 +108,26 @@ def is_mine(t, agent, overnight=True):
                                                 or (not assignee and t.get("runner") == OLD_RUNNER)))
 
 
+def resident_agent(machine):
+    """The agent living on `machine` (the roster), or None."""
+    try:
+        import roster
+        return roster.resident_agent(str(machine)) if machine else None
+    except Exception:  # noqa: BLE001 -- no roster: nobody is known to live there
+        return None
+
+
+def fixes_itself(task, agent):
+    """A repair of a job on this agent's own machine: an agent does not fix itself (owner, 16 December 2026)."""
+    return str(task.get("key") or "").startswith("repair:") and resident_agent(task.get("machine")) == agent
+
+
 def query(state, agent, today, refused=None, overnight=True):
     """Tonight's work for `agent` (an actor name): what is assigned to it, in the order it runs."""
     refused = [] if refused is None else refused
-    return sorted(for_agents([t for t in readable(state, refused) if is_mine(t, agent, overnight) and free(t, today)],
-                             refused), key=order)
+    mine = [t for t in readable(state, refused) if is_mine(t, agent, overnight) and free(t, today)]
+    refused += [t["id"] for t in mine if fixes_itself(t, agent)]
+    return sorted(for_agents([t for t in mine if not fixes_itself(t, agent)], refused), key=order)
 
 
 def safe(is_person):
@@ -227,9 +242,10 @@ def _approved(events, task, is_person, agent, runner, source_ok):
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
+        # Owner, 16 December 2026 (reversing A1 of 6 December): the check's own writes on a repair no longer approve
+        # it -- a repair is a plan until a person approves it, until "code only through a pull request" is enforced.
         if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
-                                                              and data.get("assignee") == agent and agent) or (repair and not foreign and who == "jobcheck"
-                                                                   and (e["type"] == "create" or data.get("reopen") or "check" in data)):
+                                                              and data.get("assignee") == agent and agent):
             approved_at = i
     return approved_at is not None and approved_at >= changed_at
 
