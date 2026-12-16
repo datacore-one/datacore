@@ -418,7 +418,92 @@ class RemoteSpaceClient:
             use_cache=use_cache,
         )
 
+    def list_knowledge(
+        self,
+        *,
+        since: str | None = None,
+        kind: str | None = None,
+        limit: int | None = None,
+        use_cache: bool = False,
+    ) -> dict[str, Any]:
+        """List space knowledge items via ``GET /api/space/v1/knowledge``."""
+        params: dict[str, str] = {}
+        if since is not None:
+            params["since"] = str(since)
+        if kind is not None:
+            params["kind"] = str(kind)
+        if limit is not None:
+            params["limit"] = str(int(limit))
+        return self._request_json(
+            "GET",
+            "/api/space/v1/knowledge",
+            query=params or None,
+            use_cache=use_cache,
+        )
+
+    def put_knowledge(
+        self,
+        slug: str,
+        *,
+        title: str,
+        body: str,
+        kind: str = "page",
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        if_match: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a knowledge note via ``PUT /api/space/v1/knowledge/{slug}``."""
+        encoded = quote(str(slug), safe="")
+        path = f"/api/space/v1/knowledge/{encoded}"
+        payload: dict[str, Any] = {
+            "title": str(title),
+            "body": str(body),
+            "kind": str(kind),
+            "tags": list(tags or []),
+            "metadata": dict(metadata or {}),
+            "attachments": list(attachments or []),
+        }
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        if if_match is not None:
+            headers["If-Match"] = str(if_match)
+        _, raw, resp_headers = self._request(
+            "PUT",
+            path,
+            body=json.dumps(payload, sort_keys=True).encode("utf-8"),
+            headers=headers,
+        )
+        self._invalidate_cache_key(f"GET {path}")
+        self._invalidate_cache_key("GET /api/space/v1/knowledge")
+        parsed = json.loads(raw.decode("utf-8")) if raw else {}
+        if isinstance(parsed, dict) and resp_headers.get("etag") and "etag" not in parsed:
+            parsed["etag"] = resp_headers["etag"]
+        return parsed if isinstance(parsed, dict) else {"item": parsed}
+
     # --- 4. Artifacts (optimistic concurrency) -------------------------------
+
+    def list_artifacts(
+        self,
+        *,
+        limit: int | None = None,
+        use_cache: bool = False,
+    ) -> dict[str, Any]:
+        """List artifact pointers (metadata & SHA-256 without binary download)."""
+        params = {"limit": str(int(limit))} if limit is not None else None
+        return self._request_json(
+            "GET",
+            "/api/space/v1/artifacts",
+            query=params,
+            use_cache=use_cache,
+        )
+
+    def get_sync_manifest(self, *, use_cache: bool = False) -> dict[str, Any]:
+        """Fetch deterministic space sync manifest via ``GET /api/space/v1/sync/manifest``."""
+        return self._request_json(
+            "GET",
+            "/api/space/v1/sync/manifest",
+            use_cache=use_cache,
+        )
 
     def get_artifact(self, artifact_id: str, *, use_cache: bool = True) -> RemoteArtifact:
         """Fetch ``GET /api/space/v1/artifacts/{id}`` along with its ``ETag``."""
