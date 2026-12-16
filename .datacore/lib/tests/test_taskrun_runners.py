@@ -431,3 +431,11 @@ def test_an_ordinary_task_assigned_by_a_person_still_runs(tmp_path, monkeypatch)
     stand = Stand()
     go([tmp_path], stand)
     assert stand.calls == [("Write the weekly scan", False)]
+
+
+def test_a_repair_of_its_own_job_under_its_other_name_is_refused(tmp_path, monkeypatch):
+    """The overnight agent also writes as `nightshift`; its own machine's repair is still its own (review)."""
+    monkeypatch.setattr(R, "resident_agent", lambda machine: "miles" if machine == "nightshift" else None)
+    monkeypatch.setattr(R, "same_agent", lambda a, b: {a, b} <= {"miles", "nightshift"})
+    assert R.fixes_itself({"key": "repair:ns-x", "machine": "nightshift"}, "nightshift")
+    assert not R.fixes_itself({"key": "repair:box-x", "machine": "box"}, "nightshift")

@@ -306,7 +306,15 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
             continue
         failing += 1
         if any(t["state"] != "DONE" for t in keyed):
-            continue  # one repair per job: it is open, or a person cancelled it
+            # One repair per job: it is open, or a person cancelled it. An open one still held by the machine's own
+            # agent (filed before 16 December 2026) goes to the repairer: an agent does not fix itself.
+            resident = roster.resident_agent(machine)
+            for t in keyed:
+                if t["state"] in OPEN and resident and t.get("assignee") == resident:
+                    who, person = assignee(j, roster)
+                    if who and who != resident and not dry:
+                        led.set(t["id"], assignee=who)
+            continue
         who, person = assignee(j, roster)
         if not who:
             notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")

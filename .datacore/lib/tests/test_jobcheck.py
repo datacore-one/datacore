@@ -502,3 +502,24 @@ def test_review_round2_a_broken_job_list_makes_the_run_fail_so_the_wrapper_relay
     (space / "ledger").mkdir(parents=True)
     assert J.main(["run", "--machine", "box", "--manifest", str(tracked), "--space", str(space)]) == 1
     assert "ignored: the job list" in capsys.readouterr().out
+
+
+def test_an_open_repair_held_by_the_failing_agent_moves_to_another(tmp_path, space):
+    """Review of 16 December: repairs filed before the change stay assigned to the machine's own agent, whose
+    runner now refuses them; the next check hands them to the repairer."""
+    run([job("bad", str(tmp_path / "none"))], space)
+    (r,) = repairs(space)
+    L.Ledger(space, "jobcheck@box").set(r["id"], assignee="winston")     # as filed before 16 December
+    run([job("bad", str(tmp_path / "none"))], space)
+    (r,) = repairs(space)
+    assert r["assignee"] == "miles"
+
+
+def test_the_chief_of_staffs_approval_does_not_approve_a_check_filed_repair(tmp_path, space, monkeypatch):
+    """Decision 1 says a person approves. On a box repair the chief of staff is the agent whose job failed."""
+    TR, person = runner(tmp_path), (lambda a: a == "gregor")
+    monkeypatch.setattr(TR, "chief_of_staff", lambda: "winston")
+    run([job("bad", str(tmp_path / "none"))], space)
+    (r,) = repairs(space)
+    L.Ledger(space, "winston@winston").set(r["id"], properties={"APPROVED_BY": "winston (2026-12-16, review)"})
+    assert not TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")

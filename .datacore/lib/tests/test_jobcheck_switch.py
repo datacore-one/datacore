@@ -144,6 +144,8 @@ def test_review_2_a_repair_another_writer_changed_needs_a_person_again(tmp_path)
     tid, _ = led.ensure("Repair x: failing on box", key="repair:x", state="TODO", tags=["AI"], assignee="winston")
     led.set(tid, check="true")
     assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")  # 16 Dec: a plan
+    L.Ledger(s, "gregor@mac").set(tid, properties={"APPROVED_BY": "gregor (2026-12-16)"})  # a person approves
+    assert TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
     led.set(tid, state="DONE", resolution="passed")
     L.Ledger(s, "winston@box").set(tid, reopen=True, state="TODO")            # an agent reopens: not the check's
     assert not TR.approved(L.load(s)[0], tid, person, agent="winston", runner="winston@box")
