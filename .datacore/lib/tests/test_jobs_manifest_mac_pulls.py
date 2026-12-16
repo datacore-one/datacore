@@ -25,6 +25,6 @@ def test_the_effective_mail_pull_on_this_install_reads_the_pod():
     """The install's own job list can replace a tracked job by name (manifest.local.yaml): what runs is the
     effective job. Review of 16 December: this Mac's override still pulled from the box host's home."""
     from jobs import manifest
-    job = next(j for j in manifest.effective_doc()["jobs"] if j["name"] == "mac-mail-state-pull")
+    job = next(j for j in manifest.effective_doc(MANIFEST)["jobs"] if j["name"] == "mac-mail-state-pull")
     assert "winston:" not in job["cmd"] and "ssh-alias" not in job["cmd"]
     assert "fleet_reach.py pull box" in job["cmd"]
