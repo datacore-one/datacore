@@ -7,15 +7,14 @@ faked by the shared harness: one message accepted, one entry with its sender and
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _msg_harness as H  # noqa: E402
+import test_agent_alert as A  # noqa: E402  (its sender run, env and fake broker)
 
-LIB = Path(__file__).resolve().parents[1]
+LIB = H.LIB
 GROUP = "-100200"
 
 
@@ -49,24 +48,11 @@ def test_oauth_health_check_records_what_it_sent(tmp_path):
     _one_entry(tmp_path, "oauth_health_check", "google-work token expired")
 
 
-_FAKE_BROKER = '''import json, os, sys
-if sys.argv[1:2] == ["get"]:
-    print(json.loads(os.environ["FAKE_CREDS"])[sys.argv[2]])
-'''
-
-
 def test_agent_alert_records_what_it_sent_under_its_bot(tmp_path):
-    lib = tmp_path / "lib"
-    lib.mkdir()
-    for name in ("agent_alert.py", "tg_format.py"):
-        (lib / name).symlink_to(LIB / name)
-    (lib / "creds.py").write_text(_FAKE_BROKER)
-    env = H.fake_env(tmp_path, FAKE_CREDS=json.dumps({"tris-bot": "000:tris", "firm-alert-chat": GROUP}),
-                     DATACORE_ROOT=str(tmp_path / "no-install"), DATACORE_STATE=str(tmp_path / "state"))
-    r = subprocess.run([sys.executable, str(lib / "agent_alert.py"), "--bot", "tris-bot"],
-                       input="job 'hermes-creds-sync' FAILED", env=env, capture_output=True, text=True, timeout=60)
+    env = A._env(tmp_path, {A.BOT_ID: A.TOKEN, "firm-alert-chat": GROUP}, DATACORE_STATE=str(tmp_path / "state"))
+    r = A._send(tmp_path, env)
     assert r.returncode == 0, r.stderr
-    _one_entry(tmp_path, "tris-bot", "hermes-creds-sync")
+    _one_entry(tmp_path, A.BOT_ID, "hermes-creds-sync")
 
 
 def test_promise_nightly_tells_its_alert_command_that_it_keeps_the_record(tmp_path):

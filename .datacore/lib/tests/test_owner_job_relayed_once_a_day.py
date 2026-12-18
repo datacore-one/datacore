@@ -13,49 +13,21 @@ and passes each run's output through the real relay filter (`operator_facing`).
 from __future__ import annotations
 
 import contextlib
-import os
-import datetime as real_dt
 import io
+import os
 import sys
 import types
 from pathlib import Path
 
-import pytest
-
 LIB = Path(__file__).resolve().parents[1]
-if str(LIB) not in sys.path:
-    sys.path.insert(0, str(LIB))
+for p in (LIB, LIB / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 import job_verify as jv  # noqa: E402
 from job_verify_alert_filter import operator_facing  # noqa: E402
-from jobs import recurrence  # noqa: E402
-
-START = 1_800_000_000.0 - (1_800_000_000.0 % 86400) + 3600   # 01:00 UTC on a fixed day
-LOOK = 1800.0
-
-
-@pytest.fixture
-def world(tmp_path, monkeypatch):
-    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
-    monkeypatch.setattr(recurrence, "STATE", recurrence._DEFAULT_STATE)
-    clock = [START]
-
-    class FakeDate(real_dt.date):
-        @classmethod
-        def today(cls):
-            d = real_dt.datetime.fromtimestamp(clock[0], real_dt.timezone.utc).date()
-            return cls(d.year, d.month, d.day)
-
-    fake = types.SimpleNamespace(date=FakeDate, datetime=real_dt.datetime, timezone=real_dt.timezone)
-    monkeypatch.setattr(recurrence, "datetime", fake)
-    monkeypatch.setattr(jv, "_dt", fake)
-    monkeypatch.setattr(jv.time, "time", lambda: clock[0])
-    monkeypatch.setattr(jv, "_NO_EMIT", False)
-    monkeypatch.setattr(jv, "_delegate_repair", lambda job, failures, rec: (
-        "owner", f"{job.name} runs on mac, the owner's own machine; no agent repairs it -- a task for the owner"))
-    monkeypatch.setattr(jv, "_file_task", lambda job, rec, failures: None)
-    monkeypatch.setattr(jv, "_send_telegram", lambda msg: pytest.fail("--alert log must not send"))
-    return tmp_path, clock
+# The cool-down eval's world: a fake clock, private recurrence state, sends captured.
+from test_promise_MSG3_once_then_reminded import LOOK, START, world  # noqa: E402,F401
 
 
 def _run(job, failures) -> str:
@@ -69,8 +41,10 @@ def _run(job, failures) -> str:
     return err.getvalue()
 
 
-def test_a_recurring_owner_job_is_relayed_at_most_once_a_day(world):
-    tmp, clock = world
+def test_a_recurring_owner_job_is_relayed_at_most_once_a_day(world, monkeypatch):
+    tmp, clock, sent = world
+    monkeypatch.setattr(jv, "_delegate_repair", lambda job, failures, rec: (
+        "owner", f"{job.name} runs on mac, the owner's own machine; no agent repairs it -- a task for the owner"))
     art = tmp / "config-drift.log"
     art.write_text("config-drift: 6 machine(s), 1 with drift, 0 unreachable\n")
     job = types.SimpleNamespace(name="mac-config-drift", machine="mac", delegate=True,
@@ -91,3 +65,4 @@ def test_a_recurring_owner_job_is_relayed_at_most_once_a_day(world):
     first = relayed[0][1]
     assert "mac-config-drift" in first and "did not match" in first, (
         "the one message of the day must carry the failure itself, not only a decision line")
+    assert not sent, "--alert log must not send"

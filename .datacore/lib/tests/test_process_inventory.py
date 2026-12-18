@@ -4,6 +4,9 @@ Which machines carry schedules comes from the roster (registry/infrastructure.ya
 where the inventory is written comes from the space holding the `system` role
 (install.yaml). A fresh install ships neither.
 """
+import sys
+import types
+
 import process_inventory as P
 
 
@@ -42,18 +45,20 @@ TWICE = """\
 7 * * * * /home/agent/Data/.datacore/lib/job_verify_notify.sh --machine hub # datacore-job:hub-job-verify-hourly
 0 8 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine hub --alert telegram >> ~/.datacore/state/job_verify.log 2>&1 # datacore-job:job-verify-hub
 0 9 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine hub --alert telegram >> ~/.datacore/state/job_verify.log 2>&1
+0 9 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine worker --alert telegram >> ~/.datacore/state/job_verify.log 2>&1
 """
 
 
 def test_a_command_scheduled_twice_at_the_same_time_is_named():
+    """Only the 08:00 pair: the same command at 09:00, the same script at 09:00 with other
+    arguments, and the hourly line are single."""
     assert P.twice(TWICE.splitlines()) == ["0 8 * * * job_verify.py --machine hub --alert telegram"]
 
 
-def test_the_same_command_at_another_time_or_with_other_arguments_is_not_twice():
-    assert P.twice(TWICE.splitlines()[2:]) == []
-
-
-def test_a_command_scheduled_twice_is_an_overlap():
-    flags = P.overlaps([], {"hub": ["(twice: 0 8 * * * job_verify.py --machine hub --alert telegram)"]})
+def test_a_machine_whose_live_schedule_runs_a_command_twice_shows_an_overlap(monkeypatch):
+    fr = types.SimpleNamespace(place=lambda name, host: name, schedule_listing=lambda pl: "crontab -l",
+                               run_at=lambda pl, cmd, timeout: types.SimpleNamespace(stdout=TWICE))
+    monkeypatch.setitem(sys.modules, "fleet_reach", fr)
+    flags = P.overlaps([], P.live_schedules([("hub", False)]))
     assert {"kind": "same-process-twice", "what": "0 8 * * * job_verify.py --machine hub --alert telegram",
             "by": ["hub"]} in flags
