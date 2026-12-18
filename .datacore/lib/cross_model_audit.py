@@ -108,7 +108,7 @@ FAMILIES = {
     "claude": {"transport": "claude-cli", "model": "", "in": 5.0, "out": 25.0,
                "max_input_chars": 400_000, "max_output_tokens": 8_000, "max_reasoning_tokens": 0},
     "deepseek": {"transport": "openrouter", "model": "", "in": 0.6, "out": 2.4,
-                 "max_input_chars": 240_000, "max_output_tokens": 8_000, "max_reasoning_tokens": 16_000},
+                 "max_input_chars": 240_000, "max_output_tokens": 8_000, "max_reasoning_tokens": 56_000},
     "glm": {"transport": "openrouter", "model": "", "in": 0.6, "out": 2.2,
             "max_input_chars": 300_000, "max_output_tokens": 8_000, "max_reasoning_tokens": 56_000},
     "gpt": {"transport": "openai", "model": "", "in": 1.25, "out": 10.0,

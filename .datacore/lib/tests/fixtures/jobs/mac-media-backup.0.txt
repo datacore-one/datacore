@@ -1,0 +1,7 @@
+# fixture for mac-media-backup artifact[0]
+# producer artifact: ~/.datacore/state/media-backup.log on mac
+# harvested: 2026-12-18
+# regex under test: ^media_store: ok \d+ space\(s\)$
+# represents: SUCCESS
+# ---
+media_store: ok 2 space(s)

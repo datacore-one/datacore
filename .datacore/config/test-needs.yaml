@@ -636,3 +636,6 @@ tests:
   - test: .datacore/lib/tests/test_command_handoff.py
     needs: [role:system/2-projects/datacore-mcp/dist/index.js]
     why: starts the built MCP server (a separate repository's build output)
+  - test: .datacore/lib/tests/test_podcast_topic_queue_research_run.py
+    needs: [module:chief-of-staff]
+    why: reads chief-of-staff's cos_research.sh, the morning research run that builds the queue

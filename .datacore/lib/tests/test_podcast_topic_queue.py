@@ -32,12 +32,6 @@ def test_wrap_up_recommends_podcast_topics_into_the_same_queue():
     assert QUEUE in text
 
 
-def test_morning_research_run_builds_the_queue():
-    text = _read(".datacore/modules/chief-of-staff/server/lib/cos_research.sh")
-    assert "PQ=0-personal/content/podcasts/queue" in text
-    assert "topic_podcasts.py" in text
-
-
 def test_daily_news_tasks_use_a_valid_org_tag():
     # A hyphen voids every tag on the heading, and the commit check then refuses
     # the autosave: Winston's personal space stopped syncing (2026-12-01..06).

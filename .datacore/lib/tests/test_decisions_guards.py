@@ -115,8 +115,10 @@ def test_s2_everything_else_is_denied_while_armed(gate, template):
 
 
 def test_s2_bash_is_unrestricted_once_the_gate_clears(gate):
+    # Since 2026-12-13 only text a Read reply SHOWS counts as read: the reply
+    # carries the whole file, as a real Read of it does.
     gate["call"]("clear", {"tool_name": "Read", "tool_input": {"file_path": gate["spill"]},
-                           "tool_response": "..."})
+                           "tool_response": {"file": {"content": Path(gate["spill"]).read_text()}}})
     assert gate["bash"]("curl https://example.org") == ""
 
 

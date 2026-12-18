@@ -172,12 +172,17 @@ def test_a_carried_control_that_cannot_be_read_refuses(tmp_path):
     assert go([tmp_path], stand)["stopped"].startswith("the pause control cannot be read") and stand.calls == []
 
 
-def test_on_a_pod_no_carried_control_means_no_run(tmp_path):
+def test_on_a_pod_no_carried_control_means_no_run(tmp_path, monkeypatch):
     work(tmp_path, "Research the market")
     stand = Stand()
     rec = go([tmp_path], stand, require_controls=True)
     assert stand.calls == [] and rec["stopped"].startswith("the owner's controls are not here")
     carried(tmp_path)
+    # A pod carries a roster; CI's checkout has none (principals.yaml is private), so give it one here.
+    import actor_identity
+    roster = tmp_path / "principals.yaml"
+    roster.write_text("principals: {}\n")
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", roster)
     assert go([tmp_path], Stand(), require_controls=True)["stopped"] is None
 
 
