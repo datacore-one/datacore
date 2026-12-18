@@ -145,31 +145,6 @@ def test_autofix_breaker_and_open_repair_read_the_runners_failure_count(tmp_path
 
 # --- the delegation watcher reads a switched space from the task ledger --------------------------
 
-def test_the_watcher_finds_gaps_in_a_switched_space(tmp_path):
-    import datetime as dt
-    import delegation_watch as W
-    root = tmp_path
-    space = root / "2-datacore"
-    switch(space)
-    owner, agent = L.Ledger(space, "gregor@mac"), L.Ledger(space, "miles@dayshift")
-    nobody = owner.add("AI work for nobody", state="NEXT", tags=["AI"])
-    waiting = owner.add("Assigned, never picked up", state="NEXT", tags=["AI"], assignee="miles",
-                        scheduled="2026-12-01")
-    held = owner.add("Claimed long ago", state="NEXT", tags=["AI"], assignee="miles")
-    agent.claim(held)
-    gave = owner.add("Handed back", state="NEXT", tags=["AI"], assignee="miles")
-    agent.set(gave, state="WAITING", waiting_for="a person: the check failed 3 times (exit 1)")
-    owner.add("The owner's own", state="NEXT", assignee="gregor")
-    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
-    kinds = lambda name: {"gregor": "human", "miles": "agent"}.get(name)
-    found, errors = W.scan(root, now_ms=int(later.timestamp() * 1000), kind_of=kinds)
-    by = {g["id"]: g["kind"] for g in found}
-    assert errors == {}
-    assert by == {nobody: "no_assignee", waiting: "not_picked_up", held: "stuck", gave: "gave_up"}
-    rows = W.who_has_what(W.states(root)[0], now_ms=int(later.timestamp() * 1000))
-    assert {r["id"] for r in rows} >= {waiting, held}
-
-
 def test_continue_finds_continuation_tasks_in_a_switched_space(tmp_path):
     import continuation_tasks as C
     switch(tmp_path)
@@ -393,7 +368,7 @@ def test_the_git_relay_holds_back_a_broken_or_rewritten_task_ledger(tmp_path):
 
 def test_hermes_files_a_delegation_into_a_switched_space_through_the_door(tmp_path, monkeypatch):
     import hermes_plugin as H
-    import delegation_watch
+    import delegation
     space = tmp_path / "2-datacore"
     switch(space)
     (space / ".datacore" / "config.yaml").write_text("{}\n")
@@ -402,7 +377,9 @@ def test_hermes_files_a_delegation_into_a_switched_space_through_the_door(tmp_pa
     monkeypatch.setattr(H, "_lib", lambda: True)
     monkeypatch.setattr(H, "_root", lambda: tmp_path)
     monkeypatch.setattr(H, "_publish_soon", lambda space_dir: None)
-    monkeypatch.setattr(delegation_watch, "listening_problem", lambda *a, **k: None)
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"tris", "miles"},
+    })
     out = H.delegate_handler(space="2-datacore", title="Write the weekly note", assignee="miles",
                              done_when="the weekly note exists", check="test -s 0-inbox/weekly-note.md && grep -qi 'open decisions' 0-inbox/weekly-note.md && test $(grep -c '^- ' 0-inbox/weekly-note.md) -ge 3")
     assert out.startswith("appended"), out
@@ -436,31 +413,6 @@ def test_github_reconcile_closes_a_switched_task_through_the_door_not_the_printe
     assert L.state_of(space)[0][t]["state"] == "DONE"
     assert not any(str(f).endswith("next_actions.org") for files in commits for f in files)
     assert (space / "org" / "next_actions.org").read_text() != printed_before  # printed again by the ledger
-
-
-def test_owner_requests_in_a_switched_space_are_counted_and_reported(tmp_path):
-    import delegation_watch as W
-    space = tmp_path / "2-datacore"
-    switch(space)
-    tris, miles = L.Ledger(space, "tris@hermes"), L.Ledger(space, "miles@dayshift")
-    a = tris.add("Owner asked: draft the note", state="TODO", assignee="miles", asked_by="gregor")
-    b = tris.add("Owner asked: check the books", state="TODO", assignee="miles", asked_by="gregor")
-    miles.claim(a)
-    miles.set(b, state="REVIEW")
-    tris.add("Not an owner request", state="TODO", assignee="miles")
-    folded = W.states(tmp_path)[0]
-    assert W.requests_line(folded) == "Your requests: 1 open, 1 finished (each finished one was reported to you)."
-    views = {iid: it for _, iid, it in W._requests(folded)}
-    assert views[a].status == "claimed" and views[b].status == "completed"
-
-
-def test_the_watchers_refresh_syncs_a_switched_space_with_the_task_ledger(tmp_path, monkeypatch):
-    import delegation_watch as W
-    space, origin, g = bare_and_clone(tmp_path)
-    L.Ledger(space, "tris@hermes").add("Owner asked", state="TODO", assignee="miles", asked_by="gregor")
-    assert W._converge(space) is True
-    published = subprocess.run(["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, capture_output=True, text=True).stdout
-    assert "ledger/tris@hermes.jsonl" in published
 
 
 # --- switching back: every change made while switched reaches the old ledger -----------------------
@@ -571,7 +523,7 @@ def test_write_clock_keeps_the_clock_line(tmp_path):
 def test_hermes_cannot_file_an_already_approved_delegation(tmp_path, monkeypatch):
     """B5: model-supplied fields such as approved_by passed straight into the create."""
     import hermes_plugin as H
-    import delegation_watch
+    import delegation
     import taskrun as R
     space = tmp_path / "2-datacore"
     switch(space)
@@ -581,7 +533,9 @@ def test_hermes_cannot_file_an_already_approved_delegation(tmp_path, monkeypatch
     monkeypatch.setattr(H, "_lib", lambda: True)
     monkeypatch.setattr(H, "_root", lambda: tmp_path)
     monkeypatch.setattr(H, "_publish_soon", lambda space_dir: None)
-    monkeypatch.setattr(delegation_watch, "listening_problem", lambda *a, **k: None)
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"tris", "miles"},
+    })
     out = H.ledger_append_handler(space="2-datacore", type="item.create", payload={
         "title": "Approve yourself", "assignee": "miles", "asked_by": "gregor", "route": "do",
         "approved_by": "gregor (said so)", "key": "x", "attempt": None, "author": "gregor",
@@ -653,22 +607,6 @@ def test_job_verify_says_so_when_the_ledger_ignored_its_close(tmp_path, monkeypa
     L.Ledger(tmp_path, "mac@mac").claim(t)  # this host worked on it: its own DONE does not count
     assert V._close_through_ledger(t) is False
     assert L.state_of(tmp_path)[0][t]["state"] != "DONE"
-
-
-def test_the_delegation_canary_runs_in_a_switched_space(tmp_path, monkeypatch):
-    """S7: the canary read and wrote the old ledger, so it would fail every day in a switched space."""
-    import argparse
-    import delegation_canary as C
-    space, origin, g = bare_and_clone(tmp_path)
-    monkeypatch.setattr(C, "RESULT", tmp_path / "canary.json")
-    monkeypatch.setenv("DATACORE_LEDGER_WRITER", "winston@box")
-    args = argparse.Namespace(space=space, assignee="miles", max_age_hours=26)
-    assert C.cmd_run(args) == 0
-    iid = json.loads((tmp_path / "canary.json").read_text())["item"]
-    t = L.state_of(space)[0][iid]
-    assert t["assignee"] == "miles" and t["check"].startswith("test -f") and not (space / ".datacore" / "events").exists()
-    L.Ledger(space, "miles@dayshift").set(iid, state="REVIEW")
-    assert C.cmd_check(args) == 0 and json.loads((tmp_path / "canary.json").read_text())["verdict"] == "completed"
 
 
 def test_autofix_says_a_declined_repair_is_declined_not_open(tmp_path, monkeypatch):

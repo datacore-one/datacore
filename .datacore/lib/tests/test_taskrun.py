@@ -772,14 +772,15 @@ def test_an_agent_cannot_approve_its_own_task(tmp_path):
 
 def test_the_daily_canary_runs_without_a_persons_approval_and_nothing_else_does(tmp_path):
     """B2: the canary's own fixed task (exact title and check) runs; the canary marker on anything else does not."""
-    import delegation_canary as C
-    title, check, _ = C._task("miles", "2026-12-06T0400")
-    L.Ledger(tmp_path, MACHINE).add(title, state="NEXT", tags=["AI"], assignee="miles", check=check, canary=True)
+    import delegation as D
+    t = D.canary_task("2026-12-06")
+    L.Ledger(tmp_path, MACHINE).add(t["title"], state="NEXT", tags=["AI"], assignee="miles",
+                                    body=t["body"], check=t["check"], canary=True)
     L.Ledger(tmp_path, MACHINE).add("rm -rf something", state="NEXT", tags=["AI"], assignee="miles",
                                     check="true", canary=True)
     stand = Stand()
     go([tmp_path], stand)
-    assert sorted(stand.calls) == sorted([("rm -rf something", True), (title, False)])
+    assert sorted(stand.calls) == sorted([("rm -rf something", True), (t["title"], False)])
 
 
 def test_an_agent_edit_that_resends_an_existing_approval_does_not_reapprove(tmp_path):

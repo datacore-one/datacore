@@ -573,7 +573,7 @@ jobs:
   - name: box-delegation-watch
     machine: box
     schedule: "*/15 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/delegation-watch.log -- python3 ~/Data/.datacore/lib/delegation_watch.py check"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/delegation-watch.log -- python3 ~/Data/.datacore/lib/delegation.py check"
     on_fail: telegram
     delegate: false
     artifacts:
@@ -581,14 +581,6 @@ jobs:
         check: last_line_regex
         arg: "\"errors\": \\{\\}, \"gaps\": \\d+"
         max_age_hours: 2
-      # Since 13 December (delegation fat-loss, step 12) every space carries .datacore/delegation-phase, so this
-      # line runs delegation.py check for them (delegation_watch.switched_side) and, once a day, the side-by-side
-      # comparison with the old readers. An unexplained difference hands that space back to the old code on this
-      # host and alerts; the day's result must say none.
-      - path: "~/.datacore/state/delegation-compare/*.txt"
-        check: regex
-        arg: ", 0 unexplained$"
-        max_age_hours: 26
 
   # DOES DELEGATION WORK (audit 2026-11-15). The watcher above reports each gap
   # as it opens; nothing said, once a day, how the whole thing is doing -- and
@@ -1509,7 +1501,7 @@ jobs:
     # delegation_canary.cmd_run).
     machine: box
     schedule: "15 4 * * *"
-    cmd: ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/delegation-canary.log -- python3 ~/Data/.datacore/lib/delegation_canary.py --run
+    cmd: ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/delegation-canary.log -- python3 ~/Data/.datacore/lib/delegation.py canary
     exit_ok: [0, 1]
     on_fail: telegram
     artifacts:

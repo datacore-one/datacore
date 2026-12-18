@@ -21,7 +21,7 @@ LIB = Path(__file__).resolve().parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-STATE_WRITERS = ["visitor_join.py", "jobs/autofix.py", "jobs/recurrence.py", "delegation_canary.py",
+STATE_WRITERS = ["visitor_join.py", "jobs/autofix.py", "jobs/recurrence.py", "delegation.py",
                  "cadence_liveness.py", "detectors/actor_presence.py", "detectors/id_churn.py"]
 
 
