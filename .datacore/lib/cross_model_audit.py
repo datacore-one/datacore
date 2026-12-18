@@ -1021,17 +1021,14 @@ def _turn(agent: str, family: str, prompt: str, what: str) -> dict:
     try:
         turn = call_model(family, prompt, max_usd=remaining)
     except _Spent as exc:
-        record_spend(agent, exc.usd, what + " (failed: no answer text)")
-        print(f"cross_model_audit: {family} produced no answer text (${exc.usd:.4f}); writing empty findings file "
-              f"so the audit does not go stale", file=sys.stderr)
-        return {"text": "", "usd": exc.usd,
-                "model": family_config(family).get("model", ""), "error": str(exc)}
+        # A failed turn ends the night with a clear line, its spend counted. An
+        # agent's sync commit (22 Nov) returned empty text here instead, which the
+        # parser then refused with a traceback: neither an empty findings file nor
+        # a clean exit (restored 2026-12-18).
+        record_spend(agent, exc.usd, what + " (failed)")
+        raise SystemExit(f"cross_model_audit: {family} turn failed: {exc}") from None
     except Exception as exc:  # noqa: BLE001 -- a failed night is reported, never a traceback
-        print(f"cross_model_audit: {family} turn failed: {type(exc).__name__}: {exc}; writing empty findings file "
-              f"so the audit does not go stale", file=sys.stderr)
-        return {"text": "", "usd": 0.0,
-                "model": family_config(family).get("model", ""),
-                "error": f"{type(exc).__name__}: {exc}"}
+        raise SystemExit(f"cross_model_audit: {family} turn failed: {type(exc).__name__}: {exc}") from None
     record_spend(agent, turn["usd"], what)
     return turn
 
