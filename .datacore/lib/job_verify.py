@@ -228,6 +228,25 @@ def _send_telegram(message: str) -> bool:
     return result.returncode == 0
 
 
+def _deliver(mode: str, message: str, what: str) -> None:
+    """Send one alert the way `mode` says; a send that fails is logged, never dropped."""
+    if mode == "telegram":
+        if not _send_telegram(message):
+            print(f"alert: telegram unavailable, logged only ({what})", file=sys.stderr)
+    elif mode == "command":
+        if not _send_command(message):
+            print(f"alert: no working alert command (DATACORE_ALERT_COMMAND or ~/.datacore/alerts.yaml), "
+                  f"logged only ({what}): {message}", file=sys.stderr)
+    else:
+        print(f"alert: {message}", file=sys.stderr)
+
+
+def _past_window(record: dict) -> bool:
+    """MSG-13: the failure has gone undelivered for longer than the window."""
+    first_t = record.get("first_failed_time")
+    return first_t is not None and (time.time() - float(first_t)) > _WITHHELD_ALERT_WINDOW_S
+
+
 _NO_EMIT = False
 
 #: MSG-13: a failure that was never alerted persists this long → tell the owner once.
@@ -239,8 +258,7 @@ _pending_escalations: dict | None = None
 
 
 def _recurrence():
-    """The recurrence module, by package import or by path (same fallback the
-    two call sites below used to carry separately)."""
+    """The recurrence module, by package import or by path."""
     try:
         from jobs import recurrence as _rec
     except ImportError:  # pragma: no cover
@@ -277,16 +295,9 @@ def _note_pass(job_name: str) -> None:
     job that recovers keeps its old count and escalates on its next unrelated
     failure, which is a false alarm of exactly the kind this is meant to stop.
     """
-    try:
-        from jobs import recurrence as _rec
-    except ImportError:  # pragma: no cover
-        import importlib.util as _ilu
-        _spec = _ilu.spec_from_file_location(
-            "recurrence", Path(__file__).parent / "jobs" / "recurrence.py")
-        _rec = _ilu.module_from_spec(_spec)
-        _spec.loader.exec_module(_rec)
     if _NO_EMIT:
         return
+    _rec = _recurrence()
     rec = _rec.record(job_name, failed=False)
     try:
         from jobs.autofix import clear_escalation
@@ -530,14 +541,7 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
     # consecutive times, correctly, while the drift it reported grew.
     # Threshold and semantics come from DIP-0031 (">=3 consecutive runs is a
     # recurring failure"), not from a second number invented here.
-    try:
-        from jobs import recurrence as _rec
-    except ImportError:  # pragma: no cover - path layouts differ per host
-        import importlib.util as _ilu
-        _spec = _ilu.spec_from_file_location(
-            "recurrence", Path(__file__).parent / "jobs" / "recurrence.py")
-        _rec = _ilu.module_from_spec(_spec)
-        _spec.loader.exec_module(_rec)
+    _rec = _recurrence()
 
     # A dry run must not inflate the streak. `--no-emit` is the dry/test flag
     # (it suppresses ledger events), and running the verifier three times while
@@ -561,21 +565,11 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
             # problem handed to a repairer and never alerted stays with the
             # repair path, whose escalations speak for it -- UNTIL 24h pass
             # without delivery (MSG-13): then the owner is told once regardless.
-            already_cool = not _rec.should_alert(_record)
-            never_alerted = not _record.get("last_alerted")
-            if already_cool:
+            if not _rec.should_alert(_record) or (not _record.get("last_alerted") and not _past_window(_record)):
                 print(f"alert withheld: {job_name} failed on the same artifact already counted "
                       f"({_record.get('consecutive')}x); nothing new to report", file=sys.stderr)
                 return
-            if never_alerted:
-                first_t = _record.get("first_failed_time")
-                past_window = (first_t is not None
-                               and (time.time() - float(first_t)) > _WITHHELD_ALERT_WINDOW_S)
-                if not past_window:
-                    print(f"alert withheld: {job_name} failed on the same artifact already counted "
-                          f"({_record.get('consecutive')}x); nothing new to report", file=sys.stderr)
-                    return
-                # past the window, never alerted: fall through to escalate once
+            # past the window, never alerted: fall through to escalate once
         # DELEGATE ON THE FIRST FAILURE, NOT THE THIRD.
         #
         # This waited for DIP-0031's recurring threshold, so failures one and
@@ -606,10 +600,7 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
                 # The model usage limit: the dispatcher reported it once and
                 # paused; another repair would spend nothing but the wait.
                 # MSG-13: but if it stays paused past the window, tell the owner once.
-                first_t = _record.get("first_failed_time")
-                past_window = (first_t is not None
-                               and (time.time() - float(first_t)) > _WITHHELD_ALERT_WINDOW_S)
-                if past_window:
+                if _past_window(_record):
                     if not _escalate_once(job_name, detail):
                         print(f"alert withheld: {job_name} already escalated ({detail[:120]})",
                               file=sys.stderr)
@@ -620,16 +611,7 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
                                f"({detail})")
                     if mode in ("telegram", "command"):
                         message += _failure_detail(job, failures)
-                    if mode == "telegram":
-                        if not _send_telegram(message):
-                            print(f"alert: telegram unavailable, logged only ({job_name})",
-                                  file=sys.stderr)
-                    elif mode == "command":
-                        if not _send_command(message):
-                            print(f"alert: no working alert command, logged only ({job_name}): "
-                                  f"{message}", file=sys.stderr)
-                    else:
-                        print(f"alert: {message}", file=sys.stderr)
+                    _deliver(mode, message, job_name)
                     return
                 print(f"repairs paused for {job_name} ({detail}); operator not alerted",
                       file=sys.stderr)
@@ -655,18 +637,9 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
                 # host-state cause produce one grouped message instead of one each.
                 machine = getattr(job, "machine", None) if job is not None else None
                 if _pending_escalations is not None and machine:
-                    _pending_escalations.setdefault(machine, []).append(
-                        (job, job_name, detail, failures, mode, message))
+                    _pending_escalations.setdefault(machine, []).append((job_name, mode, message))
                     return
-                if mode == "telegram":
-                    if not _send_telegram(message):
-                        print(f"alert: telegram unavailable, logged only ({job_name})", file=sys.stderr)
-                elif mode == "command":
-                    if not _send_command(message):
-                        print(f"alert: no working alert command, logged only ({job_name}): {message}",
-                              file=sys.stderr)
-                else:
-                    print(f"alert: {message}", file=sys.stderr)
+                _deliver(mode, message, job_name)
                 return
             if state == "owner":
                 # Board D1, 2026-10-01: the owner's machine gets no repair agent;
@@ -697,15 +670,7 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
         _rec.note_alerted(job_name)
     if mode in ("telegram", "command"):
         message += _failure_detail(job, failures)
-    if mode == "telegram":
-        if not _send_telegram(message):
-            print(f"alert: telegram unavailable, logged only ({job_name})", file=sys.stderr)
-    elif mode == "command":
-        if not _send_command(message):
-            print(f"alert: no working alert command (DATACORE_ALERT_COMMAND or ~/.datacore/alerts.yaml), "
-                  f"logged only ({job_name}): {message}", file=sys.stderr)
-    else:
-        print(f"alert: {message}", file=sys.stderr)
+    _deliver(mode, message, job_name)
 
 
 def _not_yet_due(jobs) -> dict[str, tuple[float, float]]:
@@ -950,7 +915,7 @@ def _run_jobcheck(args, machine: str, manifest: Path, space: Path) -> int:
     print(buf.getvalue(), end="")
     relay = operator_facing(buf.getvalue())
     if relay and args.alert in ("telegram", "command"):
-        (_send_telegram if args.alert == "telegram" else _send_command)(relay)
+        _deliver(args.alert, relay, machine)
     return rc
 
 
@@ -984,7 +949,7 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(rc)
         print(note)
         if args.alert in ("telegram", "command"):
-            (_send_telegram if args.alert == "telegram" else _send_command)(note)
+            _deliver(args.alert, note, machine)
 
     # The attestation must land in a repository that CONVERGES. The root
     # checkout on a runner never pushes, so a job.verify written there stayed
@@ -1059,23 +1024,10 @@ def main(argv: list[str] | None = None) -> None:
     # Multiple jobs on the same machine that all escalate for the same host-state
     # fault are batched into one message so a single cause produces one alert.
     for machine, items in (_pending_escalations or {}).items():
-        if len(items) == 1:
-            _, _, _, _, grp_mode, grp_msg = items[0]
-        else:
-            names = [jn for _, jn, _, _, _, _ in items]
-            lines = [f"  {jn}: {msg}" for _, jn, _, _, _, msg in items]
-            grp_mode = items[0][4]
-            grp_msg = (f"job.verify NEEDS THE OWNER: {len(items)} jobs on {machine} "
-                       f"all failing:\n" + "\n".join(lines))
-        if grp_mode == "telegram":
-            if not _send_telegram(grp_msg):
-                print(f"alert: telegram unavailable, logged only ({machine})", file=sys.stderr)
-        elif grp_mode == "command":
-            if not _send_command(grp_msg):
-                print(f"alert: no working alert command, logged only ({machine}): {grp_msg}",
-                      file=sys.stderr)
-        else:
-            print(f"alert: {grp_msg}", file=sys.stderr)
+        grp_msg = items[0][2] if len(items) == 1 else (
+            f"job.verify NEEDS THE OWNER: {len(items)} jobs on {machine} all failing:\n"
+            + "\n".join(f"  {jn}: {msg}" for jn, _, msg in items))
+        _deliver(items[0][1], grp_msg, machine)
     _pending_escalations = None
 
     if any_failed:
