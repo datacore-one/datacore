@@ -37,7 +37,7 @@ text = (
 head = "fleet-sync needs a human: " + (tail[-1] if tail else "")
 
 ok, why = deliver("fleet_sync_alert", text, os.environ.get("TELEGRAM_BOT_TOKEN", ""),
-                  os.environ.get("ALERT_CHAT_ID", ""), html=True, preformatted=True, summary=head, timeout=10)
+                  os.environ.get("ALERT_CHAT_ID", ""), html=True, preformatted=True, summary=head, log_sent=True, timeout=10)
 if ok:
     sys.exit(0)
 print(f"fleet_sync_alert: alert NOT delivered ({why}); recorded as undelivered", file=sys.stderr)

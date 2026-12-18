@@ -129,7 +129,7 @@ def live_schedules(machines: list[tuple[str, bool]]) -> dict[str, list[str]]:
         except Exception as exc:  # noqa: BLE001
             out[label] = [f"(unreadable: {type(exc).__name__})"]
             continue
-        ids: set[str] = set()
+        ids: set[str] = {f"(twice: {w})" for w in twice(r.stdout.splitlines())}
         for line in r.stdout.splitlines():
             if line.strip().startswith("#") or not line.strip():
                 continue
@@ -157,6 +157,20 @@ def program(command: str) -> str:
             line = parts[1]
     words = [w for w in line.split() if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w) and w != "env"]
     return Path(words[0]).name if words else ""
+
+
+def twice(lines: list[str]) -> list[str]:
+    """Commands one schedule runs twice at the same time: "<when> <script> <args>" for each.
+    Env set-up, paths, redirections and job tags are ignored, so a tagged and an untagged
+    copy of one line match (the pod's job check ran twice at 08:00, 2026-12-17)."""
+    seen: dict[str, int] = defaultdict(int)
+    for line in lines:
+        parts = line.split("#", 1)[0].split(None, 5)
+        script = _SCRIPT.search(parts[5]) if len(parts) == 6 and not line.lstrip().startswith("#") else None
+        if script:
+            args = parts[5][script.end():].split(">")[0].split()
+            seen[" ".join([*parts[:5], script.group(0), *args])] += 1
+    return [k for k, n in seen.items() if n > 1]
 
 
 def identity(line: str) -> str:
@@ -203,6 +217,8 @@ def overlaps(procs: list[dict], live: dict[str, list[str]]) -> list[dict]:
     for i, labels in sorted(where.items()):
         if len(labels) > 1:
             flags.append({"kind": "same-process", "what": i, "by": sorted(labels)})
+    flags += [{"kind": "same-process-twice", "what": i[8:-1], "by": [label]}
+              for label, ids in sorted(live.items()) for i in ids if i.startswith("(twice: ")]
     # scheduled on a machine with no contract for it there
     declared = defaultdict(set)
     for p in procs:

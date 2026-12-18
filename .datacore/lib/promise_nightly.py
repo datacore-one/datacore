@@ -488,7 +488,10 @@ def send_to_firm(text: str) -> tuple[bool, str]:
         # The host's own alert route (box: Winston's sender; the workstation:
         # the same, over ssh to the always-on host).
         try:
-            r = subprocess.run(["bash", "-c", command], input=text, capture_output=True, text=True, timeout=60)
+            # It keeps the record itself (below), so Winston's sender as a local command does not
+            # record it again; over ssh the variable does not travel and the relay host keeps its own copy.
+            r = subprocess.run(["bash", "-c", command], input=text, capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "DATACORE_SENT_RECORDED": "promise_nightly"})
             if r.returncode == 0:
                 try:
                     from tg_format import record_sent as _record_sent
