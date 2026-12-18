@@ -11,7 +11,7 @@ door on the other. What each published is compared path by path. A difference ou
 unexplained; the daily run then writes this machine's off switch, so every door here goes back to the old
 code until a person removes it (owner, 13 December 2026). The live space and its remote are only read.
 """
-import argparse, json, os, shutil, socket, subprocess, sys, time
+import argparse, json, os, shutil, socket, subprocess, sys, tempfile, time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +34,10 @@ EXPLAINED = {  # class: where its explanation is recorded
                                  "committed by the old cycle; the one door publishes its whole lines",
     "old-cycle-warning": "taskledger.old_ledger_writes: the old cycle logs a warning for each old-ledger commit "
                          "after the switch; its copy has no record of having reported them, so it logs them again",
+    "code-never-pushes": "DIP-0051 and owner, 16 December: a code repository never pushes from scheduled sync; "
+                         "changes arrive by pull request, whereas the old fleet sync committed and pushed local files",
+    "code-safe-pull": "DIP-0051 and sync SPEC: take_updates refuses to pull over staged files, overlapping "
+                      "uncommitted files, or an unsafe checkout state",
 }
 OLD_WARNING = "the old ledger was written after the switch"
 
@@ -46,29 +50,43 @@ def sh(*args, **kw):
 
 
 @contextmanager
-def private(state, off):
-    """The doors' own state, locks and alerts in the scratch folder; with `off`, the one door switched off."""
+def private(off):
+    """The doors' own state, locks and alerts in a private 0700 temp folder; with `off`, the one door switched off."""
     keep = {k: os.environ.get(k) for k in ("DATACORE_STATE", "DATACORE_ALERT_COMMAND", *NO_SMUDGE)}
-    Path(state).mkdir(parents=True, exist_ok=True)
-    (Path(state) / "gitsync-off").write_text("comparison\n") if off else None
-    os.environ.update(DATACORE_STATE=str(state), DATACORE_ALERT_COMMAND="cat > /dev/null", **NO_SMUDGE)
-    try:
-        yield
-    finally:
-        for k, v in keep.items():
-            os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
+    with tempfile.TemporaryDirectory(prefix="gitsync-cmp-") as tmp:
+        tmp_path = Path(tmp).resolve()
+        (tmp_path / "gitsync-off").write_text("comparison\n") if off else None
+        os.environ.update(DATACORE_STATE=str(tmp_path), DATACORE_ALERT_COMMAND="cat > /dev/null", **NO_SMUDGE)
+        try:
+            yield
+        finally:
+            for k, v in keep.items():
+                os.environ.pop(k) if v is None else os.environ.__setitem__(k, v)
 
 
-def old_door(copy, state):
+def old_door(copy, state=None):
     import taskledger
-    with private(state, off=True):
+    with private(off=True):
         r = taskledger.cycle(copy)
     return {"state": "refused" if r["refused"] else "synced", "why": r["refused"], "notes": r["problems"]}
 
 
-def new_door(copy, state):
-    with private(state, off=False):
+def new_door(copy, state=None):
+    with private(off=False):
         return G.sync_repo(copy, "knowledge")
+
+
+def old_code_door(copy, state=None):
+    import git_fleet_sync as F
+    with private(off=True):
+        r = F.sync_repo(copy, True, (), True)
+    st = r.get("status", "")
+    return {"state": "skipped" if st.startswith(("SKIP", "BUSY", "HELD")) else "synced", "why": st, "notes": []}
+
+
+def new_code_door(copy, state=None):
+    with private(off=False):
+        return G.sync_repo(copy, "code")
 
 
 def snapshot(space):
@@ -185,6 +203,126 @@ def spaces(root, only=()):
             and not G.by_hand(d)]  # a space synced by hand is synced by neither door
 
 
+def code_repos(root, only=()):
+    """The code repositories the one door would sync here: root, top-level repos, and modules registered as code."""
+    root = Path(root)
+    try:
+        reg = G.registry(root)
+    except Exception:  # noqa: BLE001
+        reg = {}
+    places = [root, *sorted(p for p in root.glob("*") if not p.name.startswith(".")),
+              *sorted(root.glob(".datacore/modules/*"))]
+    return [d for d in places if not d.is_symlink() and d.is_dir() and (d / ".git").exists()
+            and (not only or d.name in only) and G.category(d, root, reg) == "code" and not G.by_hand(d, root)]
+
+
+def _worktree_entry(path: Path):
+    if path.is_symlink():
+        return ("symlink", os.readlink(path))
+    if path.is_file():
+        return ("file", path.read_bytes())
+    if path.exists():
+        return ("dir", None)
+    return ("missing", None)
+
+
+def _refs_map(remote: Path):
+    out = G.out(remote, "for-each-ref", "--format=%(refname) %(objectname)")
+    return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+
+def _verified_safe_block(state, why, actual_unsafe, actual_staged, actual_overlap):
+    if state != "blocked" or why.startswith("crashed:"):
+        return False
+    if actual_unsafe and why == actual_unsafe:
+        return True
+    if actual_staged and why.startswith("something is staged"):
+        return True
+    if actual_overlap and why.startswith("the update changes uncommitted files:"):
+        return True
+    return False
+
+
+def compare_code(repo, work):
+    repo = Path(repo)
+    work = Path(work) / f"code-{repo.name}"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    try:
+        branch = G.default_branch(repo)
+        tip = G.out(repo, "rev-parse", "-q", "--verify", f"origin/{branch}") or G.out(repo, "rev-parse", "HEAD")
+        res, tips, heads = {}, {}, {}
+        copy_of(repo, work, "old", branch, tip)
+        new_copy, new_remote = copy_of(work / "old", work, "new", branch, tip)
+        start_head = G.out(new_copy, "rev-parse", "HEAD")
+        refs_before = _refs_map(new_remote)
+        dirty_before = {p: _worktree_entry(new_copy / p) for _, p in G.status(new_copy)}
+        actual_unsafe = G.unsafe(new_copy, branch)
+        actual_staged = bool(G.out(new_copy, "diff", "--cached", "--name-only"))
+        behind = int(G.out(new_copy, "rev-list", "--count", f"HEAD..{tip}") or 0)
+        incoming = set(G.names(new_copy, "diff", "--name-only", f"HEAD...{tip}")) if behind else set()
+        taken = lambda p: G.out(new_copy, "hash-object", "--", p) == G.out(new_copy, "rev-parse", "-q", "--verify", f"{tip}:{p}")
+        actual_overlap = sorted(p for p in incoming & {p.rstrip("/") for _, p in G.status(new_copy)} if not taken(p))
+        diverged = sh("git", "-C", str(new_copy), "merge-base", "--is-ancestor", start_head, tip).returncode != 0
+        for side, door in (("old", old_code_door), ("new", new_code_door)):
+            res[side] = door(work / side, work / f"{side}-state")
+            tips[side] = G.out(work / f"{side}.git", "rev-parse", branch)
+            heads[side] = G.out(work / side, "rev-parse", "HEAD")
+        diffs = []
+        refs_after = _refs_map(new_remote)
+        if tips["new"] != tip:
+            for p in sorted(G.names(new_remote, "diff", "--name-only", tip, tips["new"])) or ["(remote)"]:
+                diffs.append({"path": p, "class": None, "old": "unchanged", "new": "pushed"})
+        for ref in sorted(set(refs_before) | set(refs_after)):
+            if ref != f"refs/heads/{branch}" and refs_before.get(ref) != refs_after.get(ref):
+                diffs.append({"path": f"(remote {ref})", "class": None, "old": "unchanged", "new": "pushed"})
+        if tips["old"] != tip:
+            for p in sorted(G.names(work / "old.git", "diff", "--name-only", tip, tips["old"])):
+                diffs.append({"path": p, "class": "code-never-pushes", "old": "pushed", "new": "not pushed"})
+        for p, before_val in sorted(dirty_before.items()):
+            if _worktree_entry(new_copy / p) != before_val:
+                diffs.append({"path": p, "class": None, "old": "uncommitted preserved", "new": "clobbered or removed"})
+        took = lambda side: sh("git", "-C", str(work / side), "merge-base", "--is-ancestor", tip, heads[side]).returncode == 0
+        new_took = took("new")
+        if not new_took:
+            if heads["new"] != start_head:
+                diffs.append({"path": "(HEAD)", "class": None, "old": start_head[:12],
+                              "new": f"unexpected local commit {heads['new'][:12]}"})
+        elif not diverged:
+            if heads["new"] != tip:
+                diffs.append({"path": "(HEAD)", "class": None, "old": tip[:12],
+                              "new": f"unexpected local commit {heads['new'][:12]}"})
+            elif behind:
+                for p in sorted(G.names(new_copy, "diff", "--name-only", start_head, tip)):
+                    if p in dirty_before:
+                        continue
+                    want = G.out(new_copy, "rev-parse", "-q", "--verify", f"{tip}:{p}")
+                    target_path = new_copy / p
+                    if want:
+                        got = G.out(new_copy, "hash-object", "--", p) if target_path.exists() or target_path.is_symlink() else ""
+                        if got != want:
+                            diffs.append({"path": p, "class": None, "old": "updated", "new": "worktree mismatch"})
+                    elif target_path.exists() or target_path.is_symlink():
+                        diffs.append({"path": p, "class": None, "old": "removed", "new": "still present"})
+        elif heads["new"] != start_head:
+            parents = G.out(new_copy, "rev-list", "--parents", "-n", "1", heads["new"]).split()[1:]
+            if parents != [start_head, tip]:
+                diffs.append({"path": "(HEAD)", "class": None, "old": f"merge({start_head[:8]},{tip[:8]})",
+                              "new": f"unexpected commit {heads['new'][:12]}"})
+        safe_block = _verified_safe_block(res["new"]["state"], res["new"]["why"],
+                                          actual_unsafe, actual_staged, actual_overlap)
+        if took("old") and not new_took:
+            diffs.append({"path": "(the code repo)", "class": "code-safe-pull" if safe_block else None,
+                          "old": "pulled", "new": f"{res['new']['state']}: {res['new']['why']}"})
+        elif res["new"]["state"] in ("blocked", "refused", "offline", "unreachable") and not safe_block:
+            diffs.append({"path": "(the code repo)", "class": None, "old": res["old"]["state"],
+                          "new": f"{res['new']['state']}: {res['new']['why']}"})
+        return {"space": str(repo), "category": "code", "old": res["old"], "new": res["new"],
+                "differences": diffs, "unexplained": [d for d in diffs if d["class"] is None]}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def run(root, only=(), out=None):
     st = G.state_dir()
     results = []
@@ -193,6 +331,12 @@ def run(root, only=(), out=None):
             results.append(compare_space(d, st / "gitsync-compare" / "work"))
         except Exception as exc:  # noqa: BLE001 -- could not compare is not a difference: reported (review 1)
             results.append({"space": str(d), "differences": [], "unexplained": [],
+                            "failed": f"{type(exc).__name__}: {exc}"[:300]})
+    for d in code_repos(root, only):
+        try:
+            results.append(compare_code(d, st / "gitsync-compare" / "work"))
+        except Exception as exc:  # noqa: BLE001
+            results.append({"space": str(d), "category": "code", "differences": [], "unexplained": [],
                             "failed": f"{type(exc).__name__}: {exc}"[:300]})
     now = datetime.now(timezone.utc)
     doc = {"host": socket.gethostname().split(".")[0], "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),

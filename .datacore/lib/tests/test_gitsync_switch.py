@@ -222,3 +222,25 @@ def test_review2_a_broken_registry_never_stops_the_fleet_sync(root, monkeypatch,
     monkeypatch.setattr(F, "stranded_branches", lambda repo, now=None: [])
     F.main()
     assert seen == [space], "the repository went the old way instead of stopping the sweep"
+
+
+def test_unregistered_root_with_sync_phase_never_routes_as_knowledge(tmp_path, monkeypatch):
+    import git_fleet_sync as F
+    import ledger_transport as T
+    origin, repo = make_origin(tmp_path / "src", name="core", files={".datacore/sync-phase": "gitsync\n", "app.py": "v1\n"})
+    r = tmp_path / "Data"
+    repo.rename(r)
+    monkeypatch.setenv("DATACORE_ROOT", str(r))
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    assert gitsync.category(r, r, {}) is None
+    assert not gitsync.switched(r, r)
+    assert T._through_gitsync(r, r) is None
+    called = []
+    monkeypatch.setattr(gitsync, "sync_repo", lambda *a, **k: called.append(a) or gitsync.result(a[0], "current"))
+    monkeypatch.setattr(F, "find_repos", lambda root: [r])
+    monkeypatch.setattr(F, "sync_repo", lambda repo, *a: {
+        "name": repo.name, "branch": "main", "status": "clean", "committed": [], "skipped": []})
+    monkeypatch.setattr(F, "stranded_branches", lambda repo, now=None: [])
+    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(r), "--execute", "--pull"])
+    F.main()
+    assert called == [], "unregistered root must never route into gitsync as knowledge"

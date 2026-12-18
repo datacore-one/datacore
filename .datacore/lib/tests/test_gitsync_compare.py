@@ -276,3 +276,164 @@ def test_review4_a_broken_registry_still_compares_the_spaces(root, tmp_path, mon
     monkeypatch.setattr(C.G, "registry", lambda root: 1 / 0)
     doc, out = C.run(r)
     assert [Path(s["space"]).name for s in doc["spaces"]] == ["2-space"]
+
+
+def _code_env(tmp_path, monkeypatch):
+    """A Data root (itself a code repo) with one code module and one manual code module."""
+    root_origin, root_repo = make_origin(tmp_path / "root-src", name="core", files={
+        "README.md": "core\n",
+        ".datacore/registry/repositories.yaml": (
+            "repositories:\n"
+            "  '<root>':\n    category: code\n    repo: core\n"
+            "  .datacore/modules/mod:\n    category: code\n    repo: mod\n"
+            "  .datacore/modules/hand:\n    category: code\n    repo: hand\n"
+        ),
+    })
+    r = tmp_path / "Data"
+    root_repo.rename(r)
+    mod_origin, mod_repo = make_origin(tmp_path / "mod-src", name="mod", files={"app.py": "v1\n"})
+    mod = r / ".datacore" / "modules" / "mod"
+    mod.parent.mkdir(parents=True, exist_ok=True)
+    mod_repo.rename(mod)
+    _, hand_repo = make_origin(tmp_path / "hand-src", name="hand", files={
+        "app.py": "v1\n", ".datacore/sync-phase": "manual\n",
+    })
+    hand = r / ".datacore" / "modules" / "hand"
+    hand_repo.rename(hand)
+    monkeypatch.setenv("DATACORE_ROOT", str(r))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "cat > /dev/null")
+    return r, root_origin, mod, mod_origin
+
+
+def test_code_repos_finds_root_and_modules_and_skips_by_hand(tmp_path, monkeypatch):
+    r, _, mod, _ = _code_env(tmp_path, monkeypatch)
+    assert C.code_repos(r) == [r, mod]
+    assert C.code_repos(r, only=("mod",)) == [mod]
+
+
+def test_compare_code_takes_clean_pull_without_touching_live_repo(tmp_path, monkeypatch):
+    r, _, mod, mod_origin = _code_env(tmp_path, monkeypatch)
+    push_change(mod_origin, tmp_path / "other", "app.py", "v2\n")
+    git(mod, "fetch", "-q", "origin")
+    before_head, before_remote = git(mod, "rev-parse", "HEAD"), git(mod_origin, "rev-parse", "main")
+    work = tmp_path / "group-writable-work"
+    work.mkdir(mode=0o775)
+    work.chmod(0o775)  # simulates Ubuntu umask 0002 on ~/.datacore/state/gitsync-compare
+    out = C.compare_code(mod, work)
+    assert out["unexplained"] == [] and out["differences"] == [], out
+    assert out["new"]["state"] == "synced", out
+    assert git(mod, "rev-parse", "HEAD") == before_head and git(mod_origin, "rev-parse", "main") == before_remote
+
+
+def test_compare_code_explains_old_fleet_sync_pushing_uncommitted_edits(tmp_path, monkeypatch):
+    r, _, mod, _ = _code_env(tmp_path, monkeypatch)
+    write(mod, "draft.py", "local work\n")
+    out = C.compare_code(mod, tmp_path / "work")
+    assert out["unexplained"] == [], out
+    assert any(d["path"] == "draft.py" and d["class"] == "code-never-pushes" for d in out["differences"]), out
+
+
+def test_compare_code_flags_new_door_push_or_missed_pull_as_unexplained(tmp_path, monkeypatch):
+    r, _, mod, mod_origin = _code_env(tmp_path, monkeypatch)
+    push_change(mod_origin, tmp_path / "other", "app.py", "v2\n")
+    git(mod, "fetch", "-q", "origin")
+    # Case 1: new door fails to pull a clean incoming commit that old took
+    monkeypatch.setattr(C, "new_code_door", lambda copy, state: C.G.result(copy, "current"))
+    out_missed = C.compare_code(mod, tmp_path / "work1")
+    assert out_missed["unexplained"], out_missed
+
+    # Case 2: new door pushes to origin on a code repo
+    def rogue_push(copy, state):
+        git(copy, "merge", "--ff-only", "origin/main")
+        write(copy, "rogue.py", "oops\n")
+        git(copy, "add", "rogue.py")
+        git(copy, "commit", "-q", "-m", "rogue")
+        git(copy, "push", "-q", "origin", "main")
+        return C.G.result(copy, "synced")
+    monkeypatch.setattr(C, "new_code_door", rogue_push)
+    out_pushed = C.compare_code(mod, tmp_path / "work2")
+    assert any(d["path"] == "rogue.py" for d in out_pushed["unexplained"]), out_pushed
+
+
+def test_daily_compares_code_repos_and_trips_off_switch_on_unexplained_code_diff(tmp_path, monkeypatch):
+    r, _, mod, _ = _code_env(tmp_path, monkeypatch)
+    st = tmp_path / "state"
+    monkeypatch.setenv("DATACORE_STATE", str(st))
+    monkeypatch.setattr(C, "compare_code", lambda repo, work: {
+        "space": str(repo), "category": "code", "differences": [{"path": "x", "class": None}],
+        "unexplained": [{"path": "x", "class": None}],
+    })
+    assert C.daily(r) == 1
+    assert (st / "gitsync-off").exists()
+
+
+def test_private_resolves_symlinked_tmpdir(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    import file_utils
+    real_tmp = tmp_path / "real_tmp"
+    real_tmp.mkdir(mode=0o700)
+    link_tmp = tmp_path / "link_tmp"
+    link_tmp.symlink_to(real_tmp)
+    monkeypatch.setenv("TMPDIR", str(link_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    with C.private(off=False):
+        st = Path(os.environ["DATACORE_STATE"])
+        assert st == st.resolve() and st.parent == real_tmp.resolve()
+        file_utils.private_state_directory("sync")
+
+
+def test_compare_code_flags_clobbered_edit_local_commit_crash_and_extra_ref(tmp_path, monkeypatch):
+    r, _, mod, _ = _code_env(tmp_path, monkeypatch)
+    write(mod, "draft.py", "keep me\n")
+
+    # A: clobbers/deletes uncommitted edit
+    def clobber(copy, state):
+        (copy / "draft.py").unlink()
+        return C.G.result(copy, "current")
+    monkeypatch.setattr(C, "new_code_door", clobber)
+    out_a = C.compare_code(mod, tmp_path / "wA")
+    assert any(d["path"] == "draft.py" for d in out_a["unexplained"]), out_a
+
+    # B: makes an unauthorized local commit without pushing
+    def local_commit(copy, state):
+        git(copy, "add", "draft.py")
+        git(copy, "commit", "-q", "-m", "unauthorized")
+        return C.G.result(copy, "synced")
+    monkeypatch.setattr(C, "new_code_door", local_commit)
+    out_b = C.compare_code(mod, tmp_path / "wB")
+    assert out_b["unexplained"], out_b
+
+    # C: crashes on an up-to-date repo (including deceptive "in progress" text)
+    monkeypatch.setattr(C, "new_code_door", lambda copy, state: C.G.result(copy, "blocked", "crashed: RuntimeError: merge in progress"))
+    out_c = C.compare_code(mod, tmp_path / "wC")
+    assert out_c["unexplained"], out_c
+
+    # D: pushes an extra branch to origin
+    def push_side(copy, state):
+        git(copy, "push", "-q", "origin", "HEAD:refs/heads/rogue")
+        return C.G.result(copy, "current")
+    monkeypatch.setattr(C, "new_code_door", push_side)
+    out_d = C.compare_code(mod, tmp_path / "wD")
+    assert out_d["unexplained"], out_d
+
+
+def test_compare_code_rejects_false_safe_pull_block(tmp_path, monkeypatch):
+    r, _, mod, mod_origin = _code_env(tmp_path, monkeypatch)
+    push_change(mod_origin, tmp_path / "other", "app.py", "v2\n")
+    git(mod, "fetch", "-q", "origin")
+    # Clean repo, yet new door falsely claims uncommitted overlap -> must be UNEXPLAINED
+    monkeypatch.setattr(C, "new_code_door", lambda copy, state: C.G.result(copy, "blocked", "the update changes uncommitted files: app.py"))
+    out = C.compare_code(mod, tmp_path / "work")
+    assert out["unexplained"], out
+
+
+def test_compare_code_explains_real_safe_pull_block_on_overlapping_edit(tmp_path, monkeypatch):
+    r, _, mod, mod_origin = _code_env(tmp_path, monkeypatch)
+    push_change(mod_origin, tmp_path / "other", "app.py", "v2\n")
+    git(mod, "fetch", "-q", "origin")
+    write(mod, "app.py", "local conflicting edit\n")
+    out = C.compare_code(mod, tmp_path / "work")
+    assert out["unexplained"] == [], out
+    assert out["new"]["state"] == "blocked", out
+    assert "uncommitted files" in out["new"]["why"], out
