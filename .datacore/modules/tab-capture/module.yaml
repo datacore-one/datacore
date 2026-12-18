@@ -1,9 +1,10 @@
 manifest_version: 2
 name: tab-capture
-version: "0.1.0"
+version: "0.2.1"
 description: |
   Browser tab capture to GTD inbox — one-click capture of all open tabs
   into inbox.org as TODO entries via Chromium Native Messaging.
+  Cmd+D saves the current page; Cmd+Shift+D saves it with a note.
   Works with Brave, Chrome, and Chromium.
 
   Tagline: "Tabs are tasks. Capture them."
@@ -26,6 +27,7 @@ use_cases:
   - "Capture all browser tabs to inbox"
   - "Process open tabs as GTD items"
   - "Clear tab clutter into actionable tasks"
+  - "Bookmark the current page to inbox with Cmd+D, or with a note via Cmd+Shift+D"
 
 triggers:
   - "capture tabs"

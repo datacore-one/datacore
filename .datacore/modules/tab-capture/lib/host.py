@@ -16,6 +16,12 @@ from datetime import date
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(SCRIPT_DIR, "config.json")
+# One line per call, so "the shortcut did nothing" can be told apart from
+# "the host refused". Git-ignored; never holds page addresses.
+# Only the process Brave starts logs (set under __main__): tests that import
+# this module and call main() must not write the real log.
+LOGGING = False
+LOG_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "..", "..", "state", "tab-capture", "host.log"))
 
 DEFAULT_CONFIG = {
     "inbox_path": "~/Data/0-personal/org/inbox.org",
@@ -72,8 +78,18 @@ def is_filtered(url, prefixes):
     return any(url.startswith(p) for p in prefixes)
 
 
-def format_entry(tab, today_str):
-    """Format a tab as an org-mode TODO entry."""
+def format_note(note):
+    """A note/instruction as org body lines.
+
+    A line starting with "*" would become a heading of its own and take the
+    rest of the inbox with it, so such lines get a leading space.
+    """
+    lines = [l.rstrip() for l in note.strip().splitlines()]
+    return [(" " + l if l.startswith("*") else l) for l in lines]
+
+
+def format_entry(tab, today_str, note=""):
+    """Format a tab as an org-mode TODO entry, with an optional note as body."""
     title = tab.get("title", "").strip() or tab["url"]
     if len(title) > 120:
         title = title[:117] + "..."
@@ -85,6 +101,8 @@ def format_entry(tab, today_str):
         f":CAPTURED: [{today_str}]",
         ":END:",
     ]
+    if note.strip():
+        lines += format_note(note)
     return "\n".join(lines)
 
 
@@ -126,24 +144,7 @@ def capture_tabs(tabs, config):
     if not tabs:
         return {"success": True, "count": 0, "duplicates_skipped": 0}
 
-    # Ensure inbox.org exists
-    inbox_dir = os.path.dirname(inbox_path)
-    if inbox_dir and not os.path.exists(inbox_dir):
-        os.makedirs(inbox_dir, exist_ok=True)
-
-    if not os.path.exists(inbox_path):
-        with open(inbox_path, "w") as f:
-            f.write(INBOX_HEADER)
-
-    # Optimistic read-modify-write: read, build the new inbox, then swap it in
-    # only if the file still holds exactly what was read. Anything else wrote
-    # meanwhile (the task adapter, a sync pull, another host) -> read again.
-    # Writing into the handle we read from was the MEM-32 loss: the adapter
-    # replaces inbox.org by atomic rename, so a write through an old handle
-    # lands in the orphaned file and the tab capture vanishes.
-    for _ in range(5):
-        with open(inbox_path, "r") as f:
-            content = f.read()
+    def build(content):
         existing_sources = extract_sources(content)
 
         # One entry per page: already in the inbox, or open in two tabs
@@ -153,15 +154,83 @@ def capture_tabs(tabs, config):
             if t["url"] not in seen:
                 seen.add(t["url"])
                 new_tabs.append(t)
-        duplicates_skipped = len(tabs) - len(new_tabs)
         result = {"success": True, "count": len(new_tabs),
-                  "duplicates_skipped": duplicates_skipped}
+                  "duplicates_skipped": len(tabs) - len(new_tabs)}
         if not new_tabs:
-            return result
+            return None, result
         entries = "\n".join(format_entry(t, today_str) for t in new_tabs)
-        if swap_if_unchanged(inbox_path, content, insert_under_inbox(content, entries)):
+        return insert_under_inbox(content, entries), result
+
+    return update_inbox(inbox_path, build)
+
+
+def ensure_inbox(inbox_path):
+    inbox_dir = os.path.dirname(inbox_path)
+    if inbox_dir and not os.path.exists(inbox_dir):
+        os.makedirs(inbox_dir, exist_ok=True)
+    if not os.path.exists(inbox_path):
+        with open(inbox_path, "w") as f:
+            f.write(INBOX_HEADER)
+
+
+def update_inbox(inbox_path, build):
+    """Optimistic read-modify-write of inbox.org.
+
+    `build(content)` returns (new_content or None, result). The new inbox is
+    swapped in only if the file still holds exactly what was read; anything
+    else that wrote meanwhile (the task adapter, a sync pull, another host)
+    means read again. Writing into the handle we read from was the MEM-32
+    loss: the adapter replaces inbox.org by atomic rename, so a write through
+    an old handle lands in the orphaned file and the capture vanishes.
+    """
+    ensure_inbox(inbox_path)
+    for _ in range(5):
+        with open(inbox_path, "r") as f:
+            content = f.read()
+        new, result = build(content)
+        if new is None:
+            return result
+        if swap_if_unchanged(inbox_path, content, new):
             return result
     return {"success": False, "error": "inbox.org kept changing while saving; nothing written, try again"}
+
+
+def add_note_to_entry(content, url, note):
+    """Append `note` to the body of the entry whose :SOURCE: is `url`."""
+    lines = content.split("\n")
+    src = next(i for i, l in enumerate(lines) if l.strip() == f":SOURCE: {url}")
+    end = next((i for i in range(src + 1, len(lines)) if re.match(r"^\*+ ", lines[i])), len(lines))
+    while end > src + 1 and lines[end - 1].strip() == "":
+        end -= 1
+    return "\n".join(lines[:end] + format_note(note) + lines[end:])
+
+
+def bookmark_tab(tab, note, config):
+    """Save one page (the Cmd+D / Cmd+Shift+D shortcuts) with an optional note.
+
+    status: saved | duplicate (already in the inbox, nothing to add) |
+    note_added (already in the inbox; the note went into that entry) |
+    filtered (an internal browser page, refused).
+    """
+    url = (tab.get("url") or "").strip()
+    prefixes = list(dict.fromkeys(
+        config.get("filtered_prefixes", []) + DEFAULT_CONFIG["filtered_prefixes"]))
+    if not url or is_filtered(url, prefixes):
+        return {"success": False, "status": "filtered",
+                "error": "This page cannot be saved (internal browser page)"}
+    tab = {"title": tab.get("title") or url, "url": url}
+    today_str = date.today().strftime("%Y-%m-%d %a")
+    note = note or ""
+
+    def build(content):
+        if url in extract_sources(content):
+            if not note.strip():
+                return None, {"success": True, "status": "duplicate"}
+            return add_note_to_entry(content, url, note), {"success": True, "status": "note_added"}
+        return (insert_under_inbox(content, format_entry(tab, today_str, note)),
+                {"success": True, "status": "saved"})
+
+    return update_inbox(os.path.expanduser(config["inbox_path"]), build)
 
 
 def swap_if_unchanged(path, expected, new):
@@ -209,12 +278,30 @@ def _swap_flock(path, expected, new):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def log_call(action, result):
+    """Append one line about this call; logging never breaks a save."""
+    if not LOGGING:
+        return
+    try:
+        from datetime import datetime
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        detail = result.get("status") or f"count={result.get('count')}"
+        error = f" error={result['error']}" if result.get("error") else ""
+        with open(LOG_PATH, "a") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} {action} "
+                    f"success={result.get('success')} {detail}{error}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
     config = load_config()
     msg = read_message()
 
     if msg is None:
-        send_message({"success": False, "error": "No message received"})
+        result = {"success": False, "error": "No message received"}
+        log_call("none", result)
+        send_message(result)
         return
 
     action = msg.get("action", "")
@@ -228,10 +315,23 @@ def main():
             result = {"success": False, "count": 0,
                       "error": f"could not save to {config.get('inbox_path', 'the inbox')}: "
                                f"{type(exc).__name__}: {exc}"}
+        log_call(action, result)
+        send_message(result)
+    elif action == "bookmark":
+        try:
+            result = bookmark_tab(msg.get("tab") or {}, msg.get("note", ""), config)
+        except Exception as exc:  # noqa: BLE001 — every failure must reach the extension
+            result = {"success": False, "status": "error",
+                      "error": f"could not save to {config.get('inbox_path', 'the inbox')}: "
+                               f"{type(exc).__name__}: {exc}"}
+        log_call(action, result)
         send_message(result)
     else:
-        send_message({"success": False, "error": f"Unknown action: {action}"})
+        result = {"success": False, "error": f"Unknown action: {action}"}
+        log_call(action or "unknown", result)
+        send_message(result)
 
 
 if __name__ == "__main__":
+    LOGGING = True
     main()
