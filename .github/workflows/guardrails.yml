@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest ruff pyyaml python-dateutil cryptography
+        run: python -m pip install --upgrade pip pytest ruff pyyaml python-dateutil cryptography org-workspace
       - name: Lint and complexity check on core algos and policy packages
         run: >
           ruff check --select E,F,C901 --line-length 140
