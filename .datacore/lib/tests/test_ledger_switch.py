@@ -596,17 +596,18 @@ def test_hermes_cannot_file_an_already_approved_delegation(tmp_path, monkeypatch
 def test_the_cycle_never_sets_aside_a_live_writer_and_holds_the_repository_lock(tmp_path, monkeypatch):
     """S2: a writer appending during the cycle had its lines set aside; three syncers could overlap."""
     import contextlib
-    import ledger_transport
     space, origin, g = bare_and_clone(tmp_path)
     L.Ledger(space, "mac@mac").add("Committed by the cycle", state="NEXT")
     L.Ledger(space, "miles@dayshift").add("Appended during the cycle", state="NEXT")
     held = []
 
+    # Since 2026-12-13 the cycle takes the one sync lock per repository
+    # (gitsync.lock, through taskledger._repo_lock), not ledger_transport's.
     @contextlib.contextmanager
-    def lock(path):
+    def lock(path, wait=120.0):
         held.append(str(path))
         yield
-    monkeypatch.setattr(ledger_transport, "_repo_lock", lock)
+    monkeypatch.setattr(L, "_repo_lock", lock)
     monkeypatch.setattr(L, "changed_writers", lambda repo: ["mac@mac"])  # miles appends after the list was taken
     out = L.cycle(space)
     assert held == [str(space)] and not out["refused"]

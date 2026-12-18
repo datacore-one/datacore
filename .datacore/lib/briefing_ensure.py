@@ -27,7 +27,15 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("DATACORE_ROOT", str(Path.home() / "Data")))
 LIB = ROOT / ".datacore" / "lib"
-APP_DEV = ROOT / "2-datacore" / "2-projects" / "datacore-app"
+def _app_dev() -> Path:
+    """The datacore-app checkout: DATACORE_APP_DIR, else the one under any space's 2-projects."""
+    if os.environ.get("DATACORE_APP_DIR"):
+        return Path(os.environ["DATACORE_APP_DIR"]).expanduser()
+    found = sorted(ROOT.glob("*/2-projects/datacore-app"))
+    return found[0] if found else ROOT / "datacore-app"
+
+
+APP_DEV = _app_dev()
 APP_MAIN = ROOT / ".datacore" / "worktrees" / "app-main"
 BRIEFINGS = Path.home() / ".datacore" / "cos" / "briefings"
 COS_JOURNAL = ROOT / ".datacore" / "modules" / "chief-of-staff" / "server" / "lib" / "cos_journal.py"

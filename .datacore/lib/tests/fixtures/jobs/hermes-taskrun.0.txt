@@ -1,0 +1,11 @@
+# fixture for hermes-taskrun artifact[0]
+# producer artifact: ~/.datacore/state/taskrun.log on hermes
+# harvested: 2026-12-18
+# regex under test: "stopped": (null|"another run of |"paused by the owner|"the morning briefing is running)
+# represents: SUCCESS
+# ---
+{
+ "released": [],
+ "stopped": null,
+ "finished": "2026-12-18T14:30:13+00:00"
+}

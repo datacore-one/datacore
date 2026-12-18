@@ -1066,7 +1066,10 @@ def _converge_locked(space: Path, *, publish: bool = True) -> Result:
                                   "--", *deleted_by_origin)
                 tracked_here = set(here.splitlines())
                 for path in deleted_by_origin:
-                    if path not in tracked_here:
+                    # A path untracked like origin just above is also "not
+                    # tracked here": restoring it would put the index entry
+                    # back and the merge would refuse again (2026-12-18).
+                    if path not in tracked_here and path not in untracked_like_origin:
                         _git(space, "restore", "--staged", "--", path)
         # NEVER autosave a submodule pointer. `add -A` stages a changed
         # gitlink, so an unattended converge would silently move `.datacore/dips`

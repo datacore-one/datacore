@@ -1022,7 +1022,9 @@ jobs:
   - name: hermes-taskrun
     machine: hermes
     schedule: "*/15 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer tris@tris --all-in ~/Data --limit 2 --require-controls"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --all-in ~/Data --limit 2 --require-controls"
+    # The writer comes from DATACORE_LEDGER_WRITER (taskrun's default); the live line is in the agent's helm values.
+    env: [DATACORE_LEDGER_WRITER]
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/taskrun.log"
@@ -1035,7 +1037,9 @@ jobs:
   - name: box-owner-controls
     machine: box
     schedule: "*/5 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/owner-controls.log -- python3 ~/Data/.datacore/lib/owner_controls.py publish --space ~/Data/8-firm"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/owner-controls.log -- python3 ~/Data/.datacore/lib/owner_controls.py publish --space \"$DATACORE_CONTROLS_SPACE\""
+    # The space every pod's runner syncs; the live line is in the agent's helm values.
+    env: [DATACORE_CONTROLS_SPACE]
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/owner-controls.log"
@@ -1046,7 +1050,9 @@ jobs:
   - name: box-taskrun
     machine: box
     schedule: "5,20,35,50 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --writer winston@winston --all-in ~/Data --limit 2 --require-controls"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/taskrun.log -- python3 ~/Data/.datacore/lib/taskrun.py run --executor hermes --all-in ~/Data --limit 2 --require-controls"
+    # The writer comes from DATACORE_LEDGER_WRITER (taskrun's default); the live line is in the agent's helm values.
+    env: [DATACORE_LEDGER_WRITER]
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/taskrun.log"
