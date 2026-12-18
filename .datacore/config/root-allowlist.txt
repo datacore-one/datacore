@@ -3,9 +3,8 @@
 # Only files matching one of these patterns may be tracked at the repository root.
 # Directories are governed separately: .datacore/, .github/, .plur/ are always allowed.
 #
-# This file is the single source of truth. Both consumers read it:
+# This file is the single source of truth. Its consumer:
 #   - .datacore/hooks/pre-commit  (local enforcement)
-#   - .github/workflows/validate-boundaries.yml  (CI enforcement)
 #
 # Format: one ERE pattern fragment per line (no surrounding slashes or anchors).
 # Lines starting with '#' and blank lines are ignored.
