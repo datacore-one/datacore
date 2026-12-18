@@ -35,23 +35,12 @@ import _ledger_drill  # noqa: E402
 
 @pytest.fixture
 def sandbox(tmp_path_factory, monkeypatch):
-    """A sandbox copy of a real Phase-1 space, whose baseline cycle is clean.
-
-    Fails (never skips) when the live space changed during the eval: that would
-    mean the eval wrote where it must only read.
-    """
-    d = _ledger_drill
-    live = d.live_space()
-    before = d.source_digest(live)
+    """Current-ledger fixture; no real task, private layer or event is copied."""
     root = Path(os.path.realpath(tmp_path_factory.mktemp("ledger-drill")))
-    space = d.copy_space(live, root)
-    monkeypatch.setenv("DATACORE_ACTOR", d.HUMAN)
+    monkeypatch.setenv("DATACORE_ACTOR", _ledger_drill.HUMAN)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITER", _ledger_drill.HUMAN + "@fixture")
     monkeypatch.setenv("DATACORE_ROOT", str(root))
-    baseline = d.cycle(space)
-    if baseline.stopped:
-        pytest.fail(f"SETUP: the unmodified sandbox copy does not cycle cleanly ({baseline.reason}); "
-                    "this is not a gesture result")
-    yield space
-    after = d.source_digest(live)
-    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-    assert not changed, f"LIVE SPACE CHANGED during the eval: {changed}"
+    space = _ledger_drill.seed_space(root)
+    baseline = _ledger_drill.cycle(space)
+    assert not baseline.stopped, f"Unedited current-ledger fixture failed: {baseline.reason}"
+    return space

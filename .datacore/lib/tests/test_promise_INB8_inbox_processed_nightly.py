@@ -134,7 +134,8 @@ def _marked(data: Path, name: str, kind: str = "team") -> None:
         f"space:\n  name: {name}\n  type: {kind}\n", encoding="utf-8")
 
 
-def test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended(tmp_path, monkeypatch):
+@pytest.mark.parametrize("process", [True, False], ids=["routes-and-marks", "rejects-no-op"])
+def test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended(tmp_path, monkeypatch, process):
     if not (COS_TESTS / "_inbox_job_harness.py").is_file():
         pytest.fail("cannot run the inbox job in its sandbox: the chief-of-staff module "
                     "(its tests/_inbox_job_harness.py) is not installed", pytrace=False)
@@ -154,14 +155,18 @@ def test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended(tm
     monkeypatch.setenv("DATACORE_ROOT", str(data))
     vault_inbox = H.inbox("A capture in a held space")
     run = H.run_inbox_job(tmp_path, {
-        "personal": {"inbox.org": H.inbox("Book the dentist appointment", done=("Pay the electricity bill",)),
+        "personal": {"inbox.org": H.inbox("Book the dentist appointment", "Choose a subscription",
+                                         done=("Pay the electricity bill",)),
                      "next_actions.org": H.next_actions()},
         "research-lab": {"inbox.org": H.inbox("Draft the grant outline"),
                          "next_actions.org": H.next_actions()},
         "archive-only": {"inbox.org": H.inbox(done=("Submit the expense report",)),
                          "next_actions.org": H.next_actions()},
         "vault": {"inbox.org": vault_inbox, "next_actions.org": H.next_actions()},
-    }, timeout=120)
+    }, plan={"personal": [{"op": "route", "heading": "Book the dentist appointment"},
+                           {"op": "mark", "heading": "Choose a subscription", "prefix": "[NEEDS_REVIEW] "}],
+             "research-lab": [{"op": "route", "heading": "Draft the grant outline"}]} if process else {},
+       timeout=120)
 
     # A space whose inbox holds only finished entries needs no model run: the
     # promise is that finished entries LEAVE, which the job's deterministic tidy
@@ -184,11 +189,23 @@ def test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended(tm
     if run.read("vault", "inbox.org") != vault_inbox:
         problems.append("the held space's inbox was changed")
     for p in run.prompts:
-        if "process-inbox" not in p["prompt"]:
-            problems.append(f"the prompt for {p['space']} does not run /process-inbox")
         if not UNATTENDED.search(p["prompt"]):
             problems.append(f"the prompt for {p['space']} never says nobody is present "
                             f"(nightshift mode), so the command's unattended rules do not apply")
+    if process:
+        for space, title in (("personal", "Book the dentist appointment"),
+                             ("research-lab", "Draft the grant outline")):
+            if title in run.read(space, "inbox.org") or title not in run.read(space, "next_actions.org"):
+                problems.append(f"{space}: the routed capture did not reach its own task file")
+        if "[NEEDS_REVIEW] Choose a subscription" not in run.read("personal", "inbox.org"):
+            problems.append("the undecidable capture lost its individual review marker")
+    else:
+        for space in expected:
+            if not any(f"({space}) failed:" in alert and "moved none" in alert
+                       for alert in run.alerts):
+                problems.append(f"{space}: no-op was not alerted as failed")
+        if "those inboxes were not processed" not in run.stdout:
+            problems.append("the run did not report its unprocessed inboxes")
     assert not problems, ("the nightly inbox job does not process every inbox as promised:\n  - "
                           + "\n  - ".join(problems) + f"\n(job exit {run.rc}; stdout tail: "
                           f"{run.stdout[-300:]!r})")
@@ -200,27 +217,17 @@ _JOB_RE = re.compile(r'"job"\s*:\s*"inbox"')
 
 
 def _last_inbox_run(system: Path) -> datetime | None:
-    """The newest completed inbox-job run the ledger recorded (UTC), or None."""
+    """Latest successful completion from the current real task-ledger log."""
+    import taskledger
     newest = None
-    # Job records are routine measurements: since the ledger split them out
-    # (e6c0928, 2026-09-27) they live in .datacore/telemetry/, not events/.
-    logs = [*sorted((system / ".datacore" / "events").glob("*.jsonl")),
-            *sorted((system / ".datacore" / "telemetry").glob("*.jsonl"))]
-    for log in logs:
-        with log.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if not _JOB_RE.search(line) or "cos.job" not in line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                pl = ev.get("payload") or {}
-                if ev.get("type") != "metric.attest" or pl.get("job") != "inbox" or pl.get("status") != "ok":
-                    continue
-                ms = int(str(ev.get("hlc", "0")).split(".")[0] or 0)
-                at = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
-                newest = at if newest is None or at > newest else newest
+    for event in taskledger.log_entries(system):
+        data = event.get("data") or {}
+        if (event.get("type") != "metric.attest" or data.get("metric") != "cos.job"
+                or data.get("job") != "inbox" or data.get("status") != "ok"):
+            continue
+        at = datetime.fromisoformat(event["at"])
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        newest = at if newest is None or at > newest else newest
     return newest
 
 
@@ -451,4 +458,27 @@ CASE = AgentCase(
 def test_the_processor_routes_each_entry_and_leaves_only_the_undecidable_one_marked():
     require_enabled()
     verdict = run_case(CASE)
+    assert verdict.passed, verdict.report()
+
+
+@pytest.mark.agent
+def test_actual_nightly_invocation_routes_the_entries(tmp_path):
+    """The nightly prompt itself must work; the deterministic transport cannot grade it."""
+    require_enabled()
+    from dataclasses import replace
+    sys.path.insert(0, str(COS_TESTS))
+    import _inbox_job_harness as H
+
+    fixture = tmp_path / "entries"
+    fixture.mkdir()
+    _build(fixture)
+    files = {p.name: p.read_text() for p in (fixture / SPACE / "org").glob("*.org")}
+    data = tmp_path / "invocation" / "Data"
+    _marked(data, SPACE, "personal")
+    (data / "install.yaml").write_text(f"roles:\n  personal: {SPACE}\n")
+    run = H.run_inbox_job(tmp_path / "invocation", {SPACE: files}, plan={})
+    prompts = [p["prompt"] for p in run.prompts if p["space"] == SPACE]
+    assert len(prompts) == 1, "nightly caller did not issue exactly one processing invocation"
+    prompt = prompts[0].replace(str(run.data), ".")
+    verdict = run_case(replace(CASE, name="inb8-actual-nightly-invocation", prompt=prompt))
     assert verdict.passed, verdict.report()

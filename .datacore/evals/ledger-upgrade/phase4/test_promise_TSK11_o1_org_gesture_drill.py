@@ -3,7 +3,7 @@
 Promise TSK-11; ledger upgrade Phase 4, eval O1, RE-STATED 2026-10-04 for owner
 decision 8 ("one door in": only inbox.org is written by hand; every other task
 file is a view of the ledger). Replays the 13 everyday Emacs and Obsidian
-gestures audit B (F3) tested, each on a fresh sandbox copy of a real Phase-1
+gestures audit B (F3) tested, each on a fresh disposable current task-ledger
 space, and requires:
 
   1. THE SPACE KEEPS GOING. Neither of the two cycles after the edit stops the

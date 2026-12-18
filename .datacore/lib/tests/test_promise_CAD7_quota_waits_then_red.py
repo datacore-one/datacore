@@ -43,20 +43,16 @@ def _root(tmp_path):
 
 
 def _events(sp, records):
-    d = sp / ".datacore" / "events"; d.mkdir(parents=True, exist_ok=True)
-    with (d / "tris.jsonl").open("w") as fh:
-        for i, (age_ms, payload) in enumerate(records):
-            fh.write(json.dumps({"seq": i, "hlc": f"{int(time.time() * 1000) - age_ms}.0000.tris", "actor": "tris",
-                                 "type": "metric.attest", "payload": payload, "prev": "", "hash": "h", "sig": "s"}) + "\n")
+    import taskledger
+    for age_ms, payload in records:
+        at = datetime.fromtimestamp(time.time() - age_ms / 1000, timezone.utc).isoformat()
+        taskledger.Log(sp, "tris" + "@fixture", clock=lambda at=at: at).write("metric.attest", payload)
+
 
 
 def _quota(age_ms):
     return (age_ms, {"metric": "cadence.run", "slug": SLUG, "phase": "end", "result": "quota", "reason": "usage limit"})
 
-
-@pytest.fixture(autouse=True)
-def _placeholder_signatures(monkeypatch):
-    monkeypatch.setattr(L, "_sig_ok", lambda e: e.sig == "s")
 
 
 def _where(root):
@@ -96,22 +92,15 @@ def test_the_runner_records_a_usage_limit_as_quota_not_failure(tmp_path, monkeyp
         {"ceilings": {"tris": 3}, "executors": {"tris": "hermes"}}))
     tpl = tmp_path / "tpl"; tpl.mkdir()
     (tpl / "geo-research.md").write_text("---\ncadence: geo-research\nevidence:\n  path: drafts/*-{date}.md\n---\nGo.\n")
-    written = []
-
-    class Log:
-        def __init__(self, *a, **k): pass
-        def append(self, t, payload): written.append(dict(payload))
-    import cadence_engine, executors, actor_identity, ledger.log
+    import cadence_engine, executors, actor_identity
     monkeypatch.setattr(cadence_engine, "TEMPLATES_DIR", tpl)
-    monkeypatch.setattr(ledger.log, "EventLog", Log)
-    monkeypatch.setattr(R, "key_ok", lambda actor: None)
     monkeypatch.setattr(R, "report", lambda *a, **k: "not published (eval)")
     monkeypatch.setattr(executors, "get_executor", lambda n: SimpleNamespace(run=lambda prompt, **kw: SimpleNamespace(
         text="", error="You've hit your usage limit. Your limit resets at 3pm (UTC).")))
     monkeypatch.setattr(actor_identity, "this_actor", lambda strict=True: "tris")
     monkeypatch.setattr(sys, "argv", ["cadence_run.py", SLUG, "--root", str(root)])
     code = R.main()
-    end = written[-1]
+    end = R.runs(sp, "tris")[-1]
     assert end["phase"] == "end" and end["result"] == "quota" and code == 4, end
     # and a quota stop is not a strike toward the three-failure trip
     tail = [{"slug": SLUG, "phase": "end", "result": r, "_at": datetime.now(timezone.utc)}

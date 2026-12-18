@@ -66,13 +66,11 @@ def upgraded(tmp_path_factory):
     for rel, body in LOCAL.items():
         (data / rel).parent.mkdir(parents=True, exist_ok=True)
         (data / rel).write_text(body)
-    events = inst.run("python3 -c 'import sys; sys.path.insert(0, \".datacore/lib\"); "
-                      "from ledger.log import EventLog; "
-                      "EventLog(\"0-personal\", \"fixture\", sign=False).append(\"item.create\", "
-                      "{\"id\": \"f1\", \"title\": \"fixture task\"})'")
+    events = inst.run('python3 .datacore/lib/taskledger.py --space 0-personal '
+                      '--writer fixture@fresh add "fixture task"')
     assert events.returncode == 0, events.stderr[-300:]
     before = {str(p.relative_to(data)): _digest(p) for p in
-              [data / r for r in LOCAL] + sorted((data / "0-personal/.datacore/events").glob("*.jsonl"))}
+              [data / r for r in LOCAL] + sorted((data / "0-personal/ledger").glob("*.jsonl"))}
     # upstream ships a release
     base = upstream.data / "CLAUDE.base.md"
     base.write_text(base.read_text() + "\nUPSTREAM-RELEASE-MARKER\n")
@@ -108,6 +106,8 @@ def test_local_settings_layers_and_history_are_intact(upgraded):
     changed = [rel for rel, d in before.items()
                if not (inst.data / rel).exists() or _digest(inst.data / rel) != d]
     assert changed == [], f"the upgrade changed or removed local state: {changed}"
+    checked = inst.run("python3 .datacore/lib/taskledger.py --space 0-personal check")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
 
 
 def test_composed_context_keeps_the_private_layer(upgraded):

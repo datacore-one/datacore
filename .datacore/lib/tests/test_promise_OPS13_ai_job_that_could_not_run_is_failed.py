@@ -77,6 +77,8 @@ BOX_JOBS = {
 #: Model jobs that do not go through cos_llm_call, and the eval that holds each to
 #: this promise. Reviewed by hand; the static test checks each file exists.
 COVERED_ELSEWHERE = {
+    "box-taskrun": "this file: test_taskrun_refusal_is_recorded_and_stops_work",
+    "hermes-taskrun": "this file: test_taskrun_refusal_is_recorded_and_stops_work",
     "nightshift-github-triage-report": "this file: test_the_github_triage_report_fails_when_the_model_cannot_run",
     "cadence-firm-cos-briefing": "modules/ventures/tests/test_promise_AGT4_login_limit_says_so_and_waits.py",
     "cadence-firm-cos-weekly-plan": "modules/ventures/tests/test_promise_AGT4_login_limit_says_so_and_waits.py",
@@ -92,6 +94,31 @@ COVERED_ELSEWHERE = {
     "box-ledger-claim": "lib/tests/test_claim_access_block.py",
     "mac-session-learning": "lib/tests/test_session_learning_sweep_refusal.py",
 }
+
+
+@pytest.mark.parametrize("writer", ["winston@box", "tris@hermes"])
+@pytest.mark.parametrize("reason", ["usage limit reached; reset tomorrow", "expired login; run /login"])
+def test_taskrun_refusal_is_recorded_and_stops_work(tmp_path, writer, reason):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _promise_live import Install
+
+    install = Install(tmp_path)
+    space = install.repo()
+    tid = install.add(space, assignee=writer.split("@")[0])
+    result = install.run_cli(space, reason, writer=writer, executor="hermes")
+    assert (install.home / "called").exists(), "refusal never reached the real external executor adapter"
+    task = install.state(space)[0][tid]
+    records = [e["data"] for e in install.records(space) if e["type"] == "run"]
+    assert task["state"] not in {"DONE", "REVIEW"}
+    assert result.returncode != 0, "taskrun CLI reported success after its external runtime refused"
+    if "login" in reason:
+        assert records[-1]["tasks"][0]["outcome"] == "failed", "expired login was not marked failed"
+    else:
+        assert records[-1]["stopped"] == "usage limit"
+    assert reason in json.dumps(records[-1]), "saved run omits the actionable refusal"
+    (install.home / "called").unlink()
+    install.run_cli(space, reason, writer=writer, executor="hermes")
+    assert not (install.home / "called").exists(), "refused work retried without a reset"
 
 #: Model jobs the static discovery below cannot see, because their runtime is chosen
 #: in Python at run time (an agent-runner table, the nightshift executor). Listed by

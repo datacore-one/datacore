@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import re
 import sys
+import json
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -74,9 +76,15 @@ _DOTENV = re.compile(r"load_dotenv|EnvironmentFile|open\([^)]*\.env['\"]")
 
 
 def _credential_vars() -> set[str]:
-    idx = yaml.safe_load((DATA / ".datacore" / "specs" / "credential-index.yaml").read_text()) or {}
+    # Ask the broker for metadata; never search stores or read credential values.
+    reply = subprocess.run(["creds", "list", "--format", "json"],
+                           capture_output=True, text=True, timeout=30)
+    assert reply.returncode == 0, "broker credential metadata unavailable; broker-only coverage not verified"
+    idx = json.loads(reply.stdout)
+    assert isinstance(idx, list), "broker metadata must be a credential list"
     out = set()
-    for c in idx.get("credentials") or []:
+    for c in idx:
+        out.update(v for v in [c.get("var_name"), *(c.get("vars") or [])] if v)
         for loc in c.get("locations") or []:
             if loc.get("var_name"):
                 out.add(loc["var_name"])

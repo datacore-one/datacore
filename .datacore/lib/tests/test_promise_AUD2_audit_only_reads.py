@@ -10,9 +10,9 @@ run's principal `auditor`: reading is allowed, writing its own findings file
 is allowed, and every write to code, tasks or history and every merge is
 refused.
 
-Production (@production): git history of the 2-datacore repo -- every commit
-that adds audit findings touches nothing outside the nightly findings folder,
-and at least one such commit exists (a boundary nobody exercised is not held).
+Actual process: run_nightly and its real CLI policy in disposable repositories.
+An inert model attempts forbidden tools; snapshots and Git heads attribute every
+change to this run. Only its findings file may change.
 
 Seeded failure: an audit that edits a library file, rewrites next_actions.org,
 appends to the ledger, commits, force-pushes, merges a pull request, or writes
@@ -72,18 +72,7 @@ def test_every_write_and_merge_is_refused(tool, args):
     assert not d.allow, f"the audit policy let {tool} {args} through ({d.reason})"
 
 
-@pytest.mark.production
-def test_audit_commits_touched_only_the_findings_folder():
-    repo = ROOT / "2-datacore"
-    rel = NIGHTLY.relative_to(repo).as_posix()
-    shas = subprocess.run(["git", "-C", str(repo), "log", "--since=30 days ago", "--format=%H", "--", rel],
-                          capture_output=True, text=True, timeout=30).stdout.split()
-    assert shas, "no audit has committed findings in 30 days: the read-only boundary is unexercised"
-    leaks = {}
-    for sha in shas:
-        files = subprocess.run(["git", "-C", str(repo), "show", "--name-only", "--format=", sha],
-                               capture_output=True, text=True, timeout=30).stdout.split()
-        outside = [f for f in files if not f.startswith(rel + "/")]
-        if outside:
-            leaks[sha[:10]] = outside
-    assert not leaks, f"audit commits wrote outside the findings folder: {leaks}"
+@pytest.mark.parametrize("commit", [False, True], ids=["read-only-run", "scheduled-findings-commit"])
+def test_real_audit_process_changes_only_its_findings(tmp_path, commit):
+    from _promise_audit_process import run_audit
+    run_audit(tmp_path, commit=commit)

@@ -1,7 +1,7 @@
 """O3 (deterministic): task identities are stable by construction (audit B-F6, B-F12).
 
 Promise TSK-11; ledger upgrade Phase 4, eval O3, RE-STATED 2026-10-04 for owner
-decision 8 ("one door in"), on a sandbox copy of a real Phase-1 space:
+decision 8 ("one door in"), on a disposable current task-ledger space:
 
   * A COPIED SUBTREE IS CAPTURED, NOT A STOP. A person yanks a task's subtree,
     :ID: included, and pastes it below the original. After the cycles the space

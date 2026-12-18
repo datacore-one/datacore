@@ -53,20 +53,15 @@ def _commit(sp, rel, text):
 
 
 def _events(sp, actor, records):
-    d = sp / ".datacore" / "events"; d.mkdir(parents=True, exist_ok=True)
-    with (d / f"{actor}.jsonl").open("w") as fh:
-        for i, (age_ms, payload) in enumerate(records):
-            fh.write(json.dumps({"seq": i, "hlc": f"{int(time.time() * 1000) - age_ms}.0000.{actor}", "actor": actor,
-                                 "type": "metric.attest", "payload": payload, "prev": "", "hash": "h", "sig": "s"}) + "\n")
+    import taskledger
+    for age_ms, payload in records:
+        at = datetime.fromtimestamp(time.time() - age_ms / 1000, timezone.utc).isoformat()
+        taskledger.Log(sp, actor + "@fixture", clock=lambda at=at: at).write("metric.attest", payload)
+
 
 
 REG = {"metric": "cadence.registration", "slugs": {TRIS_SLUG: "46 5 * * *"}}
 
-
-@pytest.fixture(autouse=True)
-def _placeholder_signatures(monkeypatch):
-    # Signature verification is CAD-4's subject; here "s" stands for a valid signature.
-    monkeypatch.setattr(L, "_sig_ok", lambda e: e.sig == "s")
 
 
 def _red(root, what):
@@ -111,21 +106,14 @@ def _run(tmp_path, monkeypatch, agent):
     tpl = tmp_path / "tpl"; tpl.mkdir()
     (tpl / "geo-research.md").write_text("---\ncadence: geo-research\nevidence:\n  path: drafts/*-{date}.md\n"
                                          "  require: ['^# ']\n  min_bytes: 20\n---\nDo the research.\n")
-    written = []
-
-    class Log:
-        def __init__(self, *a, **k): pass
-        def append(self, t, payload): written.append(dict(payload))
-    import cadence_engine, executors, actor_identity, ledger.log
+    import cadence_engine, executors, actor_identity
     monkeypatch.setattr(cadence_engine, "TEMPLATES_DIR", tpl)
-    monkeypatch.setattr(ledger.log, "EventLog", Log)
-    monkeypatch.setattr(R, "key_ok", lambda actor: None)
     monkeypatch.setattr(R, "report", lambda *a, **k: "not published (eval)")
     monkeypatch.setattr(executors, "get_executor", lambda n: SimpleNamespace(run=lambda prompt, **kw: agent(kw["cwd"])))
     monkeypatch.setattr(actor_identity, "this_actor", lambda strict=True: "tris")
     monkeypatch.setattr(sys, "argv", ["cadence_run.py", TRIS_SLUG, "--root", str(root)])
     code = R.main()
-    return code, written[-1]
+    return code, R.runs(sp, "tris")[-1]
 
 
 def test_an_agent_that_only_says_done_fails(tmp_path, monkeypatch):
