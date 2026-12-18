@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _msg_harness as H  # noqa: E402
 import test_agent_alert as A  # noqa: E402  (its sender run, env and fake broker)
 
-LIB = Path(__file__).resolve().parents[1]
+LIB = H.LIB
 GROUP = "-100200"
 
 
