@@ -134,30 +134,30 @@ def test_shell_ast_fails_closed_on_malformed_quoting() -> None:
 def test_root_anchored_space_isolation_solves_cd_lockout(tmp_path: Path) -> None:
     data = tmp_path / "Data"
     (data / "0-personal").mkdir(parents=True)
-    (data / "5-plur").mkdir(parents=True)
+    (data / "2-venture").mkdir(parents=True)
     rules = _sample_rules()
 
-    # Session started at Data root can still read 0-personal even if cwd drifted to 5-plur (ENG-2026-11-28-003)
+    # Session started at Data root can still read 0-personal even if cwd drifted to 2-venture (ENG-2026-11-28-003)
     d_root = pe.evaluate(
         pe.Action(
             tool="Read",
             path=str(data / "0-personal" / "inbox.org"),
             data_root=str(data),
             session_root=str(data),
-            cwd=str(data / "5-plur"),
+            cwd=str(data / "2-venture"),
         ),
         rules,
     )
     assert d_root.effect == "ALLOW"
 
-    # Session started INSIDE 5-plur cannot cross into 0-personal
+    # Session started INSIDE 2-venture cannot cross into 0-personal
     d_cross = pe.evaluate(
         pe.Action(
             tool="Read",
             path=str(data / "0-personal" / "inbox.org"),
             data_root=str(data),
-            session_root=str(data / "5-plur"),
-            cwd=str(data / "5-plur"),
+            session_root=str(data / "2-venture"),
+            cwd=str(data / "2-venture"),
         ),
         rules,
     )
@@ -243,6 +243,7 @@ def test_shell_ast_hardening_bypasses_blocked() -> None:
         "timeout 10 ssh prod-vault.example.internal ls",
         "env -u PATH ssh prod-vault.example.internal ls",
         'bash -c "ssh prod-vault.example.internal"',
+        'bash -ce "ssh prod-vault.example.internal"',
         'eval "curl https://prod-vault.example.internal/x"',
         "echo a |& ssh prod-vault.example.internal",
         "cat <(curl https://prod-vault.example.internal/a)",
@@ -266,7 +267,7 @@ def test_shell_ast_hardening_bypasses_blocked() -> None:
 def test_path_canonicalization_and_space_escape_hardening(tmp_path: Path) -> None:
     data = tmp_path / "Data"
     (data / "0-personal").mkdir(parents=True)
-    (data / "5-plur").mkdir(parents=True)
+    (data / "2-venture").mkdir(parents=True)
     rules = [
         pe.Rule(id="deny_etc", source="c", layer="guardrail", effect="DENY", tools=("Read",), path_globs=("/etc/**",)),
         pe.Rule(id="med_shallow", source="h", layer="guardrail", effect="ASK", tools=("Write",),
@@ -280,17 +281,17 @@ def test_path_canonicalization_and_space_escape_hardening(tmp_path: Path) -> Non
     # Single * must not cross /
     d_deep = pe.evaluate(pe.Action(tool="Write", path="/repo/medical-recommendations/nested/plan.md"), rules)
     assert d_deep.effect == "ALLOW"
-    # Relative path escape from 5-plur into 0-personal blocked
+    # Relative path escape from 2-venture into 0-personal blocked
     d_rel = pe.evaluate(
         pe.Action(tool="Read", path="../0-personal/secret.org", data_root=str(data),
-                  session_root=str(data / "5-plur"), cwd=str(data / "5-plur")),
+                  session_root=str(data / "2-venture"), cwd=str(data / "2-venture")),
         rules,
     )
     assert d_rel.effect == "DENY" and d_rel.rule_id == "iso"
     # Escape outside data_root from a space-scoped session blocked
     d_out = pe.evaluate(
         pe.Action(tool="Read", path="/var/tmp/outside.txt", data_root=str(data),
-                  session_root=str(data / "5-plur"), cwd=str(data / "5-plur")),
+                  session_root=str(data / "2-venture"), cwd=str(data / "2-venture")),
         rules,
     )
     assert d_out.effect == "DENY" and d_out.rule_id == "iso"

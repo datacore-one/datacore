@@ -7,7 +7,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Iterable
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_\-]{20,}={0,2}")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_\-]{8,}={0,2}")
 
 
 @dataclass(frozen=True)
@@ -29,9 +29,8 @@ class AhoCorasick:
 
     def __init__(self, patterns: Iterable[str]) -> None:
         self._nodes: list[_Node] = [_Node()]
-        for pat in patterns:
-            if pat:
-                self._insert(pat)
+        for pat in dict.fromkeys(p for p in patterns if p):
+            self._insert(pat)
         self._build_links()
 
     def _insert(self, pattern: str) -> None:
@@ -77,7 +76,7 @@ class AhoCorasick:
             return text
         merged: list[list[int]] = [[hits[0].start, hits[0].end]]
         for hit in hits[1:]:
-            if hit.start <= merged[-1][1]:
+            if hit.start < merged[-1][1]:
                 merged[-1][1] = max(merged[-1][1], hit.end)
             else:
                 merged.append([hit.start, hit.end])

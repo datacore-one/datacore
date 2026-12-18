@@ -28,13 +28,15 @@ class PriorityQueue:
     """Binary min-heap priority queue with deterministic lexicographic tie-breaking."""
 
     def __init__(self) -> None:
-        self._heap: list[tuple[tuple[int, int, float, float, str], ScheduledTask]] = []
+        self._heap: list[tuple[tuple[int, int, float, float, str], int, ScheduledTask]] = []
+        self._seq: int = 0
 
     def push(self, task: ScheduledTask) -> None:
-        heapq.heappush(self._heap, (task.sort_key(), task))
+        self._seq += 1
+        heapq.heappush(self._heap, (task.sort_key(), self._seq, task))
 
     def pop(self) -> ScheduledTask:
-        return heapq.heappop(self._heap)[1]
+        return heapq.heappop(self._heap)[2]
 
     def __len__(self) -> int:
         return len(self._heap)
@@ -45,6 +47,8 @@ def next_occurrence(spec: str, after: dt.datetime) -> dt.datetime:
     m = _SHORTHAND_RE.match(spec.strip())
     if m:
         n, unit = int(m.group(1)), m.group(2)
+        if n <= 0:
+            raise ValueError(f"repeater interval must be positive: {spec!r}")
         deltas = {"d": relativedelta(days=n), "w": relativedelta(weeks=n),
                   "m": relativedelta(months=n), "y": relativedelta(years=n)}
         return after + deltas[unit]

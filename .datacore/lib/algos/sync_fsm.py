@@ -43,7 +43,7 @@ class SyncDecision:
 _TRANSITIONS: dict[SyncState, tuple[SyncAction, str]] = {
     SyncState.CLEAN: (SyncAction.NOOP, "repository already converged"),
     SyncState.AHEAD: (SyncAction.PUSH, "local commits ahead of remote"),
-    SyncState.BEHIND: (SyncAction.FAST_FORWARD, "remote commits behind local"),
+    SyncState.BEHIND: (SyncAction.FAST_FORWARD, "local is behind remote"),
     SyncState.DIVERGED: (SyncAction.MERGE_AND_PUSH, "both local and remote advanced"),
     SyncState.DIRTY: (SyncAction.COMMIT_AND_SYNC, "uncommitted working-tree changes"),
     SyncState.CONFLICT: (SyncAction.HOLD_FOR_HUMAN, "unresolved conflict requires human review"),

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 _HEADING_RE = re.compile(r"^(\*+)\s+(.*)$")
 _PROP_RE = re.compile(r"^:([A-Za-z0-9_-]+):\s*(.*)$")
+_MISSING = "\x00__MISSING__"
 
 
 @dataclass(frozen=True)
@@ -60,12 +61,16 @@ def parse_org_nodes(text: str) -> dict[str, OrgNode]:
     return {n.node_id: n for n in nodes}
 
 
+def _clean(val: str) -> str:
+    return "" if val == _MISSING else val
+
+
 def _merge_scalar(nid: str, fname: str, b: str, o: str, t: str, conflicts: list[MergeConflict]) -> str:
     if o == t or t == b:
         return o
     if o == b:
         return t
-    conflicts.append(MergeConflict(node_id=nid, field=fname, base=b, ours=o, theirs=t))
+    conflicts.append(MergeConflict(node_id=nid, field=fname, base=_clean(b), ours=_clean(o), theirs=_clean(t)))
     return o
 
 
@@ -73,8 +78,8 @@ def _merge_props(nid: str, b: dict[str, str], o: dict[str, str], t: dict[str, st
     keys = list(dict.fromkeys([*b.keys(), *o.keys(), *t.keys()]))
     out: dict[str, str] = {}
     for k in keys:
-        val = _merge_scalar(nid, f"prop:{k}", b.get(k, ""), o.get(k, ""), t.get(k, ""), conflicts)
-        if val != "" or k in o or k in t:
+        val = _merge_scalar(nid, f"prop:{k}", b.get(k, _MISSING), o.get(k, _MISSING), t.get(k, _MISSING), conflicts)
+        if val != _MISSING:
             out[k] = val
     return out
 
@@ -140,8 +145,9 @@ def merge_org_trees(base: str, ours: str, theirs: str) -> tuple[str, list[MergeC
         if tn is None:
             rendered.extend(_merge_one_sided(nid, bn, on, "theirs", conflicts))
             continue
+        stars = _merge_scalar(nid, "stars", bn.stars, on.stars, tn.stars, conflicts)
         heading = _merge_scalar(nid, "heading", bn.heading, on.heading, tn.heading, conflicts)
         props = _merge_props(nid, bn.properties, on.properties, tn.properties, conflicts)
         body = _merge_body(nid, bn.body, on.body, tn.body, conflicts)
-        rendered.append(_render_node(OrgNode(nid, on.stars, heading, props, body)))
+        rendered.append(_render_node(OrgNode(nid, stars, heading, props, body)))
     return ("\n".join(rendered) + ("\n" if rendered else "")), conflicts

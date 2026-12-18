@@ -125,7 +125,7 @@ def _expand_nested(cmd: ShellCommand) -> list[ShellCommand]:
         return extract_commands(" ".join(cmd.args))
     if cmd.executable in SHELL_BINS:
         for i, arg in enumerate(cmd.args[:-1]):
-            if arg.startswith("-") and arg.endswith("c"):
+            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
                 return extract_commands(cmd.args[i + 1])
     return []
 

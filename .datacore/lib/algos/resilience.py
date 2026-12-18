@@ -24,7 +24,7 @@ class TokenBucket:
     def allow(self, cost: float = 1.0, *, now: float) -> bool:
         elapsed = max(0.0, now - self.updated_at)
         self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)
-        self.updated_at = now
+        self.updated_at = max(self.updated_at, now)
         if self.tokens < cost:
             return False
         self.tokens -= cost
@@ -39,7 +39,7 @@ def full_jitter_delay(
     rng: random.Random | None = None,
 ) -> float:
     """AWS Exponential Backoff with Full Jitter: uniform in `[0, min(cap, base * 2**attempt)]`."""
-    upper = min(cap, base * (2 ** max(0, attempt)))
+    upper = min(cap, base * (2 ** min(max(0, attempt), 60)))
     gen = rng if rng is not None else random
     return gen.uniform(0.0, upper)
 

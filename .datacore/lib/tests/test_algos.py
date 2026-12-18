@@ -112,6 +112,14 @@ def test_resilience_token_bucket_full_jitter_and_circuit_breaker() -> None:
     assert cb.allow(now=35.0) is True and cb.state is BreakerState.HALF_OPEN
     cb.record_success()
     assert cb.state is BreakerState.CLOSED
+    # Huge attempt must not raise OverflowError; out-of-order now must not rewind bucket
+    assert 0.0 <= full_jitter_delay(attempt=2000, cap=30.0) <= 30.0
+    assert bucket.allow(1.0, now=0.5) is False and bucket.updated_at == 1.5
+    # Zero/negative shorthand interval rejected
+    from algos.scheduler import next_occurrence
+    import datetime as dt
+    with pytest.raises(ValueError):
+        next_occurrence("+0d", dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
 
 
 def test_secrets_scan_aho_corasick_and_shannon_entropy() -> None:
@@ -169,6 +177,16 @@ def test_org_tree_3way_merge_clean_and_conflict() -> None:
     _, conflicts_aa = merge_org_trees("", add_o, add_t)
     assert len(conflicts_aa) == 1 and conflicts_aa[0].node_id == "t2"
 
+    # Property deletion on theirs must remove the property (not leave ':OWNER: ')
+    theirs_del_prop = "* TODO Task A\n:PROPERTIES:\n:ID: t1\n:END:\nline1\nline2\n"
+    merged_dp, conflicts_dp = merge_org_trees(base, base, theirs_del_prop)
+    assert not conflicts_dp and ":OWNER:" not in merged_dp
+
+    # Heading level (stars) change on theirs must be preserved
+    theirs_lvl = "** TODO Task A\n:PROPERTIES:\n:ID: t1\n:OWNER: alice\n:END:\nline1\nline2\n"
+    merged_lvl, conflicts_lvl = merge_org_trees(base, base, theirs_lvl)
+    assert not conflicts_lvl and merged_lvl.startswith("** TODO Task A")
+
 
 def test_slo_multi_window_burn_rate_and_ewma() -> None:
     from algos.slo import AlertSeverity, EWMA, evaluate_burn_rate
@@ -221,15 +239,20 @@ def test_capability_tokens_ed25519_and_hmac_replay_and_expiry() -> None:
     assert hclaims.actor == "owner"
     with pytest.raises(CapabilityError):
         verify_hmac(b"wrong-key", htok, expected_action="deploy", expected_scope="prod", now=1500.0)
-    # Malformed signed claims fail closed as CapabilityError
+    # Malformed signed claims (bool/NaN/non-string) fail closed as CapabilityError
     import base64
     import hashlib
     import hmac as _hmac
-    bad_payload = b'{"actor":"x","expires_at":true}'
-    bad_sig = _hmac.new(b"k", bad_payload, hashlib.sha256).digest()
-    bad_tok = f"hs256.{base64.urlsafe_b64encode(bad_payload).decode()}.{base64.urlsafe_b64encode(bad_sig).decode()}"
-    with pytest.raises(CapabilityError):
-        verify_hmac(b"k", bad_tok, expected_action="deploy", expected_scope="prod", now=1.0)
+    for bad_payload in (
+        b'{"actor":"x","action_hash":"a","scope":"s","nonce":"n","expires_at":true}',
+        b'{"actor":"x","action_hash":"a","scope":"s","nonce":"n","expires_at":NaN}',
+        b'{"actor":"x","action_hash":123,"scope":"s","nonce":"n","expires_at":9999.0}',
+        b'{"actor":"x","action_hash":"a","scope":"s","nonce":"","expires_at":9999.0}',
+    ):
+        bad_sig = _hmac.new(b"k", bad_payload, hashlib.sha256).digest()
+        bad_tok = f"hs256.{base64.urlsafe_b64encode(bad_payload).decode()}.{base64.urlsafe_b64encode(bad_sig).decode()}"
+        with pytest.raises(CapabilityError):
+            verify_hmac(b"k", bad_tok, expected_action="deploy", expected_scope="prod", now=1.0)
 
 
 def test_live_wiring_secret_redact_taskledger_and_gitsync(tmp_path: Path) -> None:

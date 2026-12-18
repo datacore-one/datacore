@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import re
 import sys
+from pathlib import Path
 from typing import Iterable
 
-from algos.secrets_scan import AhoCorasick, find_high_entropy_tokens
+_LIB_DIR = str(Path(__file__).resolve().parent)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+from algos.secrets_scan import AhoCorasick, find_high_entropy_tokens  # noqa: E402
 
 MARK = "[REDACTED]"
 

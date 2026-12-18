@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -80,8 +81,12 @@ def _decode_claims(payload: bytes) -> CapabilityClaims:
         claims = CapabilityClaims(**data)
     except Exception as exc:
         raise CapabilityError(f"malformed capability claims: {exc}") from exc
-    if not isinstance(claims.expires_at, (int, float)) or isinstance(claims.expires_at, bool):
-        raise CapabilityError("malformed capability claims: expires_at must be numeric")
+    str_fields = (claims.actor, claims.action_hash, claims.scope, claims.nonce)
+    if not all(isinstance(v, str) for v in str_fields) or not claims.nonce:
+        raise CapabilityError("malformed capability claims: string fields required")
+    exp = claims.expires_at
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp):
+        raise CapabilityError("malformed capability claims: expires_at must be finite numeric")
     return claims
 
 
