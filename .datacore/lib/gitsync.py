@@ -145,6 +145,35 @@ def ahead(repo, branch):
     return int(n or 0) if has_head(repo) else 0
 
 
+def behind(repo, branch):
+    ref = f"origin/{branch}"
+    if git(repo, "rev-parse", "--verify", "-q", ref).returncode != 0 or not has_head(repo):
+        return 0
+    return int(out(repo, "rev-list", "--count", f"HEAD..{ref}") or 0)
+
+
+def tree_oid(repo):
+    """Return Git's Merkle root tree OID for HEAD (empty string if unborn)."""
+    return out(repo, "rev-parse", "HEAD^{tree}") if has_head(repo) else ""
+
+
+def plan_sync(repo, branch, last_synced_tree_oid=""):
+    """Pure 6-state Sync FSM decision with O(1) Merkle tree-OID short-circuit."""
+    from algos.sync_fsm import SyncInput, decide_sync
+
+    entries = status(repo)
+    conflicted = any(xy in ("UU", "AA", "DD", "AU", "UA", "DU", "UD") for xy, _ in entries)
+    inp = SyncInput(
+        ahead=ahead(repo, branch),
+        behind=behind(repo, branch),
+        dirty=bool(entries),
+        conflicted=conflicted,
+        head_tree_oid=tree_oid(repo),
+        last_synced_tree_oid=last_synced_tree_oid,
+    )
+    return decide_sync(inp)
+
+
 def status(repo):
     """(xy, path) for every change, untracked files included; a rename gives its new path."""
     fields, rows = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.split("\0"), []

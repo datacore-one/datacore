@@ -256,6 +256,33 @@ def state_of(repo):
     return state, problems + more
 
 
+def tip_fingerprint(repo):
+    """Content-addressed SHA-256 fingerprint across all per-writer ledger file tips."""
+    from algos.hlc import tip_digest
+
+    ledger_dir = Path(repo) / DIR
+    if not ledger_dir.is_dir():
+        return tip_digest({})
+    tips = {}
+    for p in sorted(ledger_dir.glob("*.jsonl")):
+        raw = p.read_bytes()
+        tips[p.name] = hashlib.sha256(raw).hexdigest()
+    return tip_digest(tips)
+
+
+def state_with_snapshot(repo, snapshot=None):
+    """Return `(state, problems, snapshot)` reusing `snapshot` in O(1) when log tips match."""
+    import copy
+    from algos.hlc import Snapshot
+
+    digest = tip_fingerprint(repo)
+    if snapshot is not None and snapshot.digest == digest:
+        return copy.deepcopy(snapshot.state), [], snapshot
+    state, problems = state_of(repo)
+    snap = None if problems else Snapshot(digest=digest, offset=len(state), state=copy.deepcopy(state))
+    return state, problems, snap
+
+
 SHOWN_AS = {"title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent", "properties",
             "id", "created", "closed", "created_by", "holder", "worker"}
 

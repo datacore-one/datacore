@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import re
 import sys
+from typing import Iterable
+
+from algos.secrets_scan import AhoCorasick, find_high_entropy_tokens
 
 MARK = "[REDACTED]"
 
@@ -45,10 +48,22 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
-def redact(text: str) -> str:
-    """The text with every recognised secret value replaced by [REDACTED]."""
+def redact(
+    text: str,
+    known_secrets: Iterable[str] = (),
+    *,
+    redact_high_entropy: bool = False,
+) -> str:
+    """Mask recognised secret values, optional known literals (Aho-Corasick), and optional high-entropy tokens."""
+    secrets_list = [s for s in known_secrets if s]
+    if secrets_list:
+        text = AhoCorasick(secrets_list).redact(text, MARK)
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
+    if redact_high_entropy:
+        suspects = [t for t in find_high_entropy_tokens(text) if MARK not in t]
+        if suspects:
+            text = AhoCorasick(suspects).redact(text, MARK)
     return text
 
 
