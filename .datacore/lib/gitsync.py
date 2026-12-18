@@ -827,7 +827,9 @@ def switched(repo, root=None, cat=None):
     the switch is read."""
     repo, root = Path(repo), Path(root or os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
     cat = cat or (category(repo, root, registry(root)) if (repo / ".git").exists() else None)
-    owner = root if cat == "code" or repo == root else repo
+    if not cat:
+        return False
+    owner = root if cat == "code" else repo
     try:
         return (owner / MARKER).read_text().strip() == "gitsync" and not off_here().exists()
     except OSError:

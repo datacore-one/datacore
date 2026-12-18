@@ -1028,7 +1028,7 @@ def main() -> int:
         def on_door(r):  # a registry or marker that cannot be read sends the repository the old way (review 2)
             try:
                 cat = gitsync.category(r, root, gitsync.registry(root))
-                return cat or "knowledge" if gitsync.switched(r, root, cat) else None
+                return cat if cat and gitsync.switched(r, root, cat) else None
             except Exception:  # noqa: BLE001
                 return None
         cats = {r: on_door(r) for r in repos}
