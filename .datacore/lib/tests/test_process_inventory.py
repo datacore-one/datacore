@@ -45,12 +45,12 @@ TWICE = """\
 7 * * * * /home/agent/Data/.datacore/lib/job_verify_notify.sh --machine hub # datacore-job:hub-job-verify-hourly
 0 8 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine hub --alert telegram >> ~/.datacore/state/job_verify.log 2>&1 # datacore-job:job-verify-hub
 0 9 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine hub --alert telegram >> ~/.datacore/state/job_verify.log 2>&1
-0 8 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine worker --alert telegram >> ~/.datacore/state/job_verify.log 2>&1
+0 9 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine worker --alert telegram >> ~/.datacore/state/job_verify.log 2>&1
 """
 
 
 def test_a_command_scheduled_twice_at_the_same_time_is_named():
-    """Only the 08:00 pair: the same command at 09:00, the same script at 08:00 with other
+    """Only the 08:00 pair: the same command at 09:00, the same script at 09:00 with other
     arguments, and the hourly line are single."""
     assert P.twice(TWICE.splitlines()) == ["0 8 * * * job_verify.py --machine hub --alert telegram"]
 
