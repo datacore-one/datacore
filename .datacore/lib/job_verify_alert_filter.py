@@ -32,6 +32,10 @@ _BLOCK_START = "job '"
 #: Firm on every run of 2026-10-28, each copy ending "operator not alerted".
 _QUIET = ("alert withheld:", "delegated repair of", "alert suppressed:", "repairs paused for")
 _LOUD = ("alert:",)
+#: Lines inside a block that say why it is the operator's, not what was decided: kept
+#: with the block, which its decision line judges. "no repair agent for" (owner's
+#: machine) was judged alone and relayed on every run: about 50 a day, 16-17 Dec 2026.
+_CONTEXT = ("could NOT delegate ", "no repair agent for ")
 #: Lines inside or beside a block that carry no decision.
 #: "recovered: task ... closed" is bookkeeping -- the repair task of a failure the
 #: operator was never told about. Relayed alone it arrived as "job_verify FAILED
@@ -61,7 +65,7 @@ def operator_facing(text: str) -> str:
             in_block, block = True, [line]
             continue
         if in_block:
-            if s.startswith("- ") or s.startswith("could NOT delegate "):
+            if s.startswith("- ") or s.startswith(_CONTEXT):
                 block.append(line)
                 continue
             if s.startswith(_LOUD):

@@ -671,8 +671,10 @@ def _dispatch_alert(mode: str, job_name: str, failures: list[str], job=None) -> 
             if state == "owner":
                 # Board D1, 2026-10-01: the owner's machine gets no repair agent;
                 # the alert and, when it recurs, the task below are the owner's.
-                print(f"{job_name} is on the owner's machine ({detail}); no repair agent, "
-                      f"the operator is told and a recurring failure becomes a task", file=sys.stderr)
+                # Part of the failure block, not a decision: the relay sends the block only
+                # when the cool-down below lets the alert through (flood of 16-17 Dec 2026).
+                print(f"no repair agent for {job_name}: it is on the owner's machine ({detail}); "
+                      f"the operator is told once a day and a recurring failure becomes a task", file=sys.stderr)
             else:
                 print(f"could NOT delegate {job_name} ({detail}); "
                       f"escalating to the operator", file=sys.stderr)

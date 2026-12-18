@@ -83,7 +83,7 @@ def send_telegram(text: str) -> bool:
     """
     from tg_format import deliver
     ok, why = deliver('oauth_health_check', text, os.environ.get('TELEGRAM_BOT_TOKEN') or '',
-                      os.environ.get('ALERT_CHAT_ID') or '', html=True, timeout=10)
+                      os.environ.get('ALERT_CHAT_ID') or '', html=True, log_sent=True, timeout=10)
     if not ok:
         print(f'oauth_health_check: alert NOT delivered ({why})', file=sys.stderr)
     return ok

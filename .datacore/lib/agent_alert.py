@@ -95,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
         return _undelivered(args.bot, f"telegram unreachable ({type(e).__name__})", text)
     if status != 200:
         return _undelivered(args.bot, f"telegram answered http {status}", text)
+    try:
+        import tg_format
+        tg_format.record_sent(args.bot, text)          # the one sent log (MSG-12)
+    except Exception:  # noqa: BLE001 -- a record is never a reason to fail a delivered alert
+        pass
     print(f"agent_alert: sent to The Firm group by {args.bot} (http 200, message_id={mid})")
     return 0
 
