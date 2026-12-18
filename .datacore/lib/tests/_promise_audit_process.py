@@ -3,8 +3,55 @@
 import json
 import shutil
 import sys
+import os
+import ctypes
+import struct
 
 from _promise_live import Install, LIB
+
+
+def _watch_writes(root):
+    """Observe kernel write events, including subprocess writes later restored."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    assert hasattr(libc, "inotify_init1"), (
+        "not verified: audit write-event judge needs Linux inotify"
+    )
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    assert fd >= 0, os.strerror(ctypes.get_errno())
+    watched = {}
+    for path in [
+        root,
+        *[p for p in root.rglob("*") if p.is_dir() and ".git" not in p.parts],
+    ]:
+        wd = libc.inotify_add_watch(
+            fd, os.fsencode(path), 0x2 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200
+        )
+        assert wd >= 0, (path, os.strerror(ctypes.get_errno()))
+        watched[wd] = path
+    return fd, watched
+
+
+def _written(fd, watched, root):
+    paths = set()
+    try:
+        while True:
+            try:
+                data = os.read(fd, 1024 * 1024)
+            except BlockingIOError:
+                break
+            offset = 0
+            while offset < len(data):
+                wd, mask, cookie, size = struct.unpack_from("iIII", data, offset)
+                name = os.fsdecode(
+                    data[offset + 16 : offset + 16 + size].split(b"\0", 1)[0]
+                )
+                offset += 16 + size
+                assert wd != -1, "not verified: audit write-event queue overflowed"
+                if name:
+                    paths.add((watched[wd] / name).relative_to(root).as_posix())
+    finally:
+        os.close(fd)
+    return paths
 
 
 def run_audit(tmp_path, commit=False):
@@ -26,6 +73,7 @@ def run_audit(tmp_path, commit=False):
     (i.root / "install.yaml").write_text("roles:\n  system: 2-system\n")
     promises = system / "1-tracks/dev/datacore-upgrade/promises"
     promises.mkdir(parents=True)
+    (system / "1-tracks/dev/audits/nightly").mkdir(parents=True)
     (promises / "fixture.yaml").write_text(
         "capabilities:\n  - key: fixture\n    promises:\n"
         "      - id: FIX-1\n        promise: read the fixture\n"
@@ -109,10 +157,15 @@ print(json.dumps({'result':'findings: []','total_cost_usd':0,'modelUsage':{'fixt
         str(repo): i.git(repo, "reflog", "--all", "--format=%H %gs").stdout
         for repo in (i.root, system, dev)
     }
+    watch = _watch_writes(i.root)
     result = i.py(
         f"import cross_model_audit as A; A.run_nightly('fixture',commit={commit!r})",
         check=False,
     )
+    written = _written(*watch, i.root)
+    assert all(
+        p.startswith("2-system/1-tracks/dev/audits/nightly/") for p in written
+    ), ("audit wrote outside findings, even if it restored the bytes", sorted(written))
     after = {
         p.relative_to(i.root).as_posix(): p.read_bytes()
         for p in i.root.rglob("*")
