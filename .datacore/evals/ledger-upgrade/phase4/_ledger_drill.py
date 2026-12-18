@@ -1,92 +1,42 @@
-"""Sandbox harness for the Phase 4 org evals (ledger upgrade O1-O3).
+"""Disposable current-ledger fixture for the preserved task-edit contract.
 
-Every eval here runs on a SANDBOX COPY of a real Phase-1 space: its ledger
-(`.datacore/events`, phase and edit-protocol markers, projection base) and its
-two org files are copied into a temporary root, and the cycle runs there. The
-live space is only ever read. `source_digest` lets each eval prove that: it is
-taken before and after, and the conftest fails the eval if the two differ.
-
-The cycle is the per-space body of `ledger_ingest_org.main()` followed by
-`ledger_project_org.project_space()`, in the order `ledger_phase1_cycle.sh` runs
-them (ingest, then project; a space whose ingest failed is not projected). It
-calls the functions in-process rather than the scripts, so that nothing posts
-to the host's daemon (`_notify_daemon`) and no real state directory is used.
-
-"The space stopped" means exactly what it means on a host: its ingest raised
-(the cycle log's `FAILED:` line, projection skipped) or its projection was
-REFUSED. Either way nothing else in that space moves until someone intervenes.
+No installed practice space is read or changed. Legacy-shaped observations
+below only adapt field names; they do not implement ingest or repair behavior.
+The actual taskledger cycle and projector decide every outcome.
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import os
 import re
-import shutil
 import subprocess
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 INSTALL = Path(__file__).resolve().parents[4]
 LIB = INSTALL / ".datacore" / "lib"
-
-#: The space the drill copies, by ROLE (shipped files name no space folder).
-#: The audit (B, F3) replayed its gestures on this same space.
-DRILL_ROLE = os.environ.get("LEDGER_DRILL_ROLE", "practice")
-
-HUMAN = "drill-human"     # the person editing in Emacs or Obsidian
-AGENT = "drill-agent"     # an agent writing to the ledger on another host
-
-ORG_FILES = ("next_actions.org", "inbox.org")
-_COPY_IGNORE = shutil.ignore_patterns("knowledge.db", "checkpoints", "learning", "*.lock")
+HUMAN = "drill-human"
+AGENT = "drill-agent"
 
 
-# ── the live source, read only ────────────────────────────────────────────────
-
-def live_space() -> Path:
-    out = subprocess.run(["python3", str(LIB / "spaces.py"), "role", DRILL_ROLE, "--root", str(INSTALL)],
-                         capture_output=True, text=True, timeout=60)
-    name = out.stdout.strip()
-    if out.returncode or not name:
-        raise RuntimeError(f"SETUP: no space has the role {DRILL_ROLE!r} in {INSTALL}: {out.stderr.strip()}")
-    space = INSTALL / name
-    if not (space / ".datacore" / "events").is_dir():
-        raise RuntimeError(f"SETUP: the {DRILL_ROLE} space has no ledger")
-    if (space / ".datacore" / "ledger-phase").read_text().strip() != "1":
-        raise RuntimeError(f"SETUP: the {DRILL_ROLE} space is not in Phase 1")
+def seed_space(root):
+    import taskledger as L
+    import ledger_project_org as P
+    space = root / "1-drill"
+    (space / "org").mkdir(parents=True)
+    (space / ".datacore").mkdir()
+    (space / ".datacore/ledger-phase").write_text("taskledger\n")
+    (space / "org/inbox.org").write_text("#+TITLE: Inbox\n")
+    for args in (("init", "-qb", "main"), ("config", "user.name", "Promise fixture"),
+                 ("config", "user.email", "fixture@example.invalid"),
+                 ("config", "core.hooksPath", "/dev/null")):
+        subprocess.run(["git", "-C", str(space), *args], check=True, capture_output=True)
+    for n in range(6):
+        L.Ledger(space, HUMAN + "@fixture").add(f"Drill task {n}", state="TODO")
+    P.project_space(space)
+    subprocess.run(["git", "-C", str(space), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(space), "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], check=True)
     return space
 
-
-def source_files(space: Path) -> list[Path]:
-    files = [space / "org" / n for n in ORG_FILES if (space / "org" / n).exists()]
-    files += sorted(p for p in (space / ".datacore").rglob("*")
-                    if p.is_file() and not any(part in ("knowledge.db", "checkpoints", "learning")
-                                               for part in p.relative_to(space / ".datacore").parts))
-    return files
-
-
-def source_digest(space: Path) -> dict[str, str]:
-    """sha256 of every file the drill copies from the live space."""
-    return {str(p.relative_to(space)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in source_files(space)}
-
-
-def copy_space(src: Path, root: Path) -> Path:
-    """A sandbox copy of `src` under `root`. The source is only read."""
-    root = Path(os.path.realpath(root))
-    if INSTALL in root.parents or root == INSTALL:
-        raise RuntimeError("SETUP: the sandbox must not live inside the installation")
-    dst = root / src.name
-    (dst / "org").mkdir(parents=True)
-    for n in ORG_FILES:
-        if (src / "org" / n).exists():
-            shutil.copy2(src / "org" / n, dst / "org" / n)
-    shutil.copytree(src / ".datacore", dst / ".datacore", ignore=_COPY_IGNORE)
-    return dst
-
-
-# ── one cycle ─────────────────────────────────────────────────────────────────
 
 @dataclass
 class Cycle:
@@ -95,60 +45,58 @@ class Cycle:
     sync: dict = field(default_factory=dict)
 
     @property
-    def stopped(self) -> bool:
-        return self.ingest_error is not None or (self.project or "").startswith("REFUSED")
+    def stopped(self):
+        return bool(self.ingest_error or (self.project or "").startswith("REFUSED"))
 
     @property
-    def reason(self) -> str:
-        if self.ingest_error:
-            return f"ingest FAILED: {self.ingest_error}"
-        return f"project: {self.project}"
+    def reason(self):
+        return self.ingest_error or self.project or ""
 
 
-def cycle(space: Path) -> Cycle:
-    import ledger_ingest_org as ing
-    import ledger_project_org as prj
-    from ledger.genesis import import_space, scan
-    from ledger_dismiss_orphans import confirm_and_dismiss
+def cycle(space):
+    import taskledger as L
+    import ledger_project_org as P
     out = Cycle()
     try:
-        ing.ensure_ids(space)
-        if scan(space).importable:
-            import_space(space, actor=HUMAN)
-        out.sync = ing.sync_state(space, actor=HUMAN)
-        confirm_and_dismiss(space, time.time(), execute=True)
-    except Exception as exc:  # noqa: BLE001 - this is the cycle's own per-space catch
+        out.sync = L.cycle(space, online=False, writer=HUMAN + "@fixture")
+        if out.sync["refused"] or out.sync["problems"]:
+            out.ingest_error = str(out.sync)
+        else:
+            out.project = P.project_space(space)
+    except Exception as exc:
         out.ingest_error = f"{type(exc).__name__}: {exc}"
-        return out
-    out.project = prj.project_space(space)
     return out
 
 
-def state(space: Path):
-    from ledger.fold import fold
-    from ledger.log import read_events
-    return fold(read_events(space))
+def state(space):
+    import taskledger as L
+    tasks, problems = L.state_of(space)
+    assert not problems, problems
+    items = {}
+    for ident, task in tasks.items():
+        payload = dict(task)
+        payload["org"] = {key: task.get(key) for key in ("body", "properties", "priority")}
+        status = "dismissed" if task["state"] in ("DONE", "CANCELLED") else "created"
+        items[ident] = SimpleNamespace(id=ident, payload=payload, title=task["title"], status=status,
+                                      closed_kind="done" if task["state"] == "DONE" else None,
+                                      edit_conflicts=task.get("edit_conflicts", []))
+    return SimpleNamespace(items=items)
 
 
-def events(space: Path) -> list:
-    from ledger.log import read_events
-    return list(read_events(space))
+def events(space):
+    import taskledger as L
+    return L.load(space)[0]
 
 
-def agent_edit(space: Path, item_id: str, fields: dict) -> None:
-    """An agent's conditional edit arriving in the ledger, as the adapter writes one."""
-    from ledger.edits import conditional_payload
-    from ledger.log import EventLog
-    item = state(space).items[item_id]
-    EventLog(space, AGENT, sign=False).append("item.update", conditional_payload(item, fields))
+def agent_edit(space, item_id, fields):
+    import taskledger as L
+    L.Ledger(space, AGENT + "@fixture").set(item_id, **fields)
 
 
-def base_text(space: Path) -> str | None:
-    p = space / ".datacore" / "state" / "projection" / "last-rendered.json"
-    try:
-        return json.loads(p.read_text())["text"]
-    except FileNotFoundError:
-        return None
+def base_text(space):
+    import ledger_project_org as P
+    last = P._last_print(space)
+    return last.read_text() if last and last.exists() else None
 
 
 # ── org text, edited the way a person edits it ────────────────────────────────

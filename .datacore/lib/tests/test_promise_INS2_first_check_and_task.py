@@ -4,9 +4,8 @@ created, completed and seen in the history."
 Kind: deterministic, end to end on a fresh install built from `git archive HEAD`
 by following INSTALL.md (see _fresh_install.py) -- nothing hand-configured after.
   - the health check (v2_verify.py --quick) reports no FAIL;
-  - a task is created in the personal inbox with the org-workspace adapter (the
-    documented way to add a task), completed with it, and the ledger fold
-    (`ledger_cli.py items`) of the personal space shows that task as done.
+  - a task is created and completed through the current taskledger CLI, and
+    both its replayed state and its durable history retain that outcome.
 
 Seeded failure: a fresh install whose health check FAILs on this fleet's jobs /
 remotes, or whose first item.create is refused (2026-09-19: "unregistered
@@ -54,15 +53,20 @@ def test_task_round_trip_once_the_inbox_exists(tmp_path):
 
 
 def _task_round_trip(install):
-    inbox = "0-personal/org/inbox.org"
-    add = install.run(f'python3 .datacore/lib/org_workspace_adapter.py add --file {inbox} '
-                      f'--state TODO --heading "{TITLE}"')
+    cli = "python3 .datacore/lib/taskledger.py --space 0-personal --writer fixture@fresh"
+    add = install.run(f'{cli} add "{TITLE}"')
     assert add.returncode == 0, f"create failed: {(add.stdout + add.stderr)[-400:]}"
-    m = re.search(r'"id":\s*"([^"]+)"', add.stdout)
+    m = re.search(r"\b([0-9a-f]{32})\b", add.stdout)
     assert m, f"create returned no id: {add.stdout[-300:]}"
-    done = install.run(f"python3 .datacore/lib/org_workspace_adapter.py complete --file {inbox} --id {m.group(1)}")
+    done = install.run(f"{cli} set {m.group(1)} state=DONE")
     assert done.returncode == 0, f"complete failed: {(done.stdout + done.stderr)[-400:]}"
-    items = install.run("python3 .datacore/lib/ledger_cli.py items --space 0-personal")
-    line = [l for l in items.stdout.splitlines() if TITLE in l or m.group(1) in l]
-    assert line, f"the task is not in the history:\n{(items.stdout + items.stderr)[-600:]}"
-    assert any(re.search(r"\b(done|DONE|completed)\b", l) for l in line), f"not shown as done: {line}"
+    items = install.run(f"{cli} state {m.group(1)}")
+    assert items.returncode == 0, items.stderr
+    task = json.loads(items.stdout)
+    assert task["title"] == TITLE and task["state"] == "DONE", task
+    history = install.data / "0-personal/ledger/fixture@fresh.jsonl"
+    events = [json.loads(line) for line in history.read_text().splitlines()]
+    assert [e["type"] for e in events] == ["create", "set"]
+    assert all(e["task"] == m.group(1) for e in events)
+    assert events[-1]["data"]["state"] == "DONE"
+    assert install.run(f"{cli} check").returncode == 0

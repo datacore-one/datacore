@@ -43,15 +43,9 @@ def _sha(text):
 
 
 def _invariants(root):
-    import ledger_invariants
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        ledger_invariants.main(["--root", str(root), "--quick", "--json"])
-    try:
-        doc = json.loads(buf.getvalue())
-    except ValueError:
-        return {"unparsed": buf.getvalue()[-300:]}
-    return sorted(f"{f['invariant']}:{f['detail']}" for f in doc.get("broken", []))
+    import taskledger
+    return sorted(f"{space.name}:{problem}" for space in root.iterdir() if space.is_dir()
+                  for problem in taskledger.check(space))
 
 
 def test_a_human_edit_reaches_the_ledger_or_is_held_exactly_once(sandbox):
