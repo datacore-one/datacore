@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Answer two questions nobody could answer before: is the suite green, and is it gated?
+"""Answer the question nobody could answer before: is the suite green?
 
 Running `pytest .datacore` does not work and never has. Module test packages are
 all named `tests`, with no `__init__.py`, so the second one collected resolves its
@@ -10,9 +10,8 @@ pytest process, from its own rootdir.
 So "the tests pass" was a claim about whichever subset someone happened to type.
 This runs every suite the way that suite actually works and reports the union.
 
-`--gate` answers the other half: which test files no automated gate ever runs.
-CI names its test files one per line in validate-pr.yml, so a new test file is
-run by nobody until a human edits that YAML -- and nothing tells them to.
+(The `--gate` mode, which compared the tree with what GitHub CI ran, went with
+the CI workflows on 2026-12-18: the owner dropped GitHub CI for this repository.)
 """
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DATACORE = Path(__file__).resolve().parent.parent
-WORKFLOW = DATACORE.parent / ".github" / "workflows" / "validate-pr.yml"
 BASELINE = DATACORE / "config" / "suite-audit-baseline.yaml"
 
 # Directories that hold build output, vendored code or a checked-out worktree.
@@ -230,21 +228,6 @@ def _run_pytest(pre: list[str], suite: Path, cov_dir: Path | None):
     )
 
 
-def ci_gated_paths() -> set[str]:
-    """Paths pytest is pointed at in CI -- files or, since 2026-09-19, directories.
-
-    A directory gates everything beneath it, which is the whole reason for naming
-    directories: a test file added tomorrow is covered without anyone editing
-    YAML. Match files first so the more specific pattern wins, then directories.
-    """
-    if not WORKFLOW.exists():
-        return set()
-    text = WORKFLOW.read_text()
-    files = set(re.findall(r"\.datacore/[\w/\-]*tests?/[\w/\-]*test_\w+\.py", text))
-    dirs = set(re.findall(r"\.datacore/[\w/\-]*\btests?\b(?![\w/\-]*\.py)", text))
-    return files | dirs
-
-
 def accepted_failures() -> list[dict]:
     """Failures the owner has seen and accepted, so a nightly run stays quiet
     about them and loud about everything else.
@@ -271,37 +254,6 @@ def _is_accepted(failure_line: str, accepted: list[dict]) -> dict | None:
     return None
 
 
-def is_gated(path: str, gated: set[str]) -> bool:
-    if path in gated:
-        return True
-    return any(path.startswith(g.rstrip("/") + "/") for g in gated)
-
-
-def gate_report() -> int:
-    gated = ci_gated_paths()
-    files = sorted(
-        p.relative_to(DATACORE.parent).as_posix()
-        for p in DATACORE.rglob("test_*.py")
-        if is_source(p.relative_to(DATACORE))
-    )
-    ungated = [f for f in files if not is_gated(f, gated)]
-    stale = sorted(g for g in gated if not (DATACORE.parent / g).exists())
-    print(f"test files in the project : {len(files)}")
-    print(f"run by CI                 : {len(files) - len(ungated)}")
-    print(f"run by NO automated gate  : {len(ungated)}")
-    if stale:
-        print(f"\nCI names {len(stale)} file(s) that no longer exist:")
-        for s in stale:
-            print(f"  {s}")
-    by_dir: dict[str, int] = {}
-    for f in ungated:
-        by_dir[str(Path(f).parent)] = by_dir.get(str(Path(f).parent), 0) + 1
-    print("\nungated, by directory:")
-    for d, n in sorted(by_dir.items(), key=lambda kv: -kv[1]):
-        print(f"  {n:4d}  {d}")
-    return 1 if stale else 0
-
-
 def verdict(unexplained, empty) -> int:
     """Non-zero when any suite is not green OR any suite collected nothing.
 
@@ -314,7 +266,6 @@ def verdict(unexplained, empty) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--gate", action="store_true", help="report which test files no automated gate runs")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--python", default=sys.executable)
@@ -322,9 +273,6 @@ def main() -> int:
     ap.add_argument("--coverage", action="store_true",
                     help="also report lib/ modules that NO test executes at all")
     args = ap.parse_args()
-
-    if args.gate:
-        return gate_report()
 
     suites = discover_suites()
     if args.only:
