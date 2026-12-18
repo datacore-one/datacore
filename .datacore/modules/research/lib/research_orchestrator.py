@@ -1801,6 +1801,11 @@ def send_failure_alert(failed: List[Dict[str, str]], parked: List[Dict[str, str]
         try:
             if _post_telegram(token, chat_id, msg):
                 log("  Failure alert sent to The Firm group")
+                try:
+                    from tg_format import record_sent
+                    record_sent('research.failures', msg)   # the one sent log (MSG-12)
+                except ImportError:
+                    pass
                 return True
             why = 'telegram refused'
         except Exception as e:  # noqa: BLE001
