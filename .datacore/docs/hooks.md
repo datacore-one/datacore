@@ -252,7 +252,6 @@ python3 .datacore/lib/ledger_subscribers.py status
 | `test_hook_kinds_registry.py` | Every module hook kind is one something runs; dead kinds are reported |
 | `test_today_hooks_grounded.py`, a module's own `test_module_yaml.py` | The briefing's slot table and post-hook table match what modules declare; `depends_on` names a real section |
 | `test_ledger_subscribers.py` | At least once, a cursor per subscriber, space and writer, failures retried, a new subscriber starts at the end, an undeclared name is refused |
-| `test_delegation_watch_release.py` | The one subscriber shipped today: a release is told once, with the doer's reason |
 | `test_decisions_guards.py`, `test_guards_formal.py` | The guard hooks (memory gate, Bash-while-armed rules), against the formal model |
 
 ## Every hook installed today
@@ -281,7 +280,7 @@ Run by `lib/hooks.py`, declared by DIP-0016, used by nothing since the old overn
 
 | Name | On | Calls | What it does |
 |---|---|---|---|
-| `request-releases` | `item.release` | `delegation_watch:on_release` | Old ledger only; reports nothing since every space moved to the task ledger. In a space switched to `delegation.py` (13 December 2026) the same news is a request stage ("attempt N failed", "held"), told by `delegation.py check` |
+| `request-releases` | `item.release` | *(deleted 18 December 2026)* | Retired with `delegation_watch.py` (delegation step 13); `delegation.py check` reports request stages ("attempt N failed", "held") directly |
 
 ### Claude Code session hooks (81), in lifecycle order
 

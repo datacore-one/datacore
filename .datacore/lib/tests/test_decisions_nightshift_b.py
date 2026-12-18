@@ -1,70 +1,23 @@
-"""Owner decisions N5, N7 and N8 (2026-09-23, DatacoreSpec/NightshiftGates.lean).
+"""Owner decisions N7 and N8 (2026-09-23, DatacoreSpec/NightshiftGates.lean).
 
-N5  A failed local commit of the canary input is `failed`, not `blocked`; a
-    `blocked` verdict older than 48 h fails the check.
+N5 (`delegation_canary.py` blocked-verdict handling) retired with `delegation_canary.py`
+on 2026-12-18 (delegation fat-loss step 13); `delegation.py canary` never writes `blocked`.
 N7  When recurrence cannot take its lock or save, verification continues but a
     WARNING names the lost reset, on stderr and in the job's record/report.
 N8  ROADMAP is required by one shared function; the gate and the executor both
     call it (the executor half is tested in modules/nightshift/tests).
 """
 import importlib
-import json
 import pathlib
-import subprocess
 import sys
-import time
 
 import pytest
 
 LIB = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
 
-import delegation_canary as canary  # noqa: E402
 import delegation_requirements as dr  # noqa: E402
 import ai_task_gate  # noqa: E402
-
-
-# ------------------------------------------------------------------ N5
-
-@pytest.fixture
-def canary_state(tmp_path, monkeypatch):
-    monkeypatch.setattr(canary, "RESULT", tmp_path / "canary.json")
-    import actor_identity
-    monkeypatch.setattr(actor_identity, "PRINCIPALS", tmp_path / "absent.yaml")
-    actor_identity._PRINCIPALS_CACHE.clear()
-    return tmp_path
-
-
-def _args(space, age=26.0):
-    ns = type("A", (), {})()
-    ns.space, ns.assignee, ns.max_age_hours = space, "miles", age
-    return ns
-
-
-def test_a_failed_local_commit_is_failed_not_blocked(canary_state):
-    """Canary.blocked_forever: a space whose commit fails wrote `blocked`,
-    exited 0 and passed the contract every day."""
-    space = canary_state / "1-not-a-repo"
-    space.mkdir()
-    assert canary.cmd_run(_args(space)) == 1
-    assert json.loads(canary.RESULT.read_text())["verdict"] == "failed"
-
-
-def test_a_blocked_verdict_older_than_48h_fails_the_check(canary_state):
-    space = canary_state / "1-space"
-    space.mkdir()
-    canary.RESULT.write_text(json.dumps({"verdict": "blocked", "at": time.time() - 49 * 3600,
-                                         "detail": "offline"}))
-    assert canary.cmd_check(_args(space)) == 1
-    assert json.loads(canary.RESULT.read_text())["verdict"] == "failed"
-
-
-def test_a_recent_blocked_verdict_still_passes(canary_state):
-    space = canary_state / "1-space"
-    space.mkdir()
-    canary.RESULT.write_text(json.dumps({"verdict": "blocked", "at": time.time() - 47 * 3600,
-                                         "detail": "offline"}))
-    assert canary.cmd_check(_args(space)) == 0
 
 
 # ------------------------------------------------------------------ N7

@@ -667,21 +667,11 @@ def who_has_what_handler(**_kw) -> str:
     try:
         import time as _time  # noqa: PLC0415
         import delegation as D  # noqa: PLC0415
-        import delegation_watch as dw  # noqa: PLC0415
-        # Spaces switched to delegation.py (fat-loss step 11) are read by it; the old watcher keeps the rest.
         states, now = D.read_all(_root()), _time.time()
-        found, new_errors = D.scan(states, now=now, is_person=D._roster_is_person)
-        new = D.who_text(D.who(states, now=now, is_person=D._roster_is_person), new_errors,
-                         held=[f for f in found if f["kind"] in ("held", "space_held")]) if states else ""
-        if not dw.ledger_spaces(_root(), switched=False):
-            return new or "Nobody has open delegated work."
-        folded, errors = dw.states(_root(), switched=False)
-        try:
-            paused = dw.pauses(_root())
-        except Exception:  # noqa: BLE001 -- the pause line never hides the list
-            paused = {}
-        old = dw.who_text(dw.who_has_what(folded, now_ms=int(_time.time() * 1000)), errors, pauses=paused)
-        return f"{new}\n{old}" if new else old
+        found, errors = D.scan(states, now=now, is_person=D._roster_is_person)
+        text = D.who_text(D.who(states, now=now, is_person=D._roster_is_person), errors,
+                          held=[f for f in found if f["kind"] in ("held", "space_held")]) if states else ""
+        return text or "Nobody has open delegated work."
     except Exception as exc:  # noqa: BLE001
         return f"Could not read the ledgers ({type(exc).__name__}: {exc})."
 
@@ -869,46 +859,24 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
         if gone:
             return (f"Refused: nothing was filed; the item has no {' or '.join(gone)}, so no agent "
                     f"would pick it up. File: {_example()}")
-    if etype == "item.create" and not str(payload.get("id") or "").strip():
-        payload = {**payload, "id": _new_item_id(payload)}
-    try:
-        import delegation as _D  # noqa: PLC0415
-        door = _D.on(space_dir)
-    except Exception:  # noqa: BLE001 -- the old checks below still run
-        door = False
-    if etype == "item.create" and door:
-        # A space switched to delegation.py (fat-loss step 11): its filing door judges the delegation, and the id
-        # is ours, never the model's (an id that is not text, or one already used, broke or hid the task).
-        payload = {**payload, "id": _new_item_id(payload)}
-        if payload.get("check"):
-            payload = {**payload, "check": _D.clean_check(payload["check"])}
-        why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())
-        if why:
-            return f"Refused: {why}" if why.startswith("nothing") else f"Refused: nothing was filed. {why}"
-    if etype == "item.create" and not door:
-        # Winston path step 4 (2026-11-05): a delegation is filed only where the
-        # assignee's dispatcher listens, or it waits forever (AGT-12's wrong space).
-        try:
-            from delegation_watch import listening_problem  # noqa: PLC0415
-            why = listening_problem(space_dir, payload)
-        except Exception:  # noqa: BLE001 -- the check never blocks on its own failure
-            why = None
-        if why:
-            return f"Refused: {why}"
-        # Issue #298 (2026-11-07): the check on an owner's request must test what
-        # the result says. The persona rule alone did not hold.
-        try:
-            from delegation_watch import check_problem, clean_check  # noqa: PLC0415
-            if payload.get("check"):
-                payload = {**payload, "check": clean_check(payload["check"])}
-            why = check_problem(payload)
-        except Exception:  # noqa: BLE001 -- the check never blocks on its own failure
-            why = None
-        if why:
-            return f"Refused: nothing was filed. {why[0].upper() + why[1:]} Fix the check and file it again."
     if not taskledger.switched(space_dir):
         return (f"Refused: nothing was filed; {space} is not on the task ledger, so no runner would pick the "
                 f"delegation up. File it in a space on the task ledger, e.g. {_example()}")
+    if etype == "item.create":
+        try:
+            import delegation as _D  # noqa: PLC0415
+            is_delegation = _D.on(space_dir) or any(payload.get(k) for k in ("assignee", "asked_by", "route", "runner"))
+            raw_id = payload.get("id")
+            if _D.on(space_dir) or not isinstance(raw_id, str) or not raw_id.strip():
+                payload = {**payload, "id": _new_item_id(payload)}
+            if payload.get("check"):
+                payload = {**payload, "check": _D.clean_check(payload["check"])}
+            if is_delegation:
+                why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())
+                if why:
+                    return f"Refused: {why}" if why.startswith("nothing") else f"Refused: nothing was filed. {why}"
+        except Exception as exc:  # noqa: BLE001
+            return f"Refused: the delegation check failed ({type(exc).__name__})."
     # A delegation is a create in the task ledger, under this host's writer.
     try:
         # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
@@ -923,20 +891,7 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
     except Exception as exc:  # noqa: BLE001
         return f"Ledger append failed: {type(exc).__name__}: {exc}"
     _publish_soon(space_dir)
-    done = f"appended item.create to {space} as {led.writer} (n={ev['n']}) item id {payload['id']}"
-    # Issue #296 (2026-11-06): "Tris has it" was said while Tris's claiming
-    # was paused for lack of credit. Filed regardless; the reply says so.
-    try:
-        import delegation_watch as dw  # noqa: PLC0415
-        who = payload.get("assignee") or payload.get("runner")
-        p = dw.pauses(root).get(who) if who else None
-        if p:
-            done += (f"\nNOTE: {dw.pause_text(who, p)} Tell the founder it is filed for "
-                     f"{dw._person(who)} but cannot start until then; do not say "
-                     f"{dw._person(who)} has it.")
-    except Exception:  # noqa: BLE001 -- the note never fails a filing
-        pass
-    return done
+    return f"appended item.create to {space} as {led.writer} (n={ev['n']}) item id {payload['id']}"
 
 # ── Approval button presses (owner decision 2026-09-27) ─────────────────────
 #

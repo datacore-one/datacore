@@ -11,7 +11,7 @@ deferred task. The judge is not the worker: it reads the ledger, never an agent'
     delegation.py check    [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
     delegation.py who      [--root ~/Data] [--no-fetch]
     delegation.py outcomes [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
-    delegation.py canary   --space DIR --assignee AGENT [--writer ACTOR@MACHINE] [--state-dir DIR]
+    delegation.py canary   [--space DIR] [--assignee AGENT] [--writer ACTOR@MACHINE] [--state-dir DIR]
     delegation.py review   [--root ~/Data] [--writer ACTOR@MACHINE]      # nightly: wake, then approve
 
 A space runs on this code when its marker `.datacore/delegation-phase` says `delegation` (fat-loss step 11); until
@@ -56,7 +56,8 @@ def stopped(space):
 
 
 def stop(space, why):
-    (STATE_DIR / "delegation-stopped").mkdir(parents=True, exist_ok=True)
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (STATE_DIR / "delegation-stopped").mkdir(parents=True, exist_ok=True, mode=0o700)
     (STATE_DIR / "delegation-stopped" / Path(space).name).write_text(f"{iso(time.time())} {why}\n")
 
 
@@ -278,7 +279,7 @@ def _load(path):
 
 def _save(path, data):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
     tmp.replace(path)
@@ -709,7 +710,19 @@ def main(argv=None, send=None, is_person=None):
     a = ap.parse_args(argv)
     is_person, now = is_person or _roster_is_person, time.time()
     if a.cmd == "canary":
-        return canary(a.space, writer=a.writer or L.writer_here(), assignee=a.assignee, now=now,
+        space, assignee = a.space, a.assignee
+        if space is None:
+            from spaces import space_for
+            sname = space_for("system", a.root)
+            if not sname:
+                ap.error("no --space, and install.yaml declares no roles.system")
+            space = a.root / sname
+        if not assignee:
+            import roster
+            assignee = roster.by_role("chief of operations")
+            if not assignee:
+                ap.error("no --assignee, and no principal has the role 'chief of operations' in principals.yaml")
+        return canary(space, writer=a.writer or L.writer_here(), assignee=assignee, now=now,
                       verdict_path=a.state_dir / "delegation-canary.json")
     if a.cmd == "review":
         try:
@@ -741,7 +754,7 @@ def main(argv=None, send=None, is_person=None):
             [f"; could not read: {', '.join(sorted(errors))}" if errors else "",
              f"; handed back to the old code, not counted: {', '.join(back)}" if back else ""])
         if not a.dry_run:
-            a.state_dir.mkdir(parents=True, exist_ok=True)
+            a.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             (a.state_dir / "delegation-outcome.txt").write_text(line + "\n")
         print(line)
         return 1 if errors else 0

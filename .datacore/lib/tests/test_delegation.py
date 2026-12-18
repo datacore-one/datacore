@@ -645,40 +645,18 @@ def test_a_stop_note_on_this_host_switches_a_space_back(root, tmp_path, monkeypa
     assert D.read_all(root, fetch=False) == {} and "a difference" in D.stopped(root / "2-datacore")
 
 
-def test_the_old_watcher_leaves_a_switched_space_alone(root):
-    import delegation_watch as dw
-    Space(root, "1-datafund", delegation=False)
-    Space(root, "2-datacore")
-    assert [p.name for p in dw.ledger_spaces(root, switched=False)] == ["1-datafund"]
-    # the plugin copy Hermes loads (redeployed by hand) still asks for every space until it is redeployed
-    assert [p.name for p in dw.ledger_spaces(root)] == ["1-datafund", "2-datacore"]
-
-
-def test_the_old_canary_job_seeds_the_new_canary_in_a_switched_space(root, tmp_path, monkeypatch):
-    """The scheduled line stays `delegation_canary.py --run` until the owner's helm upgrade; it hands over."""
-    import delegation_canary as dc
-    s = Space(root)
-    monkeypatch.setattr(dc, "RESULT", tmp_path / "v.json")
+def test_canary_cli_defaults_space_and_assignee_from_install(root, tmp_path, monkeypatch):
+    """Without --space or --assignee, `delegation.py canary` uses roles.system and chief of operations (INS-3)."""
+    s = Space(root, "2-datacore")
+    import spaces as sp_mod
+    import roster
+    monkeypatch.setattr(sp_mod, "space_for", lambda role, r: "2-datacore" if role == "system" else None)
+    monkeypatch.setattr(roster, "by_role", lambda role: "miles" if role == "chief of operations" else None)
     monkeypatch.setattr(L, "writer_here", lambda actor=None: "winston@box")
-    assert dc.main(["--run", "--space", str(s.path), "--assignee", "miles"]) == 0
+    assert D.main(["canary", "--root", str(root), "--state-dir", str(tmp_path)]) == 0
     (t,) = L.state_of(s.path)[0].values()
-    assert D.is_canary(t) and json.loads((tmp_path / "v.json").read_text())["verdict"] == "dispatched"
-
-
-def test_the_old_watch_job_runs_the_new_check_and_the_days_comparison_once(root, tmp_path, monkeypatch):
-    import delegation_compare as C
-    import delegation_watch as dw
-    Space(root)
-    calls = []
-    monkeypatch.setattr(D, "main", lambda argv: calls.append(("new", argv)) or 0)
-    monkeypatch.setattr(C, "main", lambda argv: calls.append(("compare", argv)) or 0)
-    monkeypatch.setattr(D, "STATE_DIR", tmp_path / "state")
-    monkeypatch.setattr(dw, "DEFAULT_STATE", tmp_path / "old" / "delegation-watch-alerts.json")
-    for _ in range(2):
-        assert dw.main(["check", "--root", str(root), "--state", str(tmp_path / "a.json"),
-                        "--artifact", str(tmp_path / "w.json")]) == 0
-    assert calls.count(("new", ["check", "--root", str(root)])) == 2
-    assert [c for c in calls if c[0] == "compare"] == [("compare", ["daily", "--root", str(root)])]
+    assert D.is_canary(t) and t["assignee"] == "miles"
+    assert json.loads((tmp_path / "delegation-canary.json").read_text())["verdict"] == "dispatched"
 
 
 def test_the_runner_runs_the_new_canary_without_a_persons_approval(root):
@@ -771,16 +749,6 @@ def test_review_a_space_not_read_this_run_clears_nothing(root, tmp_path):
     assert not any("cleared" in t for t in sent)
 
 
-def test_review_the_old_watcher_clears_nothing_for_a_space_it_did_not_read(root, tmp_path):
-    import delegation_watch as dw
-    Space(root, "2-datacore")
-    state = tmp_path / "a.json"
-    state.write_text(json.dumps({"open": {"2-datacore/t1": {"kind": "stuck", "title": "still open"}}}))
-    sent = []
-    dw.alert([], state_path=state, send=lambda t: sent.append(t) or True, read=set())
-    assert sent == [] and "2-datacore/t1" in json.loads(state.read_text())["open"]
-
-
 def test_review_an_overlong_report_records_only_what_was_sent(root, tmp_path):
     """Should-fix 5: the message was cut at 3,400 characters but every stage was recorded as told."""
     s = Space(root)
@@ -814,23 +782,3 @@ def test_review_the_outcome_line_names_what_it_could_not_count(root, monkeypatch
 def test_review_filing_refuses_fields_that_are_not_text():
     assert D.filing_problem("x", {"title": 123, "assignee": "miles"}, listens=lambda w: None,
                             repo_of=lambda s: None, people=set())
-
-
-def test_review_the_switch_carries_over_what_was_told_before_the_first_new_check(root, tmp_path, monkeypatch):
-    """Should-fix 4: without the migration the first check re-told every gap and every finished request."""
-    import delegation_watch as dw
-    s = Space(root)
-    s.add("winston@box", "late", assignee="miles", state="NEXT")
-    old = tmp_path / "old"
-    old.mkdir()
-    (old / "delegation-watch-alerts.json").write_text(json.dumps({"open": {}}))
-    monkeypatch.setattr(dw, "DEFAULT_STATE", old / "delegation-watch-alerts.json")
-    monkeypatch.setattr(D, "STATE_DIR", tmp_path / "state")
-    import delegation_compare as C
-    monkeypatch.setattr(C, "daily", lambda *a, **k: 0)
-    order = []
-    real = C.migrate
-    monkeypatch.setattr(C, "migrate", lambda o, n: order.append("migrate") or real(o, n))
-    monkeypatch.setattr(D, "main", lambda argv: order.append(argv[0]) or 0)
-    dw.switched_side(root)
-    assert order == ["migrate", "check"] and (tmp_path / "state" / "delegation.json").exists()

@@ -27,11 +27,13 @@ case "${1:-}" in
   canary-run)
     # No --assignee: the canary addresses the install's chief of operations
     # (principals.yaml), so no agent of ours is named here (INS-3).
-    "$PY" "$LIB/delegation_canary.py" --run --space "$SYSTEM_SPACE" \
+    "$PY" "$LIB/delegation.py" canary --space "$SYSTEM_SPACE" \
       > "$STATE/delegation-canary.log" 2>&1
     ;;
   canary-check)
-    "$PY" "$LIB/delegation_canary.py" --check --space "$SYSTEM_SPACE" \
+    # Retired with delegation_canary.py (step 13): `delegation.py canary` judges
+    # its predecessor before seeding today's and writes delegation-canary.json.
+    echo "canary-check retired: delegation.py canary judges its predecessor in one pass" \
       > "$STATE/delegation-canary-check.log" 2>&1
     ;;
   drills)

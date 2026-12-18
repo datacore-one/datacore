@@ -18,8 +18,7 @@ sys.path.insert(0, str(LIB))
 sys.path.insert(0, str(LIB / "hermes_plugin"))
 
 import hermes_plugin as hp  # noqa: E402
-# Loaded once, so the fixtures' later `import delegation_watch` reuses this copy.
-import delegation_watch  # noqa: E402,F401
+import delegation  # noqa: E402,F401
 
 PRINCIPALS = {"winston": "winston", "bridge": "winston", "tris": "tris",
               "miles": "miles", "nightshift": "miles", "mac": "gregor"}
@@ -570,12 +569,14 @@ def test_missing_policy_lib_refuses_call(as_tris, monkeypatch):
 
 def test_the_ledger_tool_refuses_a_delegation_where_the_agent_does_not_listen(as_tris, tmp_path, monkeypatch):
     """Winston path step 4 (2026-11-05): Winston files only where the agent listens."""
-    import types
     space = _switched(tmp_path / "8-firm")
     (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    monkeypatch.setitem(sys.modules, "delegation_watch", types.SimpleNamespace(
-        listening_problem=lambda space_dir, payload: "data does not listen in the-firm-space"))
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: ["plur-space"] if who == "data" else None,
+        "repo_of": lambda s: "the-firm-space",
+        "people": {"tris", "data", "miles"},
+    })
     out = hp.ledger_append_handler(space="8-firm", type="item.create",
                                    payload={"id": "p1", "title": "post", "assignee": "data"})
     assert out.startswith("Refused:") and "does not listen" in out and not _Filed(space)
@@ -584,43 +585,14 @@ def test_the_ledger_tool_refuses_a_delegation_where_the_agent_does_not_listen(as
 def test_who_has_what_is_a_read_tool_over_every_space(as_tris, monkeypatch):
     """Winston path step 3 (2026-11-05): asked "what is Data doing?", Winston reads
     the ledger across spaces instead of answering from memory. It writes nothing."""
-    import types
     seen = {}
-    fake = types.SimpleNamespace(
-        states=lambda root, switched=True: (seen.setdefault("root", root), ({"2-datacore": "S"}, {}))[1],
-        who_has_what=lambda folded, now_ms: [{"assignee": "data", "folded": folded}],
-        pauses=lambda root: {},
-        ledger_spaces=lambda root, switched=True: ["2-datacore"],  # not switched to delegation.py (step 11)
-        who_text=lambda rows, errors, pauses=None: f"data: {len(rows)} open")
-    monkeypatch.setitem(sys.modules, "delegation_watch", fake)
-    import delegation
-    monkeypatch.setattr(delegation, "read_all", lambda root, fetch=True: {})
+    monkeypatch.setattr(delegation, "read_all", lambda root, fetch=True: (seen.setdefault("root", root), {"2-datacore": "S"})[1])
+    monkeypatch.setattr(delegation, "scan", lambda states, now, is_person: ([], {}))
+    monkeypatch.setattr(delegation, "who", lambda states, now, is_person: [{"assignee": "data"}])
+    monkeypatch.setattr(delegation, "who_text", lambda rows, errors, held=None: f"data: {len(rows)} open")
     monkeypatch.setattr(hp, "_lib", lambda: True)
     assert hp.who_has_what_handler() == "data: 1 open"
     assert seen["root"] == hp._root()
-
-
-def test_filing_for_a_paused_agent_files_it_and_says_they_cannot_start(as_tris, tmp_path, monkeypatch):
-    """Issue #296: Winston told the owner "Tris has it" while Tris's claiming was
-    paused for lack of credit. The item is still filed; the reply says so."""
-    space = _switched(tmp_path / "2-plur")
-    (space / "org").mkdir()
-    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)  # no real sync in tests
-    import delegation_watch as dw
-    monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
-    monkeypatch.setattr(dw, "pauses", lambda root, **kw: {
-        "tris": {"since_ms": 1_800_000_000_000, "retry_ms": 1_800_021_600_000, "why": "out of model credit"}})
-
-    out = hp.ledger_append_handler(space="2-plur", type="item.create",
-                                   payload={"id": "r1", "title": "x", "assignee": "tris"})
-    assert out.startswith("appended item.create"), out
-    assert "cannot take work" in out and "out of model credit" in out
-    assert "do not say" in out.lower()
-
-    other = hp.ledger_append_handler(space="2-plur", type="item.create",
-                                     payload={"id": "r2", "title": "x", "assignee": "miles"})
-    assert "cannot take work" not in other
 
 
 def test_an_owner_request_with_a_weak_check_is_refused_before_anything_is_written(as_tris, tmp_path, monkeypatch):
@@ -630,9 +602,9 @@ def test_an_owner_request_with_a_weak_check_is_refused_before_anything_is_writte
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)  # no real sync in tests
     filed = _Filed(space)
-    import delegation_watch as dw
-    monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
-    monkeypatch.setattr(dw, "pauses", lambda root, **kw: {})
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"tris", "data", "miles"},
+    })
 
     base = {"id": "r1", "title": "Compare how Tris and Data log tasks", "assignee": "tris",
             "asked_by": "gregor"}
@@ -772,9 +744,9 @@ def filing(as_tris, tmp_path, monkeypatch):
     (space / "org").mkdir()
     monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
     written = _Filed(space)
-    import delegation_watch as dw
-    monkeypatch.setattr(dw, "listening_problem", lambda space_dir, payload: None)
-    monkeypatch.setattr(dw, "pauses", lambda root, **kw: {})
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"tris", "data", "miles"},
+    })
     monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)  # no real converge in tests
     monkeypatch.setattr(hp, "_owner", lambda: "gregor")  # the registry's owner (INS-3: the code names nobody)
     return written
@@ -972,8 +944,7 @@ def test_the_frame_and_the_stop_name_the_delegate_tool():
 
 
 def test_the_weak_check_example_has_no_double_quote():
-    import delegation_watch as dw
-    assert '"' not in dw._CHECK_EXAMPLE
+    assert '"' not in delegation.EXAMPLE
 
 
 # ── INS-3: who the requests go to is the install's registry, not the code ────
@@ -1138,6 +1109,54 @@ def test_in_a_switched_space_the_model_never_chooses_the_task_id(as_tris, tmp_pa
                                        payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
         assert out.startswith("appended item.create"), out
     assert len(taskledger.state_of(space)[0]) == 2
+
+
+def test_non_string_id_is_replaced_even_without_delegation_marker(as_tris, tmp_path, monkeypatch):
+    """Non-string id must never reach taskledger.Ledger.append even in a space without delegation-phase."""
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir(exist_ok=True)
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    import taskledger
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
+    assert out.startswith("appended item.create"), out
+    tasks, _ = taskledger.state_of(space)
+    assert len(tasks) == 1 and all(isinstance(tid, str) and tid != "['c1']" for tid in tasks)
+
+
+def test_runner_only_payload_hits_filing_problem_without_delegation_marker(as_tris, tmp_path, monkeypatch):
+    """A runner-only delegation must still pass through delegation.filing_problem (including human-only gate)."""
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir(exist_ok=True)
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"title": "Update cap table", "runner": "nightshift"})
+    import taskledger
+    assert out.startswith("Refused: nothing was filed") and "no assignee" in out, out
+    assert not taskledger.state_of(space)[0]
+
+
+def test_ledger_append_fails_closed_when_delegation_check_raises(as_tris, tmp_path, monkeypatch):
+    """Unexpected failure inside delegation check must return Refused:, never an unhandled exception."""
+    space = _delegation(tmp_path / "2-plur")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_problem", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"title": "Summarise the week", "assignee": "tris"})
+    assert out.startswith("Refused:") and "RuntimeError" in out, out
 
 
 def test_every_core_file_the_plugin_requires_ships_in_this_core():

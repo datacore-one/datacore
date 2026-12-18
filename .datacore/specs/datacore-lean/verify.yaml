@@ -18,7 +18,7 @@ models:
   - model: DatacoreSpec/Dates.lean
     covers: [.datacore/lib/date_utils.py, .datacore/lib/org_date_hook.py, .datacore/lib/org_date_validator.py, .datacore/lib/validate_org_dates.py, .datacore/lib/decay_and_review.py]
   - model: DatacoreSpec/NightshiftGates.lean
-    covers: [.datacore/lib/delegation_canary.py, .datacore/lib/cadence_liveness.py, .datacore/lib/jobs/recurrence.py, .datacore/lib/jobs/awake.py, .datacore/lib/ai_task_gate.py, .datacore/lib/workflow_executor.py, .datacore/lib/delegation_requirements.py]
+    covers: [.datacore/lib/cadence_liveness.py, .datacore/lib/jobs/recurrence.py, .datacore/lib/jobs/awake.py, .datacore/lib/ai_task_gate.py, .datacore/lib/workflow_executor.py, .datacore/lib/delegation_requirements.py]
   - model: DatacoreSpec/NightshiftLifecycle.lean
     covers: []
   - model: DatacoreSpec/Projector.lean
