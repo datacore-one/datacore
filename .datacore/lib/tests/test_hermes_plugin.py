@@ -1111,6 +1111,54 @@ def test_in_a_switched_space_the_model_never_chooses_the_task_id(as_tris, tmp_pa
     assert len(taskledger.state_of(space)[0]) == 2
 
 
+def test_non_string_id_is_replaced_even_without_delegation_marker(as_tris, tmp_path, monkeypatch):
+    """Non-string id must never reach taskledger.Ledger.append even in a space without delegation-phase."""
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir(exist_ok=True)
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    import taskledger
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"id": ["c1"], "title": "Summarise the week", "assignee": "tris"})
+    assert out.startswith("appended item.create"), out
+    tasks, _ = taskledger.state_of(space)
+    assert len(tasks) == 1 and all(isinstance(tid, str) and tid != "['c1']" for tid in tasks)
+
+
+def test_runner_only_payload_hits_filing_problem_without_delegation_marker(as_tris, tmp_path, monkeypatch):
+    """A runner-only delegation must still pass through delegation.filing_problem (including human-only gate)."""
+    space = _switched(tmp_path / "2-plur")
+    (space / "org").mkdir(exist_ok=True)
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_defaults", lambda: {
+        "listens": lambda who: None, "repo_of": lambda s: None, "people": {"gregor"}})
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"title": "Update cap table", "runner": "nightshift"})
+    import taskledger
+    assert out.startswith("Refused: nothing was filed") and "no assignee" in out, out
+    assert not taskledger.state_of(space)[0]
+
+
+def test_ledger_append_fails_closed_when_delegation_check_raises(as_tris, tmp_path, monkeypatch):
+    """Unexpected failure inside delegation check must return Refused:, never an unhandled exception."""
+    space = _delegation(tmp_path / "2-plur")
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    monkeypatch.setattr(hp, "_publish_soon", lambda space_dir: None)
+    import delegation
+    monkeypatch.setattr(delegation, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(delegation, "filing_problem", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    out = hp.ledger_append_handler(space="2-plur", type="item.create",
+                                   payload={"title": "Summarise the week", "assignee": "tris"})
+    assert out.startswith("Refused:") and "RuntimeError" in out, out
+
+
 def test_every_core_file_the_plugin_requires_ships_in_this_core():
     """14 December 2026: the plugin required ledger/__init__.py, deleted with the old ledger the day before, so on
     every machine whose core was updated identity() failed and every Hermes tool call was refused."""

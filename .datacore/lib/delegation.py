@@ -11,7 +11,7 @@ deferred task. The judge is not the worker: it reads the ledger, never an agent'
     delegation.py check    [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
     delegation.py who      [--root ~/Data] [--no-fetch]
     delegation.py outcomes [--root ~/Data] [--state-dir DIR] [--no-fetch] [--dry-run]
-    delegation.py canary   --space DIR --assignee AGENT [--writer ACTOR@MACHINE] [--state-dir DIR]
+    delegation.py canary   [--space DIR] [--assignee AGENT] [--writer ACTOR@MACHINE] [--state-dir DIR]
     delegation.py review   [--root ~/Data] [--writer ACTOR@MACHINE]      # nightly: wake, then approve
 
 A space runs on this code when its marker `.datacore/delegation-phase` says `delegation` (fat-loss step 11); until
@@ -56,6 +56,7 @@ def stopped(space):
 
 
 def stop(space, why):
+    STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     (STATE_DIR / "delegation-stopped").mkdir(parents=True, exist_ok=True, mode=0o700)
     (STATE_DIR / "delegation-stopped" / Path(space).name).write_text(f"{iso(time.time())} {why}\n")
 

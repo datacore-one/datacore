@@ -863,16 +863,20 @@ def ledger_append_handler(space: str = "", payload=None, **kw) -> str:
         return (f"Refused: nothing was filed; {space} is not on the task ledger, so no runner would pick the "
                 f"delegation up. File it in a space on the task ledger, e.g. {_example()}")
     if etype == "item.create":
-        import delegation as _D  # noqa: PLC0415
-        is_delegation = _D.on(space_dir) or any(payload.get(k) for k in ("assignee", "asked_by", "route"))
-        if _D.on(space_dir) or not str(payload.get("id") or "").strip():
-            payload = {**payload, "id": _new_item_id(payload)}
-        if payload.get("check"):
-            payload = {**payload, "check": _D.clean_check(payload["check"])}
-        if is_delegation:
-            why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())
-            if why:
-                return f"Refused: {why}" if why.startswith("nothing") else f"Refused: nothing was filed. {why}"
+        try:
+            import delegation as _D  # noqa: PLC0415
+            is_delegation = _D.on(space_dir) or any(payload.get(k) for k in ("assignee", "asked_by", "route", "runner"))
+            raw_id = payload.get("id")
+            if _D.on(space_dir) or not isinstance(raw_id, str) or not raw_id.strip():
+                payload = {**payload, "id": _new_item_id(payload)}
+            if payload.get("check"):
+                payload = {**payload, "check": _D.clean_check(payload["check"])}
+            if is_delegation:
+                why = _D.filing_problem(space_dir, payload, **_D.filing_defaults())
+                if why:
+                    return f"Refused: {why}" if why.startswith("nothing") else f"Refused: nothing was filed. {why}"
+        except Exception as exc:  # noqa: BLE001
+            return f"Refused: the delegation check failed ({type(exc).__name__})."
     # A delegation is a create in the task ledger, under this host's writer.
     try:
         # What a delegation may carry (review B5): never approval, keys, links or run bookkeeping from the model.
