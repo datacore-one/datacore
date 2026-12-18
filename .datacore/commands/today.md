@@ -130,8 +130,9 @@ EXISTS and would have skipped the briefing entirely.
 6. Start interactive session
 
 **If STUB, NO_BRIEFING or NO_FILE:**
-Run Step 16 now: it puts the one generator's briefing into the journal (and
-generates it with `cos_reasoning.generate()` when today has none). Then continue
+Run Step 16 now: it puts the one generator's briefing into the journal. It
+pulls the box's briefing first, and generates one with `cos_reasoning.generate()`
+from main's code only when the box has none. Then continue
 with step 3 to gather context for the conversation. A STUB is the generator's
 own plain-facts fallback; Step 16 replaces it only with a newer artifact from
 the same generator, never with text composed here.
@@ -735,23 +736,31 @@ Pattern sources: productivity, habit streaks, task trends, readiness correlation
 
 **Output location:** `0-personal/notes/journals/YYYY-MM-DD.md`
 
-The section comes from the one generator, rendered by chief-of-staff:
+The section comes from the one generator, rendered by chief-of-staff. One
+command does all of it:
 
 ```bash
-python3 .datacore/modules/chief-of-staff/server/lib/cos_journal.py
+python3 .datacore/lib/briefing_ensure.py      # prints "briefing: box", "briefing: mac" or "briefing: none"
 ```
 
-It renders today's artifact (`~/.datacore/cos/briefings/YYYY-MM-DD/app-briefing.json`,
-written by `cos_reasoning.generate()` on the box and synced, or by the app's
-fallback) into the journal, replacing the section in place. When it says there
-is no artifact for today, generate one with the same function, then run it again:
+1. It pulls the box's briefing first (`artifact_sync.py --role client`). The box
+   writes it every morning, and it can exist while the journal route through
+   Gitea is down.
+2. If today's artifact (`~/.datacore/cos/briefings/YYYY-MM-DD/app-briefing.json`)
+   has a headline, it renders it with
+   `.datacore/modules/chief-of-staff/server/lib/cos_journal.py`.
+3. Only if the box has none does it run `cos_reasoning.generate()` on the Mac,
+   from a clean worktree of datacore-app at origin/main
+   (`.datacore/worktrees/app-main`), never from the development checkout,
+   which can sit on any branch. Then it renders.
 
-```bash
-(cd 2-datacore/2-projects/datacore-app/daemon && .venv/bin/python -c "import asyncio, pathlib; from datacored.adapters import cos_reasoning as r; print(asyncio.run(r.generate(pathlib.Path.home() / 'Data'))['status'])")
-```
+On 18 December 2026 the box's briefing existed, but this step generated first,
+from a development checkout 100 commits behind main, and journalled a degraded
+briefing.
 
-If that does not print `ready`, the journal gets no briefing today: say so to
-the owner and name the error. Never write the section by hand.
+If it prints `briefing: none`, the journal gets no briefing today. Before you
+tell the owner, find the cause in its output (the pull, the worktree, the
+generator) and fix what you can. Never write the section by hand.
 
 **The Daily Briefing ALWAYS goes at the top** (after frontmatter).
 
