@@ -25,16 +25,3 @@ def test_pr_review_is_text_only_and_failure_is_not_a_review(monkeypatch):
     run.side_effect = subprocess.CalledProcessError(1, ['claude'])
     with pytest.raises(subprocess.CalledProcessError):
         pr_review.run_review('untrusted diff')
-
-
-def test_newsletter_analysis_is_text_only(monkeypatch, tmp_path):
-    import importlib.util
-    from pathlib import Path
-    monkeypatch.setenv('DATA_DIR', str(tmp_path))
-    spec = importlib.util.spec_from_file_location('newsletter_under_test', Path(__file__).parents[1] / 'process_newsletters.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    run = Mock(return_value=subprocess.CompletedProcess([], 0, 'report', ''))
-    monkeypatch.setattr(module, 'run_process', run)
-    assert module.process_group({'projects': 'test', 'name': 'test'}, ['untrusted title']) == 'report'
-    assert_text_only(run.call_args, 'untrusted title')

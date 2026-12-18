@@ -155,7 +155,6 @@ def test_credential_probes_never_follow_redirects_or_expose_error_content(monkey
 def test_shared_env_parser_retains_shell_quoted_literals(tmp_path):
     import shlex
     from env_utils import parse_env_file
-    import ask_models
     value="literal ' quote and $(no-execution)"
     path=tmp_path/'env'; path.write_text('export TEST_KEY='+shlex.quote(value)+'\n')
     assert parse_env_file(path) == {'TEST_KEY':value}

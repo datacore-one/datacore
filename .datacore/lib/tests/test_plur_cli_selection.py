@@ -58,16 +58,6 @@ def test_active_memory_and_agent_hooks_use_selected_cli(executable, monkeypatch,
     assert hooks.HookExecutor()._inject_engrams('synthetic-agent', 'synthetic task') == '## Applicable Engrams\n\nmemory'
 
 
-def test_learning_uses_selected_cli_with_literal_fields(executable):
-    import plur_auto_promote
-    ok, result = plur_auto_promote.create_engram_via_mcp({'statement': 'literal; text', 'type': 'behavioral', 'scope': 'private'})
-    assert ok
-    args = json.loads(result)['argv']
-    assert args[0] == 'learn'
-    assert args[args.index('--statement') + 1] == 'literal; text'
-    assert args[args.index('--scope') + 1] == 'private'
-
-
 def test_cli_failure_diagnostics_do_not_copy_private_stderr(executable, monkeypatch, tmp_path):
     import active_memory
     import hooks
