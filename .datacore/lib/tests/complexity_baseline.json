@@ -251,6 +251,10 @@
     "mccabe": 19,
     "span": 34
   },
+  "catalog_update.py::module_rows": {
+    "mccabe": 13,
+    "span": 37
+  },
   "check_diagnosis.py::_missing_file_cause": {
     "mccabe": 16,
     "span": 23
@@ -846,6 +850,14 @@
   "find_reconnection_candidates.py::score_contact": {
     "mccabe": 11,
     "span": 48
+  },
+  "firm_journal_line.py::day_line": {
+    "mccabe": 11,
+    "span": 14
+  },
+  "firm_journal_line.py::write_line": {
+    "mccabe": 12,
+    "span": 25
   },
   "fleet_dashboard.py::_build_vessels": {
     "mccabe": 17,
@@ -1831,6 +1843,14 @@
     "mccabe": 19,
     "span": 78
   },
+  "journal_repair.py::main": {
+    "mccabe": 13,
+    "span": 29
+  },
+  "journal_repair.py::nest": {
+    "mccabe": 26,
+    "span": 29
+  },
   "k3s/images/agent-dsh/dsh-agent/bridge.py::Bridge.consider": {
     "mccabe": 14,
     "span": 30
@@ -2182,6 +2202,18 @@
   "nightshift_queue_board.py::apply": {
     "mccabe": 19,
     "span": 33
+  },
+  "nightshift_recover_stranded.py::main": {
+    "mccabe": 19,
+    "span": 40
+  },
+  "nightshift_recover_stranded.py::prune_repo": {
+    "mccabe": 14,
+    "span": 44
+  },
+  "nightshift_recover_stranded.py::recover_repo": {
+    "mccabe": 27,
+    "span": 102
   },
   "node_runtime/verify_environment.py::_package_path": {
     "mccabe": 11,
@@ -2654,6 +2686,10 @@
   "public_download.py::_fetch": {
     "mccabe": 46,
     "span": 151
+  },
+  "public_download.py::_fetch.connect": {
+    "mccabe": 12,
+    "span": 34
   },
   "public_download.py::declared_proxy": {
     "mccabe": 12,

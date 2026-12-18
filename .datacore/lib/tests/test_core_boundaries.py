@@ -13,7 +13,7 @@ from pathlib import Path
 LIB_DIR = Path(__file__).resolve().parents[1]
 
 FORBIDDEN_IMPORT_PREFIXES = (
-    "modules.",
+    "modules",
     "datacore.modules",
     "datacortex",
 )
@@ -53,28 +53,28 @@ def find_forbidden_imports(source: str) -> list[tuple[int, str]]:
             for alias in node.names:
                 if _is_forbidden_import(alias.name):
                     hits.append((node.lineno, alias.name))
-        elif isinstance(node, ast.ImportFrom) and node.module:
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             if _is_forbidden_import(node.module):
                 hits.append((node.lineno, node.module))
     return hits
 
 
 def _is_forbidden_import(name: str) -> bool:
-    return any(name == p.rstrip(".") or name.startswith(p) for p in FORBIDDEN_IMPORT_PREFIXES)
+    return any(name == p or name.startswith(p + ".") for p in FORBIDDEN_IMPORT_PREFIXES)
 
 
 def find_forbidden_filenames(lib_dir: Path = LIB_DIR) -> list[str]:
     bad: list[str] = []
     for path in iter_core_python_files(lib_dir):
         if any(path.name.startswith(prefix) for prefix in FORBIDDEN_CORE_PREFIXES):
-            bad.append(str(path.relative_to(lib_dir)))
+            bad.append(path.relative_to(lib_dir).as_posix())
     return bad
 
 
 def test_core_lib_never_imports_modules() -> None:
     violations: list[str] = []
     for path in iter_core_python_files():
-        rel = str(path.relative_to(LIB_DIR))
+        rel = path.relative_to(LIB_DIR).as_posix()
         source = path.read_text(encoding="utf-8", errors="replace")
         for lineno, mod in find_forbidden_imports(source):
             if (rel, mod) in LEGACY_ALLOWED_IMPORTS:
@@ -89,8 +89,13 @@ def test_no_domain_leaked_filenames_in_core() -> None:
 
 
 def test_detector_catches_forbidden_import() -> None:
-    hits = find_forbidden_imports("import modules.crm.lib.contacts\nfrom datacortex.core import db\n")
-    assert len(hits) == 2
+    hits = find_forbidden_imports(
+        "import modules.crm.lib.contacts\n"
+        "from datacortex.core import db\n"
+        "import datacortex_utils\n"
+        "from .modules import local_helper\n"
+    )
+    assert [m for _, m in hits] == ["modules.crm.lib.contacts", "datacortex.core"]
 
 
 def test_detector_catches_forbidden_filename(tmp_path: Path) -> None:

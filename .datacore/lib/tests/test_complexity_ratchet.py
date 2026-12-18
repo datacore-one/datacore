@@ -59,6 +59,8 @@ def analyze_source(source: str, rel_path: str) -> dict[str, dict[str, int]]:
                 if span > MAX_SPAN or cc > MAX_MCCABE:
                     over[f"{rel_path}::{qual}"] = {"span": span, "mccabe": cc}
                 visit(child, qual)
+            else:
+                visit(child, prefix)
 
     visit(tree, "")
     return over
@@ -70,7 +72,7 @@ def scan_library(lib_dir: Path = LIB_DIR) -> dict[str, dict[str, int]]:
         rel_parts = path.relative_to(lib_dir).parts
         if "tests" in rel_parts or "__pycache__" in rel_parts or path.name.startswith("test_"):
             continue
-        rel = str(path.relative_to(lib_dir))
+        rel = path.relative_to(lib_dir).as_posix()
         source = path.read_text(encoding="utf-8", errors="replace")
         result.update(analyze_source(source, rel))
     return result
@@ -119,4 +121,12 @@ def test_ratchet_rejects_high_mccabe() -> None:
     src = f"def branchy(x):\n{branches}\n    return -1\n"
     over = analyze_source(src, "demo.py")
     assert over["demo.py::branchy"]["mccabe"] == 12
+    assert check_against_baseline(over, {}) != []
+
+
+def test_ratchet_catches_function_nested_in_control_flow() -> None:
+    body = "".join(f"        x = {i}\n" for i in range(55))
+    src = f"if True:\n    def hidden_monolith():\n{body}"
+    over = analyze_source(src, "demo.py")
+    assert "demo.py::hidden_monolith" in over
     assert check_against_baseline(over, {}) != []
