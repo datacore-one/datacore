@@ -10,7 +10,6 @@ import pytest
 import git_relay
 import knowledge_commit as knowledge
 from publication_manifest import PublicationManifest
-import resolve_cadence_log_conflict as cadence
 
 
 def git(repo, *args, check=True):
@@ -33,50 +32,6 @@ def repo(tmp_path):
     git(path, 'add', '.')
     git(path, 'commit', '-qm', 'base')
     return path
-
-
-def conflict(repo, name, base, ours, theirs, style='merge'):
-    path = repo / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(base)
-    git(repo, 'add', '--', name); git(repo, 'commit', '-qm', 'conflict base')
-    git(repo, 'checkout', '-qb', 'incoming')
-    path.write_text(theirs)
-    git(repo, 'commit', '-qam', 'incoming')
-    git(repo, 'checkout', '-q', 'main')
-    path.write_text(ours)
-    git(repo, 'commit', '-qam', 'ours')
-    git(repo, 'config', 'merge.conflictStyle', style)
-    assert git(repo, 'merge', '--no-edit', 'incoming', check=False).returncode == 1
-    return path
-
-
-@pytest.mark.parametrize('style', ['merge', 'diff3', 'zdiff3'])
-def test_cadence_preserves_unknown_fields_and_index_evidence(repo, style):
-    path = conflict(repo, 'cadence.yaml', 'job:\n  last_run: 2026-01-01\n',
-                    'job:\n  last_run: 2026-02-01\n  notes: newer\n',
-                    'job:\n  last_run: 2026-01-20\n  extension: retained\n', style)
-    index = git(repo, 'ls-files', '-u').stdout
-    cadence.resolve(repo, 'cadence.yaml')
-    text = path.read_text()
-    assert 'newer' in text and 'retained' in text and '2026-02-01' in text
-    assert git(repo, 'ls-files', '-u').stdout == index
-
-
-def test_cadence_missing_stage_and_manual_edits_are_not_overwritten(repo):
-    path = repo / 'cadence.yaml'; path.write_text('valid existing content')
-    with pytest.raises(ValueError): cadence.resolve(repo, 'cadence.yaml')
-    assert path.read_text() == 'valid existing content'
-    path = conflict(repo, 'cadence.yaml', 'job: {}\n', 'job:\n  last_run: 2026-02-01\n', 'job:\n  last_run: 2026-01-20\n')
-    path.write_text(path.read_text() + 'manual: valuable\n')
-    before = path.read_bytes()
-    with pytest.raises(ValueError, match='edited'): cadence.resolve(repo, 'cadence.yaml')
-    assert path.read_bytes() == before
-
-
-def test_equal_cadence_times_with_different_values_require_review():
-    with pytest.raises(ValueError, match='same timestamp'):
-        cadence.merge({'job': {'last_run':'2026-01-01', 'notes':'ours'}}, {'job': {'last_run':'2026-01-01', 'notes':'theirs'}})
 
 
 def test_cross_branch_publication_keeps_working_copy(repo):

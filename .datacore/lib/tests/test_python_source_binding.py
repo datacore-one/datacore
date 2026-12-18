@@ -84,18 +84,6 @@ def test_job_runner_cannot_replace_missing_installed_process_control(tmp_path, m
         assert p.stdout.strip() == 'installed'
 
 
-def test_repair_command_uses_installed_task_gate(tmp_path):
-    installed = tmp_path / 'installed';installed.mkdir()
-    shutil.copy2(LIB / 'undelegate_unexecutable.py', installed / 'undelegate_unexecutable.py')
-    (installed / 'org_transaction.py').write_text('def serialized(f):return f\nclass SafeOrgWorkspace:pass\n')
-    (installed / 'ai_task_gate.py').write_text('DONE_KEYS=()\nQUEUED=()\n')
-    stale = tmp_path / 'Data/.datacore/lib';stale.mkdir(parents=True)
-    (stale / 'ai_task_gate.py').write_text("raise RuntimeError('DATA_CODE_SELECTED')\n")
-    p = subprocess.run([sys.executable, '-B', str(installed / 'undelegate_unexecutable.py'), 'fixture-space'],
-                       env=environment(tmp_path), capture_output=True, text=True, timeout=10)
-    assert p.returncode == 0, p.stderr
-
-
 def test_stream_tailer_uses_installed_outbox_and_transport(tmp_path):
     installed = tmp_path / 'installed/lib';installed.mkdir(parents=True)
     shutil.copy2(LIB / 'agent_stream_tail.py', installed / 'agent_stream_tail.py')

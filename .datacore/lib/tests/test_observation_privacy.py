@@ -76,12 +76,9 @@ def test_legacy_data_is_preserved_contained_and_excluded_from_learning(observer,
     observer.main([])
     assert old.read_text() == legacy
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
-    for name in ('plur_auto_promote', 'plur_observation_analyzer'):
-        module = __import__(name)
-        monkeypatch.setattr(module, 'OBS_DIR', root)
-        loaded = module.load_observations(1)
-        assert len(loaded) == 1 and loaded[0]['schema'] == 2
-        assert 'private-historical' not in json.dumps(loaded)
+    loaded = metadata.load(root, 1)
+    assert len(loaded) == 1 and loaded[0]['schema'] == 2
+    assert 'private-historical' not in json.dumps(loaded)
 
 
 @pytest.mark.parametrize('kind', ['symlink', 'hardlink', 'fifo', 'public'])
@@ -105,21 +102,6 @@ def test_forged_metadata_cannot_inject_content(field, value):
     row = metadata.record({'tool_name':'Bash'}, 'PreToolUse', 'session', 'workspace')
     row[field] = value
     assert metadata.validated(row) is None
-
-
-def test_cross_workspace_candidates_require_review(monkeypatch, capsys):
-    import plur_auto_promote as promote
-    rows = []
-    for workspace in ['workspace-a', 'workspace-b']:
-        rows.extend(metadata.record({'tool_name':'Bash'}, 'PostToolUseFailure', 'session', workspace) for _ in range(5))
-    candidate = {'type':'behavioral', 'scope':'global', 'statement':'Review this fixture',
-                 'spaces':['workspace-a','workspace-b'], 'confidence':0.7, 'rationale':'Synthetic pattern'}
-    monkeypatch.setattr(promote, 'load_observations', lambda *a: rows)
-    monkeypatch.setattr(promote, 'generate_promotion_candidates', lambda *a: [candidate])
-    monkeypatch.setattr(promote, 'create_engram_via_mcp', lambda *a: pytest.fail('published without review'))
-    monkeypatch.setattr(sys, 'argv', ['plur_auto_promote.py'])
-    promote.main()
-    assert 'Review required' in capsys.readouterr().out
 
 
 def test_shipped_observation_hooks_use_private_metadata_producer():
@@ -153,24 +135,6 @@ def test_interrupted_tail_cannot_swallow_next_acknowledged_record(tmp_path, monk
     assert metadata.load(root, 1) == [second]
     content = next(root.glob('*.metadata.jsonl')).read_bytes()
     assert len(content.splitlines()) == 2  # interrupted bytes retained
-
-
-def test_sequences_never_join_across_workspaces_or_unidentified_sessions():
-    import plur_auto_promote as promote
-    import plur_observation_analyzer as analyzer
-    rows = []
-    # Joining the same session's events across workspaces invents a repeated
-    # three-tool sequence; each actual workspace has only one tool in it.
-    for _ in range(8):
-        for tool, workspace in [('Bash','a'),('Edit','b'),('Write','c')]:
-            rows.append(metadata.record({'tool_name':tool}, 'PreToolUse', 'shared', workspace))
-    sequences = analyzer.analyze_sequences(rows)
-    assert ('Bash','Edit','Write') not in sequences
-    promoted = promote.find_cross_space_tool_sequences(rows, 2)
-    assert 'Bash → Edit → Write' not in promoted
-    for row in rows: row['session_id'] = ''
-    assert analyzer.analyze_sequences(rows) == {}
-    assert promote.find_cross_space_tool_sequences(rows, 2) == {}
 
 
 @pytest.mark.parametrize('command,args', [

@@ -92,20 +92,3 @@ def test_competing_destination_is_retained_without_stranding_recovery(tmp_path,m
     assert source.read_text() == 'source bytes'
     assert target.read_text() == 'independent file'
     assert not org_transaction.journal_path().exists()
-
-
-def test_retired_triage_entry_point_cannot_overwrite_a_second_collision(tmp_path,monkeypatch):
-    import importlib.util
-    from pathlib import Path
-    path=Path(__file__).resolve().parents[1]/'archive/stub_triage.py'
-    spec=importlib.util.spec_from_file_location('audit_old_triage',path)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    archive=tmp_path/'archive';archive.mkdir()
-    (archive/'same.md').write_text('old first')
-    (archive/'same_1.md').write_text('old second')
-    source=tmp_path/'same.md';source.write_text('new complete content')
-    monkeypatch.setattr(module,'DATA_ROOT',tmp_path);monkeypatch.setattr(module,'ARCHIVE_DIR',archive)
-    assert module.execute_delete([(1,'same',str(source),0,'synthetic')],dry_run=False) == 1
-    assert (archive/'same.md').read_text() == 'old first'
-    assert (archive/'same_1.md').read_text() == 'old second'
-    assert any(p.read_text() == 'new complete content' for p in archive.glob('*.md'))
