@@ -43,6 +43,8 @@ def test_semantic_org_changes_reach_real_sync_without_silent_loss(tmp_path, case
         theirs = BASE.replace("Body", "Changed body")
     commit(i, a, "notes.org", ours)
     commit(i, b, "notes.org", theirs)
+    ours_ref = i.git(a, "rev-parse", "HEAD").stdout.strip()
+    theirs_ref = i.git(b, "rev-parse", "HEAD").stdout.strip()
     sync(i, a)
     r = observe(
         i,
@@ -55,8 +57,25 @@ def test_semantic_org_changes_reach_real_sync_without_silent_loss(tmp_path, case
         text = (b / "notes.org").read_text()
         assert "** TODO" in text and ":OWNER:" not in text
     else:
-        assert any("notes.org" in str(t) for t in i.state(b)[0].values()), (
-            "conflict was not surfaced as a task"
+        conflicts = [t for t in i.state(b)[0].values() if "notes.org" in str(t)]
+        assert conflicts, "conflict was not surfaced as a task"
+        revisions = i.git(
+            b, "log", "--all", "--full-history", "--format=%H", "--", "notes.org"
+        ).stdout.splitlines()
+        versions = [i.git(b, "show", f"{rev}:notes.org").stdout for rev in revisions]
+        assert ours in versions and theirs in versions, (
+            "one conflicting version is no longer recoverable"
+        )
+        description = "\n".join(str(t) for t in conflicts).lower()
+        described_sides = (
+            ("alpha" in description and "beta" in description)
+            if case == "add-add"
+            else ("delet" in description and "changed body" in description)
+        )
+        linked_sides = ours_ref in description and theirs_ref in description
+        assert "conflict" in description and (described_sides or linked_sides), (
+            "owner conflict task does not describe the competing edits",
+            conflicts,
         )
     assert ["algos/org_tree_merge.py", "merge_org_trees"] in r["calls"], (
         "live Org sync bypasses semantic merger"

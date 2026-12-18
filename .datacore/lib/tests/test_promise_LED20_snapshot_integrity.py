@@ -55,6 +55,28 @@ def test_cache_refreshes_and_corruption_is_never_hidden(tmp_path):
     )
     assert r["result"]["problems"], r
     p = i.ledger(s, "state", check=False)
-    assert p.returncode != 0 or "problem" in p.stdout.lower() or p.stderr.strip(), (
-        "public state CLI hid read errors"
+    output = p.stdout + p.stderr
+    assert any(problem in output for problem in r["result"]["problems"]), (
+        "public state CLI hid the specific ledger read error",
+        r["result"],
+        output,
+    )
+
+
+def test_public_reader_reaches_snapshot_and_returns_healthy_state(tmp_path):
+    i = Install(tmp_path)
+    s = i.repo()
+    tid = i.add(s)
+    r = observe(
+        i,
+        "from pathlib import Path; import taskledger as L; "
+        "state,problems=L.state_of(Path(sys.argv[1])); "
+        "result={'state':state,'problems':problems}",
+        s,
+    )
+    assert r["result"]["state"][tid]["title"] == "Write the report"
+    assert not r["result"]["problems"]
+    assert ["taskledger.py", "state_with_snapshot"] in r["calls"], (
+        "public state reader does not use the snapshot helper",
+        r,
     )
