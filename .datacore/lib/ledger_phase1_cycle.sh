@@ -62,12 +62,16 @@ echo "=== $(date -u '+%F %H:%MZ') phase-1 cycle ==="
 # under the root are not.
 # OFFLINE IS A CONDITION, NOT A FAILURE (SYN-7, DIP-0051).
 offline_only() {
-  grep -qE '^OFFLINE |fetch failed \(offline\?\)' "$1" 2>/dev/null
+  # Check both stdout log and sync-attention.txt (gitsync suppresses repeat stdout lines).
+  local log="$1" name="$2"
+  grep -qE '^OFFLINE |fetch failed \(offline\?\)' "$log" 2>/dev/null && return 0
+  [ ! -s "$log" ] && grep -qE "^OFFLINE ${name}:" "$STATE/sync-attention.txt" 2>/dev/null
 }
 converge_reason() {
-  local r
-  r="$(grep -E '^(BLOCKED|REFUSED|OFFLINE|CONFLICT) ' "$1" 2>/dev/null | head -1)"
-  [ -n "$r" ] || r="$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1)"
+  local log="$1" name="$2" r
+  r="$(grep -E '^(BLOCKED|REFUSED|OFFLINE|CONFLICT) ' "$log" 2>/dev/null | head -1)"
+  [ -n "$r" ] || r="$(grep -E "^(BLOCKED|REFUSED|OFFLINE) ${name}:" "$STATE/sync-attention.txt" 2>/dev/null | head -1)"
+  [ -n "$r" ] || r="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -1)"
   printf '%s' "${r:-no output}"
 }
 FAILED_SPACES=" "
@@ -78,24 +82,24 @@ converge_one() {
   log="$STATE/phase1-converge-$name.log"
   if "$PY" "$LIB/gitsync.py" run --root "$DATACORE_ROOT" --repo "$name" > "$log" 2>&1; then
     rm -f "$STATE/phase1-converge-$name.failed"
-    if offline_only "$log"; then
+    if offline_only "$log" "$name"; then
       echo "converge $name: offline; this host will receive it when the network returns"
       offline=$((offline + 1))
     fi
     return 0
   fi
-  if offline_only "$log"; then
+  if offline_only "$log" "$name"; then
     echo "converge $name: offline; this host will receive it when the network returns"
     offline=$((offline + 1))
     return 0
   fi
   if grep -qE '"went_through": true|^CONFLICT ' "$log" 2>/dev/null; then
     rm -f "$STATE/phase1-converge-$name.failed"
-    echo "converge $name: went through; waiting for a person: $(converge_reason "$log")"
+    echo "converge $name: went through; waiting for a person: $(converge_reason "$log" "$name")"
     return 0
   fi
-  echo "converge $name: FAILED: $(converge_reason "$log") (skipping this space; see $log)"
-  converge_reason "$log" > "$STATE/phase1-converge-$name.failed"
+  echo "converge $name: FAILED: $(converge_reason "$log" "$name") (skipping this space; see $log)"
+  converge_reason "$log" "$name" > "$STATE/phase1-converge-$name.failed"
   FAILED_SPACES="$FAILED_SPACES$name "
   rc=1
   return 1
