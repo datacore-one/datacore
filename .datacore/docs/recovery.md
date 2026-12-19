@@ -4,7 +4,7 @@ Tasks live in the task ledger (DIP-0034). Start here:
 
 ```sh
 python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
-python3 ~/Data/.datacore/lib/ledger_transport.py status
+python3 ~/Data/.datacore/lib/gitsync.py check ~/Data
 ```
 
 ## The check reports a problem
@@ -37,7 +37,7 @@ from, and never deletions), then push.
 git -C ~/Data/<space> branch --no-merged origin/main --list 'nightshift/run-*'
 python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data
 python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data --execute
-python3 ~/Data/.datacore/lib/ledger_transport.py status
+python3 ~/Data/.datacore/lib/gitsync.py check ~/Data
 ```
 
 ## Stale log (rewound log)
@@ -108,5 +108,5 @@ creds sync
 ```bash
 printf 'manual\n' > ~/Data/<space>/.datacore/sync-phase
 touch ~/.datacore/state/jobcheck-off
-python3 ~/Data/.datacore/lib/ledger_transport.py status
+python3 ~/Data/.datacore/lib/gitsync.py check ~/Data
 ```

@@ -37,7 +37,7 @@ GEO jobs and does not replace them. GEO measures what answer engines say; this w
 6. **Push:** commit the run folder and tasks; `git push`. The runner records the run.
 
 ## DELIVERY FORMAT (IMPORTANT)
-Your final response goes to Gregor on Telegram:
+Your final response goes to the owner on Telegram:
 
 - Title: "News to react to — {Human-friendly date}"
 - Up to 3 bullets: the story, why PLUR can speak to it, react-by time

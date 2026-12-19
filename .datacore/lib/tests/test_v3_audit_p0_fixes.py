@@ -138,6 +138,70 @@ def test_org_tree_merge_exhaustive_3node_one_sided_hierarchy_preserved() -> None
     assert mismatches == 0
 
 
+def test_org_tree_merge_exhaustive_6300_parent_demote_and_peer_add_child() -> None:
+    """Every 3-node base × 3-node ours restructure × valid 4th-node insertion in theirs preserves exact parent map."""
+    import itertools
+    from algos.org_tree_merge import _parent_map, parse_org_nodes
+
+    def render(seq: list[tuple[str, int]]) -> str:
+        return "".join(f"{'*' * lvl} {nid}\n:PROPERTIES:\n:ID: {nid}\n:END:\n" for nid, lvl in seq)
+
+    shapes: list[list[tuple[str, int]]] = []
+    for perm in itertools.permutations(("a", "b", "c")):
+        for l2 in (1, 2):
+            for l3 in range(1, l2 + 2):
+                shapes.append([(perm[0], 1), (perm[1], l2), (perm[2], l3)])
+
+    # Exact 2-node and 3-node Round-2 counterexamples first.
+    m2, c2 = merge_org_trees(
+        render([("a", 1), ("b", 1)]),
+        render([("a", 1), ("b", 2)]),
+        render([("a", 1), ("b", 1), ("d", 2)]),
+    )
+    assert c2 == []
+    assert _parent_map(parse_org_nodes(m2)) == {"a": None, "b": "a", "d": "b"}
+
+    m3, c3 = merge_org_trees(
+        render([("a", 1), ("b", 1), ("c", 1)]),
+        render([("a", 1), ("b", 1), ("c", 2)]),
+        render([("a", 1), ("b", 1), ("c", 1), ("d", 2)]),
+    )
+    assert c3 == []
+    assert _parent_map(parse_org_nodes(m3)) == {"a": None, "b": None, "c": "b", "d": "c"}
+
+    # Exhaustive 7,560-case check (30 bases × 30 ours × every valid 4th-node insertion in theirs).
+    total = 0
+    mismatches = 0
+    for b_seq in shapes:
+        b_doc = render(b_seq)
+        b_par = _parent_map(parse_org_nodes(b_doc))
+        t_variants: list[tuple[str, dict[str, str | None]]] = []
+        for idx in range(len(b_seq) + 1):
+            max_lvl = 1 if idx == 0 else b_seq[idx - 1][1] + 1
+            for lvl in range(1, max_lvl + 1):
+                t_seq = b_seq[:idx] + [("d", lvl)] + b_seq[idx:]
+                t_doc = render(t_seq)
+                t_variants.append((t_doc, _parent_map(parse_org_nodes(t_doc))))
+        for o_seq in shapes:
+            o_doc = render(o_seq)
+            o_par = _parent_map(parse_org_nodes(o_doc))
+            for t_doc, t_par in t_variants:
+                total += 1
+                expected: dict[str, str | None] = {"d": t_par["d"]}
+                conflict_expected = False
+                for nid in ("a", "b", "c"):
+                    oc = o_par[nid] != b_par[nid]
+                    tc = t_par[nid] != b_par[nid]
+                    if oc and tc and o_par[nid] != t_par[nid]:
+                        conflict_expected = True
+                    expected[nid] = o_par[nid] if oc else (t_par[nid] if tc else b_par[nid])
+                m_doc, conf = merge_org_trees(b_doc, o_doc, t_doc)
+                if not conf and not conflict_expected and _parent_map(parse_org_nodes(m_doc)) != expected:
+                    mismatches += 1
+    assert total == 7560
+    assert mismatches == 0
+
+
 # --- P0 #4: jobcheck fail-closed on missing or explicit manifest -----------------------
 
 
