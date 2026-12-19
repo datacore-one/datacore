@@ -93,8 +93,9 @@ def test_recheck_reports_repaired_and_still_failing_and_does_not_page_a_repair_h
     not paged at 03:30, and never "review the pull request" when there is none."""
     frag, sent = _recheck_with_one_repair(tmp_path, monkeypatch)
     assert [r["title"] for r in frag["repaired"]] == ["unit x failed"]
-    assert frag["still_failing"][0]["item"] == "repair-v2-egress"
-    assert frag["still_failing"][0]["needs"].startswith("in repair")
+    assert frag["still_failing"] == []
+    assert frag["in_repair"][0]["item"] == "repair-v2-egress"
+    assert frag["in_repair"][0]["needs"].startswith("in repair")
     assert sent == []
 
 
@@ -110,7 +111,8 @@ def test_a_pull_request_no_second_model_reviewed_is_not_the_owners_yet(tmp_path,
     import cross_model_audit
     monkeypatch.setattr(cross_model_audit, "pr_reviews", lambda url: [{"family": "claude", "kind": "comment"}])
     frag, _ = _recheck_with_one_repair(tmp_path, monkeypatch, pr="https://x/pull/7")
-    assert frag["still_failing"][0]["needs"].startswith("in review: a second model reviews")
+    assert frag["still_failing"] == []
+    assert frag["in_repair"][0]["needs"].startswith("in review: a second model reviews")
 
 
 def test_a_repair_still_failing_after_24_hours_pages_the_owner(tmp_path, monkeypatch):

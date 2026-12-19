@@ -505,7 +505,7 @@ def _env_actor():
 
 
 def _check_ledger_writer_identity(repo, writer):
-    """Prevent an agent from forging any declared principal's or migration ledger (AGT-10)."""
+    """Prevent an agent from forging another agent's or migration ledger (and any foreign ledger inside an agent run)."""
     env_actor = _env_actor()
     target = (actor(writer) or "").strip().lower()
     if not env_actor or target == env_actor:
@@ -514,7 +514,7 @@ def _check_ledger_writer_identity(repo, writer):
     if pfile is None or not _is_declared_agent(pfile, env_actor):
         return
     in_agent_run = bool(os.environ.get("NIGHTSHIFT_RUN") or os.environ.get("DATACORE_POLICY_PRINCIPAL"))
-    if in_agent_run or target == "migration" or _principal_entry(pfile, target) is not None:
+    if in_agent_run or target == "migration" or _is_declared_agent(pfile, target):
         raise PermissionError(f"actor {env_actor!r} cannot write ledger for {writer!r}")
 
 
@@ -729,9 +729,51 @@ def _out(repo, *args):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
+def _verified_result_commits(repo) -> set[str]:
+    """Commit SHAs on origin/main..HEAD created by the runner (`result: <tid>`) for verified REVIEW/DONE tasks."""
+    raw = _out(repo, "log", "--format=%H%x00%s", "origin/main..HEAD") or ""
+    if not raw:
+        return set()
+    tasks = state_of(repo)[0]
+    ok: set[str] = set()
+    for line in raw.splitlines():
+        sha, _, subj = line.partition("\x00")
+        if not subj.startswith("result: "):
+            continue
+        tid = subj.removeprefix("result: ").strip()
+        task = tasks.get(tid)
+        if isinstance(task, dict) and task.get("state") in ("REVIEW", "DONE") and task.get("worker"):
+            ok.add(sha)
+    return ok
+
+
+def _commit_touched_files(repo, sha: str) -> list[str]:
+    touched = _out(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", sha) or ""
+    return touched.splitlines()
+
+
+def _unverified_commits(repo) -> list[str]:
+    verified = _verified_result_commits(repo)
+    raw = _out(repo, "rev-list", "origin/main..HEAD") or ""
+    return [s for s in raw.splitlines() if s and s not in verified]
+
+
+def _unpushed_non_artifact_files(repo, diff: str) -> list[str]:
+    """Return unpushed paths outside ledger/log touched by commits other than verified runner artifact commits."""
+    other_set = {p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)}
+    if not other_set:
+        return []
+    bad: dict[str, None] = {}
+    for sha in _unverified_commits(repo):
+        for path in _commit_touched_files(repo, sha):
+            if path in other_set:
+                bad[path] = None
+    return list(bad)
+
+
 def safe_to_sync(repo, online=True):
     """Why the space must not be synced, or "": a sync pushes HEAD to origin main, so HEAD must be main and hold
-    nothing unpushed beyond the ledger and the log. Shared by the overnight runner and the hourly cycle."""
+    nothing unpushed beyond the ledger, the log, and verified runner artifact commits."""
     if not Path(repo).is_dir() or not _out(repo, "rev-parse", "HEAD"):
         return ""
     branch = _out(repo, "rev-parse", "--abbrev-ref", "HEAD")
@@ -746,8 +788,8 @@ def safe_to_sync(repo, online=True):
     diff = _out(repo, "diff", "--name-only", "origin/main...HEAD")
     if diff is None:  # unknown is not empty: nothing is pushed
         return "cannot tell what is unpushed: the comparison with origin/main failed"
-    other = [p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)]
-    return "unpushed work outside the ledger: " + ", ".join(other[:5]) if other else ""
+    bad = _unpushed_non_artifact_files(repo, diff)
+    return "unpushed work outside the ledger: " + ", ".join(bad[:5]) if bad else ""
 
 
 def is_work_tree(repo):

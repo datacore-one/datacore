@@ -219,7 +219,7 @@ def test_who_has_it_is_told_at_first_sight_in_the_owners_chat(root, tmp_path):
     s.add("winston@box", "write the note", assignee="tris", asked_by="gregor")
     r, sent = stages(root, T0 + 600, tmp_path)
     assert len(sent) == 1 and sent[0][0] == "owner" and "Tris has it" in sent[0][1]
-    r, sent2 = stages(root, T0 + 1200, tmp_path)
+    r, sent2 = stages(root, T0 + 700, tmp_path)
     assert sent2 == []
 
 
@@ -409,6 +409,10 @@ def test_the_canary_is_judged_before_another_is_seeded_and_confirmed_done(root, 
     assert canary(root, tmp_path, T0 + H) == 0  # in flight: nothing new
     assert len(L.state_of(s.path)[0]) == 1
     s.claim("miles@dayshift", tid, at=T0 + 2 * H)
+    ct = D.canary_task(D.iso(T0)[:10])
+    out = s.path / ct["output"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(f"{len(ct['body'].splitlines())}\n")
     s.set("miles@dayshift", tid, state="REVIEW", at=T0 + 2 * H)
     s.release("miles@dayshift", tid, at=T0 + 2 * H)
     assert canary(root, tmp_path, T0 + 24 * H) == 0

@@ -34,7 +34,7 @@ from pathlib import Path
 import taskledger as L
 
 H = 3600
-GRACE, STUCK, CANARY_BUDGET, APPROVE_AT = 2 * H, 24 * H, 20 * H, 6.0
+GRACE, REQUEST_PICKUP_GRACE, STUCK, CANARY_BUDGET, APPROVE_AT = 2 * H, 15 * 60, 24 * H, 20 * H, 6.0
 FILED = ("title", "assignee", "check", "asked_by", "body", "scheduled", "deadline", "tags", "priority")
 # what a filed delegation may carry: never approval, keys, state, properties or run bookkeeping (review, 13 December)
 OPEN = ("TODO", "NEXT", "WAITING")
@@ -327,23 +327,25 @@ def _confirmer(st, tid):
 
 def request_stages(st, tid, t, now):
     """(stage, line) a request has reached by `now`. Each stage is told once."""
+    import delegation_guards
     created, waiting, worker = secs(t.get("created")), str(t.get("waiting_for") or ""), by("by", t.get("worker"))
+    where = delegation_guards.format_location_suffix(st, tid, t, prop)
     out = [("has", f"🗂️ {name(doer(t))} has it")]
     if t["state"] == "DONE":
         out.append(("done", f"✅ Done{by('by', t.get('worker'))}{',' if t.get('worker') and _confirmer(st, tid) else ''}"
-                            f"{by('confirmed by', _confirmer(st, tid))}"))
+                            f"{by('confirmed by', _confirmer(st, tid))}{where}"))
     elif t["state"] == "CANCELLED":
         out.append(("cancelled", "❌ Not done: cancelled"))
     elif t["state"] == "REVIEW":
-        out.append(("review", f"✅ Done{worker}, checked by its check" if t.get("check")
-                    else f"☑️ Done{worker}, not yet checked by someone else"))
+        out.append(("review", (f"✅ Done{worker}, checked by its check" if t.get("check")
+                    else f"☑️ Done{worker}, not yet checked by someone else") + where))
     elif waiting.startswith(GAVE_UP):
         out.append(("gave_up", f"❌ Not done: {waiting[:200]}"))
     elif waiting.startswith(APPROVAL):
         out.append(("approval", "⏸ Not started: waiting for your approval (the agent made a plan)"))
     elif t.get("attempt") and not t.get("holder"):
         out.append(("held", f"⚠️ Held for a person: {_why(st, tid) or 'outcome unknown'}"))
-    elif not t.get("worker") and created is not None and now - created > GRACE:
+    elif not t.get("worker") and created is not None and now - created > REQUEST_PICKUP_GRACE:
         out.append(("late_pickup", f"⏳ Not picked up {hours(now - created)} after you asked"))
     failures = int(t.get("failures") or 0)
     if failures and not waiting.startswith(GAVE_UP):
@@ -489,11 +491,9 @@ def canary(space, *, writer, assignee, now, verdict_path, budget=CANARY_BUDGET):
         print(f"canary: {v}" + (f": {fields['detail']}" if fields.get("detail") else ""))
 
     if prev.get("verdict") == "dispatched" and prev.get("item"):
+        import delegation_guards
         t, age = L.state_of(space)[0].get(prev["item"]), now - float(prev.get("at") or 0)
-        state = t["state"] if t else "missing"
-        if state == "REVIEW" and L.actor(t.get("worker")) not in (None, L.actor(writer)):
-            led.set(t["id"], state="DONE")  # someone other than the doer confirms: no REVIEW pile-up
-            state = L.state_of(space)[0][t["id"]]["state"]
+        state = delegation_guards.confirm_canary_if_ready(space, led, t, writer, is_canary_fn=is_canary)
         if state == "DONE":
             verdict("completed", item=prev["item"], owner=t.get("worker"), detail=f"closed in under {hours(age)}")
         elif age <= budget:
@@ -562,12 +562,15 @@ def review(space, *, writer, judge, is_person, today):
 def file(space, data, *, sender, host, agent_writer, is_person, listens, repo_of, people):
     """(task id, None), or (None, why nothing was filed). `sender` comes from the chat gateway, never from the
     model: a request the owner typed himself is filed under his own writer, so it is his approval (decided 1)."""
+    import delegation_guards
+
     mine = bool(sender) and is_person(sender)
     data = {k: v for k, v in data.items() if k in FILED and v not in (None, "")}
     data.pop("asked_by", None)
     if mine:
         data["asked_by"] = sender
-    why = filing_problem(space, data, listens=listens, repo_of=repo_of, people=people)
+    why = (filing_problem(space, data, listens=listens, repo_of=repo_of, people=people)
+           or delegation_guards.filing_gate_problem(space, sender, data["assignee"], agent_writer, is_person, people))
     if why:
         return None, why
     if data.get("check"):
@@ -670,6 +673,9 @@ def filing_defaults():
     try:
         import roster
         people = {str(n).lower() for n, e in roster.entries().items() if isinstance(e, dict)}
+        for e in roster.entries().values():
+            if isinstance(e, dict):
+                people.update(str(w).lower() for w in (e.get("writes_as") or []))
     except Exception:  # noqa: BLE001 -- an unreadable roster names nobody; the check still runs
         people = set()
     listens = lambda who: entry(who).get("listens_in") if entry(who).get("kind") == "agent" else None
@@ -763,6 +769,12 @@ def main(argv=None, send=None, is_person=None):
         tmp = Path(tempfile.mkdtemp()) / "delegation.json"
         tmp.write_text(state.read_text() if state.exists() else "{}")
         state, send = tmp, (lambda t, to: print(f"WOULD SEND ({to}):\n{t}") or True)
+    return _run_check_cmd(found, states, errors, a.root, state, send, now, a.dry_run)
+
+
+def _run_check_cmd(found, states, errors, root, state, send, now, dry_run):
+    import delegation_guards
+    delegation_guards.file_unassigned_to_inbox(found, root=root, state_path=state, dry_run=dry_run)
     r = tell(found, state_path=state, send=send, read=set(_split(states)[0]) - set(errors))
     q = report_requests(states, now=now, state_path=state, send=send, assistant=_assistant())
     print(json.dumps({"errors": errors, "gaps": len(found), "told": len(r["told"]), "cleared": len(r["cleared"]),

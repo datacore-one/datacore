@@ -12,6 +12,7 @@ import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import taskledger as L
@@ -44,17 +45,18 @@ def _ts(iso: str | None, default: float) -> float:
 
 
 def prioritize(picked: list[tuple[Path, dict]], priority_map: dict[str, int]) -> list[tuple[Path, dict]]:
-    """Order due tasks with algos.scheduler.PriorityQueue preserving priority/scheduled/created/id order."""
+    """Order due tasks with algos.scheduler.PriorityQueue (priority, NEXT before TODO, scheduled, created, id)."""
     pq = PriorityQueue()
     by_key: dict[str, tuple[Path, dict]] = {}
     default_prio = len(priority_map)
     for idx, (space, task) in enumerate(picked):
         key = f"{task['id']}\x00{idx}"
         by_key[key] = (space, task)
+        base = priority_map.get(task.get("priority"), default_prio)
         pq.push(
             ScheduledTask(
                 task_id=key,
-                priority=priority_map.get(task.get("priority"), default_prio),
+                priority=base * 2 + (0 if task.get("state") == "NEXT" else 1),
                 scheduled_ts=_ts(task.get("scheduled"), float("inf")),
                 created_ts=_ts(task.get("created"), 0.0),
                 overdue=False,
@@ -381,3 +383,199 @@ def handle_stop(rec: dict, agent: str, result: dict, stop, claim_backoff_mod) ->
     else:
         rec["stopped"] = "usage limit"
         claim_backoff_mod.record_failure(agent, str(result.get("why") or "usage limit"))
+
+
+def _lanes_config_path(spaces: list[Path]) -> Path | None:
+    import yaml
+
+    install = _find_root_file(spaces, "install.yaml")
+    if install is not None:
+        try:
+            doc = yaml.safe_load(install.read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):
+            doc = None
+        roles = doc.get("roles") if isinstance(doc, dict) else None
+        firm = roles.get("firm") if isinstance(roles, dict) else None
+        if isinstance(firm, str) and firm.strip():
+            cand = install.parent / firm.strip() / ".datacore" / "config" / "agent_lanes.yaml"
+            if cand.is_file():
+                return cand
+    return _find_root_file(spaces, ".datacore/config/agent_lanes.yaml")
+
+
+def _load_lanes(spaces: list[Path]) -> dict[str, set[str]]:
+    import yaml
+
+    cfg = _lanes_config_path(spaces)
+    if cfg is None:
+        return {}
+    try:
+        doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    lanes = doc.get("lanes") if isinstance(doc, dict) else None
+    if not isinstance(lanes, dict):
+        return {}
+    out: dict[str, set[str]] = {}
+    for name, spec in lanes.items():
+        if isinstance(spec, dict) and isinstance(spec.get("tags"), list):
+            out[str(name).strip().lower()] = {str(t).strip().lower() for t in spec["tags"] if str(t).strip()}
+    return out
+
+
+def _canonical_agent(agent: str) -> str:
+    raw = str(agent or "").strip().lower()
+    try:
+        import actor_identity
+        canon = actor_identity.principal_of(raw)[0]
+        return str(canon).strip().lower() if canon else raw
+    except Exception:  # noqa: BLE001 -- fallback to raw actor
+        return raw
+
+
+def _lane_owner_for(task_tags: set[str], agent: str, lanes: dict[str, set[str]]) -> str | None:
+    me = _canonical_agent(agent)
+    own_tags = lanes.get(agent.lower(), set()) | lanes.get(me, set())
+    if task_tags & own_tags:
+        return None
+    for other, other_tags in lanes.items():
+        if other not in (agent.lower(), me) and (task_tags & other_tags):
+            return other
+    return None
+
+
+def filter_by_lanes(
+    picked: list[tuple[Path, dict]],
+    agent: str,
+    writer: str,
+    tags_of_fn,
+    rec: dict,
+    where: dict[str, str],
+) -> list[tuple[Path, dict]]:
+    """Refuse and hand off tasks whose tags belong to another agent's lane (AGT-2)."""
+    if not picked:
+        return picked
+    lanes = _load_lanes([s for s, _ in picked])
+    if not lanes:
+        return picked
+    kept: list[tuple[Path, dict]] = []
+    for space, task in picked:
+        task_tags = {str(t).strip().lower() for t in tags_of_fn(task) if str(t).strip().lower() != "ai"}
+        target = _lane_owner_for(task_tags, agent, lanes)
+        if target is None:
+            kept.append((space, task))
+            continue
+        L.Ledger(space, writer).set(task["id"], assignee=target)
+        rec["tasks"].append({
+            "task": task["id"],
+            "space": str(space),
+            "title": task["title"],
+            "outcome": "refused",
+            "why": f"out of lane: handed off to {target}",
+        })
+        rec["refused"].append(task["id"])
+        where[task["id"]] = str(space)
+    return kept
+
+
+_IGNORED_WORKSPACE_DIRS = {".git", ".datacore", "ledger", "log", "__pycache__", "node_modules"}
+
+
+def snapshot_workspace(space: Path) -> dict[str, tuple[int, int]]:
+    """Record (mtime_ns, size) for workspace deliverable files before task execution."""
+    root = Path(space)
+    snap: dict[str, tuple[int, int]] = {}
+    if not root.is_dir():
+        return snap
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _IGNORED_WORKSPACE_DIRS]
+        base = Path(dirpath)
+        for name in filenames:
+            p = base / name
+            rel = p.relative_to(root).as_posix()
+            if rel == "org/nightshift.org":
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            snap[rel] = (st.st_mtime_ns, st.st_size)
+    return snap
+
+
+def _unignored_paths(space: Path, rel_paths: list[str]) -> list[str]:
+    if not rel_paths:
+        return []
+    chk = L.git(space, "check-ignore", "--", *rel_paths, check=False)
+    ignored = {ln.strip() for ln in chk.stdout.splitlines() if ln.strip()} if chk.returncode == 0 else set()
+    return [p for p in rel_paths if p not in ignored]
+
+
+def _surface_rel(space: Path, task: dict, prop_fn) -> str:
+    raw = str(prop_fn(task, "surface") or "").strip().lstrip("./")
+    if not raw:
+        return ""
+    space_name = Path(space).name + "/"
+    rel = raw.removeprefix(space_name) if raw.startswith(space_name) else raw
+    root = Path(space).resolve()
+    cand = (root / rel).resolve()
+    return cand.relative_to(root).as_posix() if cand.is_relative_to(root) and cand != root else ""
+
+
+def _commit_artifacts(space: Path, tid: str, rel_paths: list[str]) -> str:
+    if not rel_paths or not L.is_work_tree(space):
+        return ""
+    paths = _unignored_paths(space, rel_paths)
+    if not paths:
+        return ""
+    add = L.git(space, "add", "--", *paths, check=False)
+    if add.returncode != 0:
+        return ""
+    commit = L.git(space, "commit", "-q", "-m", f"result: {tid}", "--", *paths, check=False)
+    if commit.returncode != 0:
+        return ""
+    return L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
+
+
+@contextmanager
+def runner_actor(agent: str):
+    """Bind DATACORE_ACTOR to the runner's own actor outside nested untrusted agent runs."""
+    if os.environ.get("NIGHTSHIFT_RUN") or os.environ.get("DATACORE_POLICY_PRINCIPAL"):
+        yield
+        return
+    prev = os.environ.get("DATACORE_ACTOR")
+    os.environ["DATACORE_ACTOR"] = agent
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("DATACORE_ACTOR", None)
+        else:
+            os.environ["DATACORE_ACTOR"] = prev
+
+
+def _select_artifact_paths(space: Path, task: dict, before: dict[str, tuple[int, int]], prop_fn) -> list[str]:
+    after = snapshot_workspace(space)
+    changed = sorted(k for k, v in after.items() if before.get(k) != v)
+    surface = _surface_rel(space, task, prop_fn)
+    if not surface:
+        return changed
+    prefix = surface.rstrip("/") + "/"
+    in_surface = [p for p in changed if p == surface or p.startswith(prefix)]
+    if in_surface:
+        return in_surface
+    return [surface] if (Path(space) / surface).is_file() else changed
+
+
+def record_and_commit_artifacts(space: Path, task: dict, before: dict[str, tuple[int, int]], out: dict, prop_fn) -> None:
+    """Link verified check/files into run evidence and commit delivered workspace artifacts (AGT-12, AGT-13)."""
+    if task.get("check"):
+        out["check"] = task["check"]
+    changed = _select_artifact_paths(space, task, before, prop_fn)
+    if not changed:
+        return
+    out["files"] = changed
+    out["result"] = changed[0]
+    sha = _commit_artifacts(space, task["id"], changed)
+    if sha:
+        out["artifact_commit"] = sha

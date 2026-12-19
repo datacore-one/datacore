@@ -148,6 +148,8 @@ def red_cadences() -> list[dict]:
     try:
         red, _ = L.collect_states(ROOT, 1)
     except Exception as exc:  # noqa: BLE001 -- an unreadable judge is itself a finding
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "cadence_engine" and not list(ROOT.glob("[0-9]*-*/venture.yaml")):
+            return []
         return [{"id": "cadence-liveness-unreadable", "kind": "cadence", "title": "cadence liveness failed",
                  "evidence": f"{type(exc).__name__}: {exc}"[:300]}]
     # The id names the duty, not its state: "late: tris (never ran)" in the id made a
@@ -706,6 +708,45 @@ def _page_owner(f: dict, day: str) -> bool:
     return _dead_lettered(f["item"]) or _in_repair_since_yesterday(f["id"], day)
 
 
+def _briefing_row(f: dict) -> dict:
+    return {
+        "title": f["title"],
+        "evidence": f.get("evidence_now") or f.get("evidence", ""),
+        "item": f.get("item", ""),
+        "needs": _needs(f),
+        "days_red": f["days_red"],
+    }
+
+
+def _is_active_repair_task(iid: str) -> bool:
+    status, task = _repair_task(iid)
+    return status == "found" and str(task.get("state") or "") in ("TODO", "NEXT") and not task.get("attempt")
+
+
+def _needs_owner_briefing(f: dict, row: dict, day: str) -> bool:
+    if (
+        _page_owner(f, day)
+        or f.get("could_not_tell")
+        or row["needs"].startswith("needs the owner")
+        or row["needs"].startswith("review the pull request ")
+    ):
+        return True
+    iid = f.get("item")
+    return bool(iid) and not _is_active_repair_task(iid)
+
+
+def _partition_briefing(failing: list[dict], day: str) -> tuple[list[dict], list[dict]]:
+    owner_rows: list[dict] = []
+    in_repair_rows: list[dict] = []
+    for f in failing:
+        row = _briefing_row(f)
+        if _needs_owner_briefing(f, row, day):
+            owner_rows.append(row)
+        else:
+            in_repair_rows.append(row)
+    return owner_rows, in_repair_rows
+
+
 def recheck() -> int:
     day = datetime.now(timezone.utc).date().isoformat()
     try:
@@ -736,15 +777,15 @@ def recheck() -> int:
         f["days_red"] = days_red(f, day)
     failing.sort(key=lambda f: -f["days_red"])
     closed = close_cleared(repaired)
+    owner_rows, in_repair_rows = _partition_briefing(failing, day)
     out = FRAGMENTS / day / "repairs.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({
         "schema_version": "1", "date": day, "composed_by": "morning-repair",
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "repaired": [{"title": f["title"], "how": f.get("tried") or f.get("item") or "cleared"} for f in repaired],
-        "still_failing": [{"title": f["title"], "evidence": f.get("evidence_now") or f.get("evidence", ""),
-                           "item": f.get("item", ""), "needs": _needs(f), "days_red": f["days_red"]}
-                          for f in failing],
+        "still_failing": owner_rows,
+        "in_repair": in_repair_rows,
     }, indent=1))
     # ONE ALERT PER DAY (W2): a re-run of the re-check does not page again for what
     # this day's alert already named. Not *.json: the job contract reads those.
@@ -817,7 +858,7 @@ def main() -> int:
         elif sys.argv[1:2] == ["recheck"]:
             (FRAGMENTS / day).mkdir(parents=True, exist_ok=True)
             (FRAGMENTS / day / "repairs.json").write_text(json.dumps({"schema_version": "1", "date": day,
-                "composed_by": "morning-repair", "repaired": [], "still_failing": [], "switched": "jobcheck"}))
+                "composed_by": "morning-repair", "repaired": [], "still_failing": [], "in_repair": [], "switched": "jobcheck"}))
         print("morning_repair: switched off -- the one check (jobcheck.py) files and closes repairs here")
         return 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])

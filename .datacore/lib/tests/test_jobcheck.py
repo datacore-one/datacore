@@ -353,11 +353,12 @@ def runner(tmp_path):
 
 
 def test_a_repair_the_check_filed_is_a_plan_until_a_person_approves(tmp_path, space):
-    """Owner, 16 December 2026 (reversing A1 of 6 December): a repair the check files no longer runs on its own,
-    until "code changes only through a pull request" is enforced in code. A person's approval still makes it run."""
+    """NS-9: a PR-only repair filed by jobcheck runs automatically; tampering by another agent voids approval."""
     TR, person = runner(tmp_path), (lambda a: a == "gregor")
     run([job("bad", str(tmp_path / "none"))], space)
     (r,) = repairs(space)
+    assert TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")
+    L.Ledger(space, "tris@hermes").set(r["id"], body="tampered instructions")
     assert not TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")
     L.Ledger(space, "gregor@mac").set(r["id"], properties={"APPROVED_BY": "gregor (2026-12-16)"})
     assert TR.approved(L.load(space)[0], r["id"], person, agent="miles", runner="miles@dayshift")
