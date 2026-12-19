@@ -132,6 +132,37 @@ def scan_withheld_repairs(
     return [entry for entry in entries if entry is not None]
 
 
+def is_alert_due(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    now: float | None = None,
+    cooldown_s: float = 86400.0,
+) -> bool:
+    """Read-only check whether `job_name` is eligible for an alert without mutating state."""
+    path = state_path or default_alert_state()
+    ts = time.time() if now is None else float(now)
+    rec = _read_state(path).get(job_name)
+    last = rec.get("last_alerted") if isinstance(rec, dict) else None
+    return not isinstance(last, (int, float)) or isinstance(last, bool) or (ts - float(last)) >= cooldown_s
+
+
+def mark_alert_sent(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    artifact_sig: str = "",
+    now: float | None = None,
+) -> None:
+    """Commit `last_alerted` after an alert has actually been delivered."""
+    path = state_path or default_alert_state()
+    ts = time.time() if now is None else float(now)
+    state = _read_state(path)
+    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else {}
+    state[job_name] = {"first_failed": rec.get("first_failed", ts), "last_alerted": ts, "sig": artifact_sig}
+    _safe_write(path, state)
+
+
 def record_and_should_alert(
     state_path: Path | None,
     job_name: str,
@@ -150,17 +181,51 @@ def record_and_should_alert(
             state.pop(job_name, None)
             _safe_write(path, state)
         return False
-    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else {}
-    last = rec.get("last_alerted")
-    due = not isinstance(last, (int, float)) or isinstance(last, bool) or (ts - float(last)) >= cooldown_s
-    updated = {
-        "first_failed": rec.get("first_failed", ts),
-        "last_alerted": ts if due else last,
-        "sig": artifact_sig,
-    }
-    state[job_name] = updated
-    _safe_write(path, state)
+    due = is_alert_due(path, job_name, now=ts, cooldown_s=cooldown_s)
+    if due:
+        mark_alert_sent(path, job_name, artifact_sig=artifact_sig, now=ts)
     return due
+
+
+def observe_withheld(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    failed: bool,
+    withheld: bool,
+    now: float | None = None,
+    window_s: float = 86400.0,
+) -> bool:
+    """Record first-seen timestamp for a withheld failure and return True when past `window_s` (does not stamp alerted_at)."""
+    path = state_path or default_withheld_state()
+    ts = time.time() if now is None else float(now)
+    state = _read_state(path)
+    if not failed or not withheld:
+        if job_name in state:
+            state.pop(job_name, None)
+            _safe_write(path, state)
+        return False
+    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else None
+    if rec is None:
+        state[job_name] = {"first_failed_time": ts, "alerted_at": None}
+        _safe_write(path, state)
+        return False
+    return withheld_due(rec, ts, window_s=window_s)
+
+
+def mark_withheld_alerted(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    now: float | None = None,
+) -> None:
+    """Commit `alerted_at` for a withheld failure after delivery succeeds."""
+    path = state_path or default_withheld_state()
+    ts = time.time() if now is None else float(now)
+    state = _read_state(path)
+    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else {"first_failed_time": ts}
+    state[job_name] = {**rec, "alerted_at": ts}
+    _safe_write(path, state)
 
 
 def check_withheld_and_alert(
@@ -173,26 +238,10 @@ def check_withheld_and_alert(
     window_s: float = 86400.0,
 ) -> bool:
     """Track a repair-withheld failure and return True once after `window_s` elapses (MSG-13)."""
-    path = state_path or default_withheld_state()
-    ts = time.time() if now is None else float(now)
-    state = _read_state(path)
-    if not failed:
-        if job_name in state:
-            state.pop(job_name, None)
-            _safe_write(path, state)
-        return False
-    if not withheld:
-        return False
-    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else None
-    if rec is None:
-        state[job_name] = {"first_failed_time": ts, "alerted_at": None}
-        _safe_write(path, state)
-        return False
-    if withheld_due(rec, ts, window_s=window_s):
-        state[job_name] = {**rec, "alerted_at": ts}
-        _safe_write(path, state)
-        return True
-    return False
+    due = observe_withheld(state_path, job_name, failed=failed, withheld=withheld, now=now, window_s=window_s)
+    if due:
+        mark_withheld_alerted(state_path, job_name, now=now)
+    return due
 
 
 def _safe_write(path: Path, data: dict) -> None:
@@ -226,34 +275,39 @@ def _deliver_channel(channel: str, message: str, send_fn=None) -> bool:
     return False
 
 
+def _commit_sent_items(group: list[dict], state_path: Path | None, withheld_path: Path | None, ts: float) -> None:
+    for item in group:
+        if item.get("withheld"):
+            mark_withheld_alerted(withheld_path, item["job"], now=ts)
+        else:
+            mark_alert_sent(state_path, item["job"], artifact_sig=str(item.get("sig") or ""), now=ts)
+
+
 def dispatch_machine_alerts(
     machine: str,
     items: list[dict],
     *,
     state_path: Path | None = None,
+    withheld_path: Path | None = None,
     now: float | None = None,
     cooldown_s: float = 86400.0,
     send_fn=None,
 ) -> list[str]:
-    """Apply cooldown per job and send one batched alert per (channel, machine) (MSG-3, MSG-11, INS-5)."""
+    """Check cooldown, send one batched alert per (channel, machine), commit state ONLY after delivery succeeds."""
+    ts = time.time() if now is None else float(now)
     by_channel: dict[str, list[dict]] = {}
     for item in items:
         channel = str(item.get("channel") or "log")
         if channel == "log":
             continue
-        bypass = bool(item.get("bypass_cooldown"))
-        if bypass or record_and_should_alert(
-            state_path,
-            item["job"],
-            failed=True,
-            artifact_sig=str(item.get("sig") or ""),
-            now=now,
-            cooldown_s=cooldown_s,
+        if item.get("withheld") or item.get("bypass_cooldown") or is_alert_due(
+            state_path, item["job"], now=ts, cooldown_s=cooldown_s
         ):
             by_channel.setdefault(channel, []).append(item)
     sent: list[str] = []
     for channel, group in sorted(by_channel.items()):
         msg = format_machine_alert(machine, group)
         if _deliver_channel(channel, msg, send_fn=send_fn):
+            _commit_sent_items(group, state_path, withheld_path, ts)
             sent.append(msg)
     return sent

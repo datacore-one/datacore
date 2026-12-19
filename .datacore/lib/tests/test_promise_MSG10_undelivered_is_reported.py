@@ -114,9 +114,12 @@ def test_without_a_previous_sweep_the_last_day_is_read(tmp_path, monkeypatch):
 
 
 def test_the_collector_is_part_of_the_findings(tmp_path, monkeypatch):
+    import subprocess
     now = datetime.now(timezone.utc)
-    _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
-    assert [f["kind"] for f in JR.collect_undelivered(now=now.timestamp())] == ["delivery"]
+    _, state = _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
+    ok_units = lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", "")  # noqa: E731
+    found = JR.collect_findings(state_dir=state, run_units=ok_units, run_v2=False, now=now.timestamp())
+    assert [f["kind"] for f in found] == ["delivery"]
 
 
 def test_a_delivery_failure_is_not_handed_to_miles_unless_the_reason_is_code(tmp_path, monkeypatch):

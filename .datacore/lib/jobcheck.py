@@ -452,18 +452,18 @@ def _clear_job_alerts(name, now, dry):
         return
     import job_alerts
     job_alerts.record_and_should_alert(None, name, failed=False, now=now)
-    job_alerts.check_withheld_and_alert(None, name, failed=False, withheld=False, now=now)
+    job_alerts.observe_withheld(None, name, failed=False, withheld=False, now=now)
 
 
-def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig="", withheld=False, now=0.0):
-    if channel == "log":
+def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig="", withheld=False, now=0.0, dry=False):
+    if dry or channel == "log":
         return
     if withheld:
         import job_alerts
-        if not job_alerts.check_withheld_and_alert(None, j["name"], failed=True, withheld=True, now=now):
+        if not job_alerts.observe_withheld(None, j["name"], failed=True, withheld=True, now=now):
             return
         alert_items.append({"job": j["name"], "channel": channel, "failures": failures,
-                            "reason": reason, "sig": sig, "bypass_cooldown": True})
+                            "reason": reason, "sig": sig, "withheld": True})
         return
     alert_items.append({"job": j["name"], "channel": channel, "failures": failures,
                         "reason": reason, "sig": sig})
@@ -490,11 +490,18 @@ def _reassign_resident_repair(j, keyed, machine, roster, led, dry):
 
 def _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now, alert_items):
     _reassign_resident_repair(j, keyed, machine, roster, led, dry)
+    _, person = assignee(j, roster)
+    if person:
+        _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now), dry=dry)
+        return
     waiting = next((t for t in keyed if t.get("state") == "WAITING"), None)
     if waiting is not None:
         reason = waiting.get("waiting_for") or "repair stalled"
         _queue_failure_alert(alert_items, j, failures, channel, reason=reason,
-                             sig=_artifact_sig(j, now), withheld=True, now=now)
+                             sig=_artifact_sig(j, now), withheld=True, now=now, dry=dry)
+    elif not dry:
+        import job_alerts
+        job_alerts.observe_withheld(None, j["name"], failed=True, withheld=False, now=now)
 
 
 def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space, manifest, notes,
@@ -507,12 +514,12 @@ def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
     if not who:
         notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
         _queue_failure_alert(alert_items, j, failures, channel,
-                             reason=f"no repairer for {name} on {machine}", sig=_artifact_sig(j, now))
+                             reason=f"no repairer for {name} on {machine}", sig=_artifact_sig(j, now), dry=dry)
         return 0
     if not dry:
         _file_repair(j, machine, failures, keyed, led, writer, who, person, space, manifest, notes)
     if person:
-        _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now))
+        _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now), dry=dry)
     return 1
 
 

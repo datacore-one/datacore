@@ -7,6 +7,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 LIB = Path(__file__).resolve().parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
@@ -217,3 +219,71 @@ def test_job_verify_delegate_repair_contract_matches_jobcheck_check(tmp_path, mo
 
     artifact.write_text("fresh\n", encoding="utf-8")
     assert jobcheck.check_repair(raw_jobs, "sample-job", "worker-a", task["contract"]) == 0
+
+
+def test_jobcheck_dry_run_and_failed_delivery_never_consume_alerts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import taskledger as L
+
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    space = tmp_path / "space"
+    (space / "ledger").mkdir(parents=True)
+    led = L.Ledger(space, "miles@worker")
+    led.ensure("Repair paused-job: failing on box", key="repair:paused-job", state="WAITING",
+               waiting_for="usage limit", assignee="miles", job="paused-job", machine="box")
+    jobs = [{"name": "paused-job", "machine": "box", "on_fail": "telegram",
+             "artifacts": [{"path": str(tmp_path / "missing.log")}]}]
+    roster = SimpleNamespace(person_on=lambda m: None, resident_agent=lambda m: "winston",
+                             repairer=lambda m: "miles", owner=lambda: "owner")
+    t0 = 1_800_000_000.0
+    # 1. Dry run must never create or mutate withheld state
+    jobcheck.run(jobs, "box", space, roster, now=t0, dry=True, send_fn=lambda *_: True)
+    assert not (tmp_path / "state" / "job-withheld-alerts.json").exists()
+    # 2. First non-dry run records first_failed_time
+    jobcheck.run(jobs, "box", space, roster, now=t0, send_fn=lambda *_: True)
+    # 3. Past 24h dry run must NOT consume the one-shot alert
+    jobcheck.run(jobs, "box", space, roster, now=t0 + 90000.0, dry=True, send_fn=lambda *_: True)
+    # 4. Past 24h failed delivery must NOT consume the one-shot alert
+    out_fail = jobcheck.run(jobs, "box", space, roster, now=t0 + 90000.0, send_fn=lambda *_: False)
+    assert out_fail["alerts"] == []
+    # 5. Next run with working delivery DOES deliver once, and subsequent run does not repeat
+    out_ok = jobcheck.run(jobs, "box", space, roster, now=t0 + 93600.0, send_fn=lambda *_: True)
+    assert len(out_ok["alerts"]) == 1
+    out_dup = jobcheck.run(jobs, "box", space, roster, now=t0 + 97200.0, send_fn=lambda *_: True)
+    assert out_dup["alerts"] == []
+
+
+def test_jobcheck_person_owned_job_gets_daily_reminders(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    space = tmp_path / "space"
+    (space / "ledger").mkdir(parents=True)
+    jobs = [{"name": "host-job", "machine": "box", "repair": "host", "on_fail": "telegram",
+             "artifacts": [{"path": str(tmp_path / "missing.log")}]}]
+    roster = SimpleNamespace(person_on=lambda m: None, resident_agent=lambda m: "winston",
+                             repairer=lambda m: "miles", owner=lambda: "owner")
+    t0 = 1_800_000_000.0
+    sent: list[str] = []
+    # Day 0: files TODO task for owner + alerts once
+    jobcheck.run(jobs, "box", space, roster, now=t0, send_fn=lambda ch, msg: sent.append(msg) or True)
+    assert len(sent) == 1
+    # Same day (+1h): suppressed by 24h cooldown
+    jobcheck.run(jobs, "box", space, roster, now=t0 + 3600.0, send_fn=lambda ch, msg: sent.append(msg) or True)
+    assert len(sent) == 1
+    # Day 1 (+24h): reminded even though repair task already exists in TODO
+    jobcheck.run(jobs, "box", space, roster, now=t0 + 86400.0, send_fn=lambda ch, msg: sent.append(msg) or True)
+    assert len(sent) == 2
+
+
+def test_job_report_validates_day_and_keeps_idless_findings(tmp_path):
+    with pytest.raises(ValueError):
+        job_report.sweep(state_dir=tmp_path / "s", findings_fn=lambda: [], delegate_fn=lambda *_: "", day="../bad")
+    with pytest.raises(ValueError):
+        job_report.recheck(state_dir=tmp_path / "s", fragments_dir=tmp_path / "f", findings_fn=lambda: [], day="../bad")
+    merged = job_report._merge_still_failing(
+        [{"title": "a"}],
+        [{"title": "b"}],
+        [{"title": "c"}],
+    )
+    assert [m["title"] for m in merged] == ["a", "b", "c"]

@@ -298,9 +298,37 @@ def _today_str(now: float | None = None) -> str:
     return dt.date().isoformat()
 
 
+def _validated_day(day: str | None, now: float | None = None) -> str:
+    chosen = day or _today_str(now)
+    if not DAY_RE.match(str(chosen)):
+        raise ValueError(f"invalid day format (expected YYYY-MM-DD): {chosen!r}")
+    return str(chosen)
+
+
+def collect_findings(
+    *,
+    state_dir: Path | None = None,
+    v2_log: Path | None = None,
+    undelivered_log: Path | None = None,
+    run_units=None,
+    run_v2: bool = True,
+    now: float | None = None,
+) -> list[dict]:
+    """Aggregate morning repair collectors: failed units, v2 log, and undelivered alerts (MSG-10)."""
+    out = list(collect_failed_units(run_cmd=run_units))
+    if run_v2 and v2_log is not None:
+        out.extend(collect_v2_log(v2_log))
+    since = last_sweep_ts(state_dir) if state_dir is not None else None
+    out.extend(collect_undelivered(undelivered_log, since, now=now))
+    return out
+
+
 def _prior_delegations(state_file: Path) -> tuple[set[str], dict[str, str]]:
     prev = _load_json(state_file).get("findings")
-    rows = [f for f in prev if isinstance(f, dict) and f.get("item")] if isinstance(prev, list) else []
+    rows = [
+        f for f in prev
+        if isinstance(f, dict) and f.get("item") and f.get("id")
+    ] if isinstance(prev, list) else []
     open_map = {str(f["id"]): str(f["item"]) for f in rows}
     return set(open_map), open_map
 
@@ -312,7 +340,7 @@ def _is_non_code_delivery(finding: dict) -> bool:
 def sweep(
     *,
     state_dir: Path,
-    findings_fn,
+    findings_fn=None,
     delegate_fn,
     cap: int = MAX_ITEMS,
     day: str | None = None,
@@ -320,10 +348,10 @@ def sweep(
 ) -> dict:
     """Nightly repair sweep with per-night delegation cap and delivery-failure filter (MEM-66, MSG-10)."""
     ts = time.time() if now is None else float(now)
-    day = day or _today_str(ts)
+    day = _validated_day(day, ts)
     state_file = Path(state_dir) / f"{day}.json"
     earlier, open_map = _prior_delegations(state_file)
-    found = list(findings_fn())
+    found = list(findings_fn() if findings_fn is not None else collect_findings(state_dir=state_dir, now=ts))
     non_code_delivery = [dict(f) for f in found if _is_non_code_delivery(f)]
     delegatable = [f for f in found if not _is_non_code_delivery(f)]
     selected, excess = plan_nightly_batch(delegatable, earlier, open_map, cap=cap)
@@ -343,18 +371,22 @@ def _apply_delegations(selected: list[dict], delegate_fn, day: str) -> list[dict
     return out
 
 
+def _append_unique(out: list[dict], seen: set, items: list[dict]) -> None:
+    for item in items:
+        fid = item.get("id")
+        if fid and fid in seen:
+            continue
+        out.append(item)
+        if fid:
+            seen.add(fid)
+
+
 def _merge_still_failing(still: list[dict], unknown: list[dict], current: list[dict]) -> list[dict]:
     out = list(still)
-    seen = {f.get("id") for f in out}
-    for u in unknown:
-        row = {**u, "needs": u.get("needs") or "could not tell: check could not run"}
-        if row.get("id") not in seen:
-            out.append(row)
-            seen.add(row.get("id"))
-    for cur in current:
-        if cur.get("id") not in seen:
-            out.append(dict(cur))
-            seen.add(cur.get("id"))
+    seen = {f.get("id") for f in out if f.get("id")}
+    unknown_rows = [{**u, "needs": u.get("needs") or "could not tell: check could not run"} for u in unknown]
+    _append_unique(out, seen, unknown_rows)
+    _append_unique(out, seen, [dict(cur) for cur in current])
     return out
 
 
@@ -362,16 +394,17 @@ def recheck(
     *,
     state_dir: Path,
     fragments_dir: Path,
-    findings_fn,
+    findings_fn=None,
     alert_fn=None,
     day: str | None = None,
     now: float | None = None,
     check_of: dict[str, str] | None = None,
 ) -> dict:
     """Morning recheck: partition swept findings, flag unreadable checks, write repairs.json (DAY-6, MEM-66, MSG-10)."""
-    day = day or _today_str(now)
-    swept = _load_json(Path(state_dir) / f"{day}.json").get("findings") or []
-    current = list(findings_fn())
+    day = _validated_day(day, now)
+    raw = _load_json(Path(state_dir) / f"{day}.json").get("findings")
+    swept = raw if isinstance(raw, list) else []
+    current = list(findings_fn() if findings_fn is not None else collect_findings(state_dir=state_dir, now=now))
     repaired, unknown, still = reconcile_recheck(swept, current, check_of or CHECK_OF)
     still_failing = _merge_still_failing(still, unknown, current)
     write_repairs_fragment(day, repaired, still_failing, [], fragments_dir)

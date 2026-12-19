@@ -55,7 +55,7 @@ def test_with_the_marker_the_run_is_the_one_check(space, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         JV.main(["--machine", "mac", "--manifest", "/x/manifest.yaml", "--alert", "log"])
     assert e.value.code == 1
-    assert seen == [["run", "--machine", "mac", "--manifest", "/x/manifest.yaml", "--space", str(space)]]
+    assert seen == [["run", "--machine", "mac", "--manifest", "/x/manifest.yaml", "--space", str(space), "--alert", "log"]]
     assert "yours: repair of j" in capsys.readouterr().out
 
 
