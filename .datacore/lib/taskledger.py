@@ -13,6 +13,7 @@ The writer comes from --writer or $DATACORE_LEDGER_WRITER; there is no default, 
 every line says who wrote it. A change the rules refuse is still written (files only
 grow), reported on stderr, and the command exits 2.
 """
+import copy
 import datetime
 import contextlib
 import hashlib
@@ -32,8 +33,61 @@ LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 ALLOWED_KINDS = frozenset({"create", "set", "claim", "release"})
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
-RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
+RUN = {"attempt", "attempt_id", "fence_token", "failures", "waiting_for", "plan", "closed"}  # per-run bookkeeping, never repeated
+#: Reserved DIP-0034 vNext fields for Datacore 3.0 forward compatibility.
+RESERVED_VNEXT_DATA_FIELDS = frozenset({"depends_on", "rrule", "attempt_id", "fence_token"})
+EXTRA_COMMAND_FIELDS = frozenset({"principal_id", "attempt_id", "fence_token"})
+COMMAND_FIELDS = frozenset({"id", "type", "task", "data"}) | EXTRA_COMMAND_FIELDS
+ENVELOPE_FIELDS = frozenset({"writer", "instance_id", "n", "prev", "lc", "at", "sig", "anchor"})
 _SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
+
+
+def _validated_extra(extra) -> dict:
+    if extra is None:
+        return {}
+    if not isinstance(extra, dict):
+        raise ValueError(f"event extra must be a mapping, not {type(extra).__name__}")
+    bad = sorted(repr(k) if not isinstance(k, str) else k for k in extra if not isinstance(k, str) or k not in EXTRA_COMMAND_FIELDS)
+    if bad:
+        raise ValueError(f"event extra contains forbidden keys: {', '.join(bad)}")
+    return {k: v for k, v in extra.items() if v is not None}
+
+
+def _resolve_principal_id(event: dict) -> str | None:
+    raw_p = event.get("principal_id")
+    if isinstance(raw_p, str) and raw_p.strip():
+        return raw_p.strip()
+    writer = event.get("writer")
+    if isinstance(writer, str) and writer.strip():
+        return writer.strip().split("@", 1)[0]
+    return None
+
+
+def _command_extra(event: dict) -> dict:
+    return {k: event[k] for k in ("principal_id", "attempt_id", "fence_token") if k in event}
+
+
+def command_payload(event: dict) -> dict:
+    """Extract the immutable command projection separated from the transport envelope.
+
+    Transport fields (`writer`, `instance_id`, `n`, `prev`, `lc`, `at`, `sig`,
+    `anchor`) may be re-wrapped on conflict recovery without altering this
+    canonical command payload.
+    """
+    if not isinstance(event, dict):
+        raise TypeError("event must be a mapping")
+    out = {k: event[k] for k in ("id", "type", "task") if k in event}
+    if "data" in event:
+        out["data"] = copy.deepcopy(event["data"])
+    principal = _resolve_principal_id(event)
+    if principal:
+        out["principal_id"] = principal
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    for opt in ("attempt_id", "fence_token"):
+        val = event.get(opt) if event.get(opt) is not None else data.get(opt)
+        if val is not None:
+            out[opt] = val
+    return out
 
 
 def sha(line):
@@ -584,11 +638,12 @@ class Ledger:
             self.path.write_text(clean)
         return clean
 
-    def append(self, kind, task, data, event_id=None):
+    def append(self, kind, task, data, event_id=None, extra=None):
         if kind not in ALLOWED_KINDS:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
+        extra_fields = _validated_extra(extra)
         _check_ledger_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +655,7 @@ class Ledger:
             rows = text.splitlines()
             event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
-                     "at": self.now(), "type": kind, "task": task, "data": data}
+                     "at": self.now(), "type": kind, "task": task, "data": data, **extra_fields}
             if event["task"] is None:  # a new task is named after its create event
                 event["task"] = task_id(event)
             line = dump(event) + "\n"
@@ -730,7 +785,7 @@ def reappend(repo, writer, base, mine):
     known = {e["id"] for e in parse(base or "", writer)[0]}
     lost = [e for e in parse(mine or "", writer)[0] if e["id"] not in known]
     for e in lost:
-        led.append(e["type"], e["task"], e["data"], event_id=e["id"])
+        led.append(e["type"], e["task"], e["data"], event_id=e["id"], extra=_command_extra(e) or None)
     return len(lost)
 
 
