@@ -65,6 +65,8 @@ def contract_sha(job_name: str, manifest: Path) -> str | None:
 #: A PR that edits any of these changed the check, not the producer.
 MANIFEST_PATHS = (
     "jobs/manifest.yaml",
+    "jobs/manifest.local.yaml",
+    "jobs/manifest.py",
     "jobs/fix_check.py",
     "lib/job_verify.py",
     "lib/jobcheck.py",
@@ -183,17 +185,27 @@ def _attest_after(entry: dict, job_name: str, closed_ms: float) -> bool:
     return at_ms > closed_ms
 
 
+def _repair_space(root: Path) -> Path:
+    import taskledger as L
+    from spaces import space_for
+    declared = space_for("system", root)
+    if declared:
+        return root / declared
+    for cand in sorted(root.glob("[0-9]*-*")):
+        if L.switched(cand):
+            return cand
+    return root / "0-personal"
+
+
 def _recovered_since(root: Path, job_name: str, merged_hlc: str | None) -> bool:
     """True when `job_name` has a passing job.verify attestation newer than `merged_hlc`."""
     try:
         closed_ms = float(str(merged_hlc).split(".")[0])
     except (ValueError, TypeError):
         return False
-    import jobcheck
     import taskledger as L
-    from spaces import space_for
-    space = jobcheck.home_space(root, space_for("system", root))
-    if not space or not L.switched(space):
+    space = _repair_space(root)
+    if not L.switched(space):
         return False
     return any(_attest_after(entry, job_name, closed_ms) for entry in L.log_entries(space))
 

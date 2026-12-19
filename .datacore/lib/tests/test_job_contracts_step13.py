@@ -49,17 +49,20 @@ def test_job_report_reconcile_recheck_and_fragment(tmp_path):
     doc = json.loads(frag.read_text(encoding="utf-8"))
     assert doc["schema_version"] == 1 and doc["date"] == "2026-12-19"
     assert [f["id"] for f in doc["repaired"]] == ["job:c"]
+    import pytest
+    with pytest.raises(ValueError):
+        job_report.write_repairs_fragment("../escape", [], [], [], tmp_path)
 
 
 def test_job_report_plan_nightly_batch_caps_at_ten_and_reuses():
-    found = [{"id": f"f-{i}"} for i in range(15)]
+    found = [{"id": f"f-{i}"} for i in range(15)] + [{"id": "f-3"}]
     delegated, excess = job_report.plan_nightly_batch(
         found,
         earlier_handed={"f-0", "f-1"},
         existing_open={"f-2": "task-existing"},
         cap=10,
     )
-    assert len(delegated) == 11  # 2 earlier + 1 existing_open + 8 remaining cap
+    assert len(delegated) == 11  # 2 earlier + 1 existing_open + 8 remaining cap (dup f-3 ignored)
     assert any(d["id"] == "f-2" and d["item"] == "task-existing" and d["reused"] for d in delegated)
     assert len(excess) == 4
     assert all(e["over_budget"] and e["item"] == "" and "person" in e["needs"] for e in excess)
@@ -78,6 +81,7 @@ def test_job_report_collect_undelivered_classifies_transport_vs_code(tmp_path):
     since = job_report._parse_ts("2026-12-19T06:00:00Z")
     items = {x["sender"]: x for x in job_report.collect_undelivered(log, since)}
     assert set(items) == {"bot-net", "bot-code"}
+    assert items["bot-net"]["kind"] == "delivery" and items["bot-net"]["evidence"]
     assert items["bot-net"]["code"] is False and items["bot-net"]["item"] == ""
     assert items["bot-code"]["code"] is True
 
@@ -90,7 +94,8 @@ def test_job_alerts_dedup_clear_and_withheld_scan(tmp_path):
     assert job_alerts.should_escalate_once(state, "job-a", "fp1") is True
 
     assert job_alerts.withheld_due({"first_failed_time": 100.0}, now=100.0 + 90000.0) is True
-    assert job_alerts.withheld_due({"first_failed_time": 100.0, "alerted_at": "2026-12-19"}, now=100.0 + 90000.0) is False
+    assert job_alerts.withheld_due({"first_failed_time": True}, now=90000.0) is False
+    assert job_alerts.withheld_due({"first_failed_time": 100.0, "last_alerted": "2026-12-19"}, now=100.0 + 90000.0) is False
 
     import taskledger as L
     space = tmp_path / "space"
@@ -106,11 +111,11 @@ def test_job_alerts_dedup_clear_and_withheld_scan(tmp_path):
 def test_fix_check_manifest_paths_and_recovered_since(tmp_path):
     assert "lib/jobcheck.py" in fix_check.MANIFEST_PATHS
     assert "lib/taskrun.py" in fix_check.MANIFEST_PATHS
+    assert "jobs/manifest.local.yaml" in fix_check.MANIFEST_PATHS
 
     import taskledger as L
     root = tmp_path / "Data"
     space = root / "0-personal"
-    (space / ".git").mkdir(parents=True)
     (space / ".datacore").mkdir(parents=True)
     (space / ".datacore" / "ledger-phase").write_text("taskledger\n", encoding="utf-8")
     merged_before = fix_check._hlc_ms("2020-01-01T00:00:00Z")
@@ -121,22 +126,37 @@ def test_fix_check_manifest_paths_and_recovered_since(tmp_path):
     assert fix_check._recovered_since(root, "demo-job", merged_future) is False
 
 
-def test_jobcheck_pr_open_rejects_judge_edits(monkeypatch):
-    def fake_run(cmd, **kwargs):
-        if cmd[:3] == ["gh", "pr", "list"]:
-            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps([{"number": 7}]), stderr="")
-        if cmd[:3] == ["gh", "pr", "view"]:
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=json.dumps({"files": [{"path": ".datacore/lib/jobcheck.py"}]}), stderr="",
-            )
-        raise AssertionError(cmd)
+def test_jobcheck_pr_open_rejects_judge_and_empty_files(monkeypatch):
+    for files_payload in ([{"path": ".datacore/lib/jobcheck.py"}], [], None):
+        def fake_run(cmd, _payload=files_payload, **kwargs):
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps([{"number": 7}]), stderr="")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"files": _payload}), stderr="")
+            raise AssertionError(cmd)
 
-    monkeypatch.setattr(jobcheck.subprocess, "run", fake_run)
-    assert jobcheck._pr_open_for_task("task-123") is False
+        monkeypatch.setattr(jobcheck.subprocess, "run", fake_run)
+        assert jobcheck._pr_open_for_task("task-123") is False
 
 
-def test_dip_0018_credential_broker_redacts_secrets_and_blocks_raw_env_reads():
-    """DIP-0018 conformance: secrets scanner catches leaked values and redactor masks them."""
+def test_jobcheck_local_manifest_on_fresh_install_skips_tracked_fleet_jobs(tmp_path, monkeypatch):
+    root = tmp_path / "Data"
+    jobs_dir = root / ".datacore" / "lib" / "jobs"
+    jobs_dir.mkdir(parents=True)
+    (jobs_dir / "manifest.yaml").write_text(
+        "jobs:\n- {name: fleet-job, machine: box, artifacts: [{path: /x}]}\n", encoding="utf-8",
+    )
+    (jobs_dir / "manifest.local.yaml").write_text(
+        "jobs:\n- {name: own-job, machine: laptop, artifacts: [{path: /y}]}\n", encoding="utf-8",
+    )
+    monkeypatch.setattr(jobcheck, "ROOT", root)
+    monkeypatch.setenv("DATACORE_ROOT", str(root))
+    _, jobs, _ = jobcheck._load_default_jobs()
+    assert [j["name"] for j in jobs] == ["own-job"]
+
+
+def test_dip_0018_secrets_scanner_and_redactor():
+    """DIP-0018 conformance: high-entropy tokens are detected by scanner and masked by redactor."""
     import secret_redact
     from algos.secrets_scan import find_high_entropy_tokens
 

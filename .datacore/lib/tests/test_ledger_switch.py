@@ -108,10 +108,9 @@ def test_ensure_adds_once_per_key_and_never_refiles_a_declined_one(tmp_path):
 
 
 def test_morning_repair_files_into_a_switched_space_once(tmp_path, monkeypatch):
-    import jobs.autofix
     import morning_repair as M
     switch(tmp_path)
-    monkeypatch.setattr(jobs.autofix, "_space", lambda root: tmp_path)
+    monkeypatch.setattr(M, "_repair_space", lambda root: tmp_path)
     monkeypatch.setattr(M, "_repairer", lambda: "miles")
     monkeypatch.setenv("DATACORE_LEDGER_WRITER", "mac@mac")
     f = {"id": "unit-foo", "kind": "unit", "title": "Unit foo failed", "evidence": "exit 1"}

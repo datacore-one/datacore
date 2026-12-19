@@ -367,31 +367,61 @@ TASK_FILE = os.environ.get("JOB_VERIFY_TASK_FILE") or str(
     DATACORE_ROOT / space_for("system", DATACORE_ROOT, "0-personal") / "org" / "next_actions.org")
 
 
+def _existing_repair_status(tasks: dict, key: str, job_name: str) -> tuple[str, str] | None:
+    for t in tasks.values():
+        if t.get("key") != key:
+            continue
+        state = t.get("state")
+        if state == "CANCELLED":
+            return "refused", f"repair for {job_name} was cancelled"
+        if state != "DONE":
+            return "exists", f"open repair already exists for {job_name}"
+    return None
+
+
 def _delegate_repair(job, failures: list[str], rec: dict) -> tuple[str, str]:
     """Hand a recurring failure to the repair path without legacy jobs.autofix."""
     try:
+        import shlex
         import jobcheck
         import taskledger as L
         space = jobcheck.home_space(DATACORE_ROOT, space_for("system", DATACORE_ROOT))
         if not space or not L.switched(space):
             return "refused", "no task-ledger space available for repair delegation"
         key = f"repair:{job.name}"
-        tasks = L.state_of(space)[0]
-        if any(t.get("key") == key and t.get("state") not in ("DONE", "CANCELLED") for t in tasks.values()):
-            return "exists", f"open repair already exists for {job.name}"
-        roster = jobcheck.LiveRoster()
-        who, person = jobcheck.assignee({"machine": job.machine, "delegate": getattr(job, "delegate", True)}, roster)
-        if person or not who:
+        existing = _existing_repair_status(L.state_of(space)[0], key, job.name)
+        if existing:
+            return existing
+        job_spec = {
+            "name": job.name, "machine": job.machine,
+            "repair": getattr(job, "repair", "agent"),
+            "delegate": getattr(job, "delegate", True),
+        }
+        who, person = jobcheck.assignee(job_spec, jobcheck.LiveRoster())
+        if person:
             return "owner", f"{job.name} on {job.machine} belongs to a person"
-        writer = L.writer_here(_default_actor())
-        tid, _ = L.Ledger(space, writer).ensure(
-            f"Repair {job.name}: failing on {job.machine}",
-            key=key, state="TODO", tags=["AI"], assignee=who, job=job.name, machine=job.machine,
-            body="\n".join(failures[:6]), requested_by=writer, route="dev",
-        )
-        return "delegated", f"repair item {tid} filed for {job.name}"
+        if not who:
+            return "refused", f"no repairer available for {job.name} on {job.machine}"
+        return _file_delegated_repair(space, job, job_spec, failures, key, who, jobcheck, L, shlex)
     except Exception as exc:  # noqa: BLE001 -- verification must not break on this
         return "refused", f"{type(exc).__name__}: {exc}"
+
+
+def _file_delegated_repair(space, job, job_spec, failures, key, who, jobcheck, L, shlex):
+    writer = L.writer_here(_default_actor())
+    sha = jobcheck.contract(job_spec)
+    led = L.Ledger(space, writer)
+    tid, added = led.ensure(
+        f"Repair {job.name}: failing on {job.machine}",
+        key=key, state="TODO", tags=["AI"], assignee=who, job=job.name, machine=job.machine,
+        contract=sha, body="\n".join(failures[:6]), requested_by=writer, route="dev",
+    )
+    if not added:
+        return "exists", f"open repair {tid} already exists for {job.name}"
+    q = shlex.quote
+    led.set(tid, check=f"python3 {q(str(jobcheck.SELF))} check --job {q(job.name)} "
+                       f"--machine {q(job.machine)} --contract {sha} --task {q(tid)}")
+    return "delegated", f"repair item {tid} filed for {job.name}"
 
 
 def _escalate_once(job_name: str, detail: str) -> bool:
@@ -843,6 +873,35 @@ def _jobcheck_space(args):
     return jobcheck.home_space(DATACORE_ROOT, space_for("system", DATACORE_ROOT, "0-personal"))
 
 
+def _daily_compare(machine: str, manifest: Path, space: Path) -> str | None:
+    """Once a day per machine, the old and the new verdicts on this machine's real files. An unexplained
+    difference, or a comparison that cannot run, switches this machine back (owner, 13 December 2026)."""
+    import json
+    import re
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", machine).lstrip(".")
+    out = _state_dir() / "jobcheck-compare" / f"{safe}-{_dt.date.today().isoformat()}.json"
+    if out.exists():
+        return None
+    try:
+        import jobcheck_compare
+        result = jobcheck_compare.compare(machine, manifest)
+    except Exception as exc:  # noqa: BLE001 -- a comparison that cannot run is not a pass
+        result = {"machine": machine, "unexplained": 1, "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, indent=1, default=str))
+    except OSError as exc:
+        result = {"unexplained": result.get("unexplained") or 1, "error": f"comparison not saved: {exc}"}
+    if not result.get("unexplained"):
+        return None
+    try:
+        _jobcheck_off().write_text(f"{out}\n")
+    except OSError:
+        pass
+    return (f"jobcheck: {result['unexplained']} unexplained difference(s) from the old check on {machine}: this "
+            f"machine is switched back to the old check ({_jobcheck_off()}; see {out})")
+
+
 def _run_jobcheck(args, machine: str, manifest: Path, space: Path) -> int:
     """The one check, for a machine whose space is switched; relays what became a person's on a direct run."""
     import contextlib
@@ -880,7 +939,17 @@ def main(argv: list[str] | None = None) -> None:
         _pending_escalations = None  # the old check's grouping is not in use on this path (it leaked into later calls)
         from jobs.manifest import actor_to_machine, roster_path
         machine = actor_to_machine(args.machine, roster_path()) or args.machine
-        sys.exit(_run_jobcheck(args, machine, manifest_path, jc_space))
+        note = None if args.no_emit else _daily_compare(machine, manifest_path, jc_space)
+        if note is None:
+            try:
+                rc = _run_jobcheck(args, machine, manifest_path, jc_space)
+            except Exception as exc:  # noqa: BLE001 -- never neither check: the old one runs this hour
+                note = f"jobcheck: the one check crashed on {machine} ({type(exc).__name__}: {exc}); the old check runs this hour"
+            else:
+                sys.exit(rc)
+        print(note)
+        if args.alert in ("telegram", "command"):
+            _deliver(args.alert, note, machine)
 
     # The attestation must land in a repository that CONVERGES. The root
     # checkout on a runner never pushes, so a job.verify written there stayed

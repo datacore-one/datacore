@@ -9,8 +9,11 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 TRANSPORT_REASON_RE = re.compile(
     r"URLError|HTTPError|TimeoutError|Connection\w*Error|OSError|SSL\w*Error|"
@@ -83,6 +86,8 @@ def write_repairs_fragment(
     fragments_dir: Path,
 ) -> Path:
     """Atomically write schema v1 `<fragments_dir>/<day>/repairs.json` (DAY-6)."""
+    if not DAY_RE.match(str(day)):
+        raise ValueError(f"invalid day format (expected YYYY-MM-DD): {day!r}")
     target = Path(fragments_dir) / day / "repairs.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -92,12 +97,20 @@ def write_repairs_fragment(
         "still_failing": list(still_failing),
         "in_repair": list(in_repair),
     }
-    tmp = target.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp, target)
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     return target
 
 
@@ -114,9 +127,13 @@ def plan_nightly_batch(
     over-budget finding carries `over_budget=True`, `item=''`, and a person-needed note.
     """
     budget = max(0, cap - len(earlier_handed))
-    delegated, excess = [], []
+    delegated, excess, seen_ids = [], [], set()
     for finding in found:
         fid = str(finding.get("id") or "")
+        if fid and fid in seen_ids:
+            continue
+        if fid:
+            seen_ids.add(fid)
         if fid in existing_open:
             delegated.append({**finding, "item": existing_open[fid], "reused": True})
         elif fid in earlier_handed:
@@ -135,6 +152,8 @@ def plan_nightly_batch(
 
 
 def _parse_ts(val) -> float | None:
+    if isinstance(val, bool):
+        return None
     if isinstance(val, (int, float)):
         return float(val)
     if not val:
@@ -154,7 +173,11 @@ def _is_code_delivery_failure(reason: str) -> bool:
 
 def _read_undelivered_rows(path: Path, since_ts: float) -> dict[str, list[dict]]:
     grouped: dict[str, list[dict]] = {}
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return grouped
+    for line in lines:
         try:
             rec = json.loads(line)
         except ValueError:
@@ -174,16 +197,17 @@ def collect_undelivered(log_path: Path, since_ts: float) -> list[dict]:
         return []
     out = []
     for sender, rows in sorted(_read_undelivered_rows(path, since_ts).items()):
-        reasons = [str(r.get("reason") or "") for r in rows]
+        reasons = sorted({str(r.get("reason") or "") for r in rows if r.get("reason")})
         code = any(_is_code_delivery_failure(r) for r in reasons)
         out.append({
             "id": f"undelivered:{sender}",
-            "kind": "undelivered",
+            "kind": "delivery",
             "sender": sender,
             "count": len(rows),
             "code": code,
             "item": "" if not code else None,
             "title": f"{sender} reached nobody ({len(rows)} message(s))",
-            "reasons": sorted(set(reasons)),
+            "evidence": "; ".join(reasons) or "delivery failed",
+            "reasons": reasons,
         })
     return out

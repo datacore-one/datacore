@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,12 +29,20 @@ def _read_state(path: Path) -> dict:
 def _write_state(path: Path, data: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def should_escalate_once(state_path: Path | None, job_name: str, key: str) -> bool:
@@ -66,7 +75,7 @@ def clear_escalation(state_path: Path | None, job_name: str) -> None:
 def withheld_due(record: dict, now: float, window_s: float = 86400.0) -> bool:
     """Return True when a withheld failure has exceeded `window_s` without alerting (MSG-13)."""
     first = record.get("first_failed_time")
-    if first is None or record.get("alerted_at"):
+    if first is None or isinstance(first, bool) or record.get("last_alerted") or record.get("alerted_at"):
         return False
     try:
         return (now - float(first)) > window_s
@@ -88,16 +97,16 @@ def _iso_to_epoch(val) -> float | None:
 
 def _withheld_entry(tid: str, task: dict, now: float, window_s: float) -> dict | None:
     key = str(task.get("key") or "")
-    if not key.startswith("repair:") or task.get("state") != "WAITING":
+    if not key.startswith("repair:") or task.get("state") not in ("WAITING", "TODO", "NEXT"):
         return None
-    since = _iso_to_epoch(task.get("created") or task.get("updated"))
+    since = _iso_to_epoch(task.get("reopened_at") or task.get("created"))
     if since is None or (now - since) <= window_s:
         return None
     return {
         "id": tid,
         "job": task.get("job") or key.split(":", 1)[1],
         "machine": task.get("machine") or "",
-        "reason": task.get("waiting_for") or "repair paused past window",
+        "reason": task.get("waiting_for") or "repair stalled past window",
     }
 
 

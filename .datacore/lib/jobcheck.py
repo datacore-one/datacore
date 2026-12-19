@@ -12,6 +12,7 @@ contract is unchanged and the job passes, or a pull request for the task is open
 """
 import argparse
 import datetime
+import fcntl
 import glob
 import hashlib
 import json
@@ -20,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +33,8 @@ SELF = Path(__file__).resolve()
 OPEN = ("TODO", "NEXT", "WAITING", "REVIEW")
 JUDGE_FILES = (
     "jobs/manifest.yaml",
+    "jobs/manifest.local.yaml",
+    "jobs/manifest.py",
     "jobs/fix_check.py",
     "lib/job_verify.py",
     "lib/jobcheck.py",
@@ -290,8 +294,10 @@ def assignee(job, roster):
 
 def _resolve_machine(machine):
     """Resolve an actor or renamed host alias to its canonical manifest machine (OPS-17)."""
-    from jobs.manifest import actor_to_machine
-    return actor_to_machine(machine, ROOT / ".datacore" / "registry" / "infrastructure.yaml") or machine
+    from jobs.manifest import actor_to_machine, roster_path
+    local_roster = ROOT / ".datacore" / "registry" / "infrastructure.yaml"
+    path = local_roster if local_roster.exists() else roster_path()
+    return actor_to_machine(machine, path) or machine
 
 
 def _first_seen_path():
@@ -313,15 +319,31 @@ def _save_first_seen(path, all_seen, scope_key, seen):
     pruned[scope_key] = seen
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(pruned, indent=1, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        tmp = Path(tmp_name)
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(pruned, indent=1, sort_keys=True))
+            os.replace(tmp, path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
     except OSError:
         pass
 
 
+def _safe_float(val, default=0.0):
+    if isinstance(val, bool):
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def _job_window_h(job):
-    hours = [float(a.get("max_age_hours") or 0) for a in job.get("artifacts") or []]
+    hours = [_safe_float(a.get("max_age_hours") or 0.0) for a in job.get("artifacts") or []]
     return max(hours, default=0.0) or 26.0
 
 
@@ -338,14 +360,24 @@ def _first_seen_pending(mine, space, machine, now, dry):
     changed = seeding
     for j in mine:
         if j["name"] not in seen:
-            seen[j["name"]] = 0.0 if seeding else float(now)
+            seen[j["name"]] = None if seeding else float(now)
             changed = True
     if changed:
         _save_first_seen(path, all_seen, scope_key, seen)
+    return _collect_pending(mine, seen, now)
+
+
+def _collect_pending(mine, seen, now):
     pending = {}
     for j in mine:
+        seen_at = seen.get(j["name"])
+        if seen_at is None:
+            continue
+        ts = _safe_float(seen_at, default=-1.0)
+        if ts < 0.0:
+            continue
         window = _job_window_h(j)
-        age_h = (float(now) - float(seen.get(j["name"], 0.0))) / 3600.0
+        age_h = (float(now) - ts) / 3600.0
         if age_h < window:
             pending[j["name"]] = (age_h, window)
     return pending
@@ -357,14 +389,21 @@ def _capture_repair_to_inbox(space, tid, name, machine):
     if not inbox.exists():
         return
     try:
-        if tid in inbox.read_text(encoding="utf-8"):
-            return
-        entry = (
-            f"\n* TODO Repair {name}: failing on {machine}\n"
-            f":PROPERTIES:\n:ID: {tid}\n:JOB: {name}\n:MACHINE: {machine}\n:END:\n"
-        )
-        with inbox.open("a", encoding="utf-8") as fh:
-            fh.write(entry)
+        with inbox.open("r+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                if f":ID: {tid}" in fh.read():
+                    return
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("[%Y-%m-%d %a %H:%M]")
+                entry = (
+                    f"\n* TODO Repair {name}: failing on {machine}\n"
+                    f":PROPERTIES:\n:ID: {tid}\n:CREATED: {stamp}\n:JOB: {name}\n:MACHINE: {machine}\n:END:\n"
+                )
+                fh.seek(0, os.SEEK_END)
+                fh.write(entry)
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
 
@@ -495,20 +534,23 @@ def join_record():
         return None
 
 
-def _default_manifest():
-    """INS-3: prefer local manifest; use tracked fleet manifest only when roster matches it."""
+def _load_default_jobs():
+    """INS-3 / INS-5: load local manifest; include tracked fleet manifest only when roster matches it."""
     from jobs.manifest import lists_roster_machines
     local = ROOT / ".datacore" / "lib" / "jobs" / "manifest.local.yaml"
-    if local.exists():
-        return local
     tracked = ROOT / ".datacore" / "lib" / "jobs" / "manifest.yaml"
+    if local.exists():
+        base = tracked if tracked.exists() and lists_roster_machines(tracked) else None
+        return local, *load(base, local)
     if tracked.exists():
-        return tracked if lists_roster_machines(tracked) else None
+        return (tracked, *load(tracked, local)) if lists_roster_machines(tracked) else (None, [], [])
     beside = LIB / "jobs" / "manifest.yaml"
-    if beside.exists() and lists_roster_machines(beside):
-        return beside
     beside_local = beside.with_name("manifest.local.yaml")
-    return beside_local if beside_local.exists() else None
+    if beside.exists() and lists_roster_machines(beside):
+        return beside, *load(beside, beside_local)
+    if beside_local.exists():
+        return beside_local, *load(None, beside_local)
+    return None, [], []
 
 
 def _pr_touches_judge(files):
@@ -517,20 +559,27 @@ def _pr_touches_judge(files):
 
 
 def _pr_files(num):
-    v = subprocess.run(["gh", "pr", "view", str(num), "--json", "files"],
-                       capture_output=True, text=True, timeout=60, cwd=LIB)
+    try:
+        v = subprocess.run(["gh", "pr", "view", str(num), "--json", "files"],
+                           capture_output=True, text=True, timeout=60, cwd=LIB)
+    except (OSError, subprocess.SubprocessError):
+        return None
     if v.returncode != 0:
         return None
     try:
-        return (json.loads(v.stdout or "{}") or {}).get("files") or []
+        files = (json.loads(v.stdout or "{}") or {}).get("files")
     except ValueError:
         return None
+    return files if isinstance(files, list) and len(files) > 0 else None
 
 
 def _pr_open_for_task(task_id):
-    """AGT-6: True only if an open PR naming `task_id` exists and never edits a judge file."""
-    r = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", f'"{task_id}" in:body',
-                        "--json", "number"], capture_output=True, text=True, timeout=60, cwd=LIB)
+    """AGT-6: True only if an open PR naming `task_id` exists, has changed files, and never edits a judge file."""
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--search", str(task_id),
+                            "--json", "number"], capture_output=True, text=True, timeout=60, cwd=LIB)
+    except (OSError, subprocess.SubprocessError):
+        return False
     if r.returncode != 0:
         return False
     try:
@@ -561,8 +610,11 @@ def _build_parser():
 
 def main(argv=None):
     a = _build_parser().parse_args(argv)
-    manifest = Path(a.manifest) if a.manifest else _default_manifest()
-    jobs, ignored = load_list(manifest) if manifest else ([], [])
+    if a.manifest:
+        manifest = Path(a.manifest)
+        jobs, ignored = load_list(manifest)
+    else:
+        manifest, jobs, ignored = _load_default_jobs()
     roster = LiveRoster()
     if a.cmd == "check":
         return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
