@@ -322,7 +322,6 @@ def _save_first_seen(path, all_seen, scope_key, seen):
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         tmp = Path(tmp_name)
         try:
-            os.chmod(tmp, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(pruned, indent=1, sort_keys=True))
             os.replace(tmp, path)

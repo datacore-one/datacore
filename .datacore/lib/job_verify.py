@@ -379,6 +379,35 @@ def _existing_repair_status(tasks: dict, key: str, job_name: str) -> tuple[str, 
     return None
 
 
+_ACTIVE_MANIFEST: Path | None = None
+
+
+def _set_active_manifest(args) -> Path:
+    global _ACTIVE_MANIFEST
+    _ACTIVE_MANIFEST = Path(args.manifest) if args.manifest else None
+    return _ACTIVE_MANIFEST if _ACTIVE_MANIFEST is not None else _default_manifest_path()
+
+
+def _manifest_job_spec(job, manifest_path: Path | None, jobcheck) -> tuple[dict, Path | None]:
+    """Resolve the raw manifest dict so contract(job_spec) matches `jobcheck.py check`."""
+    machine = jobcheck._resolve_machine(job.machine)
+    if manifest_path is not None:
+        raw_jobs, _ = jobcheck.load_list(Path(manifest_path))
+        found = next((j for j in raw_jobs if j.get("name") == job.name and j.get("machine") == machine), None)
+        if found is not None:
+            return found, Path(manifest_path)
+    else:
+        _, raw_jobs, _ = jobcheck._load_default_jobs()
+        found = next((j for j in raw_jobs if j.get("name") == job.name and j.get("machine") == machine), None)
+        if found is not None:
+            return found, None
+    return {
+        "name": job.name, "machine": job.machine,
+        "repair": getattr(job, "repair", "agent"),
+        "delegate": getattr(job, "delegate", True),
+    }, None
+
+
 def _delegate_repair(job, failures: list[str], rec: dict) -> tuple[str, str]:
     """Hand a recurring failure to the repair path without legacy jobs.autofix."""
     try:
@@ -392,22 +421,19 @@ def _delegate_repair(job, failures: list[str], rec: dict) -> tuple[str, str]:
         existing = _existing_repair_status(L.state_of(space)[0], key, job.name)
         if existing:
             return existing
-        job_spec = {
-            "name": job.name, "machine": job.machine,
-            "repair": getattr(job, "repair", "agent"),
-            "delegate": getattr(job, "delegate", True),
-        }
+        job_spec, check_manifest = _manifest_job_spec(job, _ACTIVE_MANIFEST, jobcheck)
         who, person = jobcheck.assignee(job_spec, jobcheck.LiveRoster())
         if person:
             return "owner", f"{job.name} on {job.machine} belongs to a person"
         if not who:
             return "refused", f"no repairer available for {job.name} on {job.machine}"
-        return _file_delegated_repair(space, job, job_spec, failures, key, who, jobcheck, L, shlex)
+        return _file_delegated_repair(
+            space, job, job_spec, check_manifest, failures, key, who, jobcheck, L, shlex)
     except Exception as exc:  # noqa: BLE001 -- verification must not break on this
         return "refused", f"{type(exc).__name__}: {exc}"
 
 
-def _file_delegated_repair(space, job, job_spec, failures, key, who, jobcheck, L, shlex):
+def _file_delegated_repair(space, job, job_spec, check_manifest, failures, key, who, jobcheck, L, shlex):
     writer = L.writer_here(_default_actor())
     sha = jobcheck.contract(job_spec)
     led = L.Ledger(space, writer)
@@ -419,8 +445,9 @@ def _file_delegated_repair(space, job, job_spec, failures, key, who, jobcheck, L
     if not added:
         return "exists", f"open repair {tid} already exists for {job.name}"
     q = shlex.quote
+    mflag = f" --manifest {q(str(check_manifest))}" if check_manifest is not None else ""
     led.set(tid, check=f"python3 {q(str(jobcheck.SELF))} check --job {q(job.name)} "
-                       f"--machine {q(job.machine)} --contract {sha} --task {q(tid)}")
+                       f"--machine {q(job.machine)} --contract {sha} --task {q(tid)}{mflag}")
     return "delegated", f"repair item {tid} filed for {job.name}"
 
 
@@ -927,7 +954,7 @@ def main(argv: list[str] | None = None) -> None:
     # MSG-11: collect escalations during the job loop; flush grouped at the end.
     _pending_escalations = {}
 
-    manifest_path = Path(args.manifest) if args.manifest else _default_manifest_path()
+    manifest_path = _set_active_manifest(args)
 
     if args.doctor:
         _run_doctor(args.machine, manifest_path)

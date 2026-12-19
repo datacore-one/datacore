@@ -165,3 +165,55 @@ def test_dip_0018_secrets_scanner_and_redactor():
     assert hits, "DIP-0018 scanner must detect high-entropy credential tokens"
     redacted = secret_redact.redact(f"Authorization: Bearer {fake_token}\n")
     assert fake_token not in redacted
+
+
+def test_job_verify_delegate_repair_contract_matches_jobcheck_check(tmp_path, monkeypatch):
+    """Repairs filed by job_verify._delegate_repair hash the full manifest entry so check passes."""
+    from types import SimpleNamespace
+    import job_verify
+    import taskledger as L
+
+    root = tmp_path / "Data"
+    space = root / "0-personal"
+    (space / L.MARKER).parent.mkdir(parents=True, exist_ok=True)
+    (space / L.MARKER).write_text("taskledger\n", encoding="utf-8")
+    artifact = tmp_path / "ok.log"
+    manifest = tmp_path / "manifest.yaml"
+    manifest.write_text(
+        f"jobs:\n"
+        f"- name: sample-job\n"
+        f"  machine: worker-a\n"
+        f"  schedule: hourly\n"
+        f"  artifacts:\n"
+        f"  - path: {artifact}\n"
+        f"    max_age_hours: 24\n",
+        encoding="utf-8",
+    )
+
+    class StubRoster:
+        def person_on(self, _m):
+            return None
+        def resident_agent(self, _m):
+            return "agent-a"
+        def repairer(self, _m):
+            return "agent-b"
+        def owner(self):
+            return "owner"
+
+    monkeypatch.setattr(job_verify, "DATACORE_ROOT", root)
+    monkeypatch.setattr(job_verify, "_ACTIVE_MANIFEST", manifest)
+    monkeypatch.setattr(jobcheck, "LiveRoster", StubRoster)
+    monkeypatch.setattr(jobcheck, "home_space", lambda *_a, **_kw: space)
+
+    job = SimpleNamespace(name="sample-job", machine="worker-a", repair="agent", delegate=True)
+    state, detail = job_verify._delegate_repair(job, ["missing artifact"], {})
+    assert state == "delegated", detail
+
+    tasks, _ = L.state_of(space)
+    task = next(iter(tasks.values()))
+    raw_jobs, _ = jobcheck.load_list(manifest)
+    assert task["contract"] == jobcheck.contract(raw_jobs[0])
+    assert f"--manifest {manifest}" in task["check"]
+
+    artifact.write_text("fresh\n", encoding="utf-8")
+    assert jobcheck.check_repair(raw_jobs, "sample-job", "worker-a", task["contract"]) == 0
