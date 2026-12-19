@@ -122,7 +122,7 @@ def test_order_is_priority_then_schedule_then_creation_and_capped(tmp_path):
 
 def test_success_means_review_never_done_and_the_claim_is_given_back(tmp_path):
     t = work(tmp_path, "Write the note")
-    no_check = work(tmp_path, "No check: a person confirms", check=None)
+    no_check = work(tmp_path, "No check: a person confirms", check=None, properties={"DONE_WHEN": "person confirms"})
     go([tmp_path], Stand())
     assert state(tmp_path)[no_check]["state"] == "REVIEW"
     s = state(tmp_path)[t]
@@ -341,7 +341,7 @@ def test_a_ledger_line_the_run_cannot_read_is_named_in_the_space_record(tmp_path
 def test_the_agents_answer_is_kept_in_the_run_record(tmp_path):
     """Found by the live trial (5 December): the agent said 'Files written: none' and the record kept nothing."""
     a = tmp_path / "a"
-    work(a, "Write it", check=None)
+    work(a, "Write it", check=None, properties={"DONE_WHEN": "note written"})
     go([a], Stand({"Write it": ("finished", "x" * 5000 + " Files written: none")}))
     kept = records(a)[0]["data"]["tasks"][0]["output"]
     assert kept.endswith("Files written: none") and len(kept) <= 2000
@@ -744,10 +744,11 @@ def test_no_git_call_can_stop_at_a_prompt(monkeypatch, tmp_path):
 def test_a_task_for_the_old_hourly_runner_is_taskruns(tmp_path):
     """Found by the meridian rehearsal (6 December): 20 open AI tasks name runner 'nightshift', the old name of
     Miles's hourly run, which taskrun replaces. Another runner's task stays someone else's."""
-    t = L.Ledger(tmp_path, OWNER).add("Cadence for the hourly run", state="NEXT", tags=["AI"], runner="nightshift")
+    t = L.Ledger(tmp_path, OWNER).add("Cadence for the hourly run", state="NEXT", tags=["AI"], runner="nightshift",
+                                      check="true")
     u = L.Ledger(tmp_path, OWNER).add("Assigned to the hourly run", state="NEXT", tags=["AI"], assignee="nightshift",
-                                      runner="nightshift")  # what meridian's 20 actually carry
-    L.Ledger(tmp_path, OWNER).add("Another runner's", state="NEXT", tags=["AI"], runner="market-phase")
+                                      runner="nightshift", check="true")  # what meridian's 20 actually carry
+    L.Ledger(tmp_path, OWNER).add("Another runner's", state="NEXT", tags=["AI"], runner="market-phase", check="true")
     stand = Stand()
     go([tmp_path], stand)
     assert sorted(stand.calls) == [("Assigned to the hourly run", False), ("Cadence for the hourly run", False)]
@@ -759,10 +760,12 @@ def test_a_task_for_the_old_hourly_runner_is_taskruns(tmp_path):
 def test_an_agent_cannot_approve_its_own_task(tmp_path):
     """B1: 'Agent shouldn't approve its own task.' Another writer's APPROVED_BY naming a person still counts."""
     own = L.Ledger(tmp_path, MACHINE).add("Approves itself", state="NEXT", tags=["AI"], assignee="miles",
-                                          approved_by="gregor (said so)")
-    later = L.Ledger(tmp_path, MACHINE).add("Approves itself later", state="NEXT", tags=["AI"], assignee="miles")
+                                          check="true", approved_by="gregor (said so)")
+    later = L.Ledger(tmp_path, MACHINE).add("Approves itself later", state="NEXT", tags=["AI"], assignee="miles",
+                                            check="true")
     L.Ledger(tmp_path, MACHINE).set(later, approved_by="gregor")
-    other = L.Ledger(tmp_path, "tris@hermes").add("Another agent's", state="NEXT", tags=["AI"], assignee="miles")
+    other = L.Ledger(tmp_path, "tris@hermes").add("Another agent's", state="NEXT", tags=["AI"], assignee="miles",
+                                                  check="true")
     L.Ledger(tmp_path, MACHINE).set(other, approved_by="gregor (relayed)")
     stand = Stand()
     go([tmp_path], stand)

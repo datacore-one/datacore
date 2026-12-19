@@ -653,9 +653,10 @@ def check(space, command, timeout):
     return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
 
 
-def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout):
-    """Verify claimed task eligibility and acquire a time-bounded publication lease."""
+def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, online=False):
+    """Verify claimed task eligibility, coordinate remote claim lock, and acquire publication lease."""
     import result_publish
+    import taskrun_guards
 
     now_ = L.state_of(space)[0][tid]
     if now_["holder"] != writer:
@@ -666,6 +667,9 @@ def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout):
     if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")) or fixes_itself(now_, agent):
         led.release(tid)
         return None, "refused"
+    if not taskrun_guards.claim_remote_lock(space, tid, now_, writer, online):
+        led.release(tid)
+        return None, "taken"
     lease = result_publish.LeaseAuthority(space).acquire(tid, holder=writer, ttl=max(float(timeout), 60.0))
     if lease is None:
         led.release(tid)
@@ -706,8 +710,17 @@ def _finish_task(space, task, led, tid, lease, output, timeout, out, hold):
     return {**out, "outcome": "failed", "why": why}, False
 
 
+def _classify_nonfinish(outcome, output, led, tid, out, hold):
+    if outcome == "auth_failed":
+        led.release(tid)
+        return {**out, "outcome": "failed", "why": f"login failure: {str(output)[:300]}"}, "login"
+    if outcome == "limit":
+        return hold(f"usage limit: {str(output)[:300]}"), True
+    return hold(f"outcome unknown: {str(output)[:300]}"), False
+
+
 def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today,
-        overnight=True):
+        overnight=True, online=False):
     """Run one task. Returns (what happened, stop the run?). Ownership and the cap-table refusal are read again
     after the claim: the sync pulls changes in while earlier tasks run (independent review, 13 December)."""
     tid, led, agent = task["id"], L.Ledger(space, writer), L.actor(writer)
@@ -715,7 +728,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if before_claim:
         before_claim(space)
     led.claim(tid)
-    lease, rejected = _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout)
+    lease, rejected = _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, online=online)
     if rejected is not None:
         return {**out, "outcome": rejected}, False
     out["fencing_token"] = lease.fencing_token
@@ -745,10 +758,8 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
 
     if moved:
         return {**hold("commits on main, on HEAD or a branch switch, outside the ledger: " + ", ".join(moved[:5])), "escaped": moved}, False
-    if outcome == "limit":
-        return hold(f"usage limit: {str(output)[:300]}"), True
     if outcome != "finished":
-        return hold(f"outcome unknown: {str(output)[:300]}"), False
+        return _classify_nonfinish(outcome, output, led, tid, out, hold)
     if plan_only:
         led.set(tid, state="WAITING", attempt=None, plan=str(output)[:4000],
                 waiting_for="approval: a person sets APPROVED_BY or assigns it to the agent, then NEXT"
@@ -796,6 +807,36 @@ def one_locked(space, *args, **kwargs):
         return one(space, *args, **kwargs)
 
 
+def _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, is_person, timeout,
+               guard, escaped, before_claim, today, overnight, online):
+    import taskrun_guards
+
+    gate = taskrun_guards.ResilienceGate()
+    for idx, (space, task) in enumerate(batch):
+        if space in dirty:
+            continue
+        why = paused(agent) or taskrun_guards.budget_exceeded(live, agent, today)
+        if why:
+            rec["stopped"] = why
+            taskrun_guards.defer_remaining(rec, batch, idx)
+            break
+        if not gate.admit(task):
+            rec.setdefault("deferred", []).append(task["id"])
+            continue
+        try:
+            result, stop = one_locked(space, task, writer, rec["run"], execute, is_person, timeout,
+                                      guard, escaped, before_claim, today, overnight, online=online)
+        except Exception as err:
+            result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
+                            "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
+        gate.observe(result, stop)
+        taskrun_guards.record_outcome(rec, dirty, where, space, task, result, stop, agent, now, held_marker, claim_backoff)
+        if stop:
+            taskrun_guards.defer_remaining(rec, batch, idx + 1)
+            taskrun_guards.handle_stop(rec, agent, result, stop, claim_backoff)
+            break
+
+
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
         sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True,
         require_controls=False, morning=None):
@@ -814,7 +855,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
     sync = sync or (lambda space: not (lambda r: r["refused"] or r["problems"])(L.cycle(space, writer=writer)))
     is_person = safe(people or roster())
     rec = {"run": f"run-{uuid.uuid4().hex[:12]}", "started": now(), "tasks": [], "adopted": [], "plan_only": [],
-           "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "stopped": None}
+           "sat_out": [], "why_sat_out": {}, "not_synced": [], "refused": [], "released": [], "deferred": [],
+           "stopped": None}
     live, where, dirty = [], {}, set()
     seen, unique = {}, []
     for space in spaces:  # one checkout per repository: the second is left untouched, not even a record in it
@@ -866,9 +908,10 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
         return rec
     try:
         try:
+            import taskrun_guards
+
             for space in spaces:
-                why = ("held for a person: " + held_marker(space).read_text().strip()[:200]
-                       if held_marker(space).exists() else safe_to_sync(space, online))
+                why = taskrun_guards.space_fault(space, git, held_marker, safe_to_sync, online)
                 try:
                     ok = not why and sync(space)
                 except Exception as err:  # a space that cannot sync sits out; the others run
@@ -885,6 +928,13 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 rec["stopped"] = why
             for space in live:
                 release_left_over(space, writer, rec)
+                if not rec["stopped"]:
+                    refused = []
+                    taskrun_guards.bounce_missing_acceptance(
+                        space, writer, agent, today, overnight, refused, (readable, free, is_mine, tags_of, prop)
+                    )
+                    rec["refused"] += refused
+                    where.update({tid: str(space) for tid in refused})
             for space in live if overnight and not rec["stopped"] else []:  # the tag is enough: take on approved AI work, up to the limit
                 state, events = L.state_of(space)[0], L.load(space)[0]
                 mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
@@ -901,35 +951,11 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
                 rec["refused"] += refused
                 where.update({tid: str(space) for tid in refused})
-            for space, task in sorted(picked, key=lambda st: order(st[1]))[:limit] if not rec["stopped"] else []:
-                if space in dirty:  # held for a person: nothing more runs on whatever the agent left
-                    continue
-                why = paused(agent)  # the owner may pause while the run is under way
-                if why:
-                    rec["stopped"] = why
-                    break
-                try:
-                    result, stop = one_locked(space, task, writer, rec["run"], execute, is_person, timeout,
-                                              guard, escaped, before_claim, today, overnight)
-                except Exception as err:  # never let one task end the night
-                    result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
-                                    "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
-                if result.get("escaped"):
-                    dirty.add(space)
-                    held_marker(space).parent.mkdir(parents=True, exist_ok=True)
-                    held_marker(space).write_text(f"{now()} {rec['run']} task {task['id']}: {result['why']}\n")
-                rec["tasks"].append(result)
-                where[task["id"]] = str(space)
-                if result.get("outcome") == "plan":
-                    rec["plan_only"].append(task["id"])
-                if result.get("outcome") == "refused":
-                    rec["refused"].append(task["id"])
-                if result.get("outcome") in ("review", "failed"):  # the agent ran and answered: no limit now
-                    claim_backoff.clear(agent)
-                if stop:
-                    rec["stopped"] = "usage limit"
-                    claim_backoff.record_failure(agent, str(result.get("why") or "usage limit"))
-                    break
+            if not rec["stopped"]:
+                picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
+                batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
+                _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, is_person,
+                           timeout, guard, escaped, before_claim, today, overnight, online)
             for space in live:
                 print_view(space, agent, today, overnight)
         finally:
@@ -986,7 +1012,7 @@ EXECUTORS = {"standin": lambda writer: standin,
              **{name: (lambda writer, name=name: agent_executor(name, writer))
                 for name in ("claude-code", "hermes", "openclaw", *GUARD_IN_GATEWAY)}}
 #: A stop that needs a person or a reset: the run fails, so the caller's status line and the job check say so.
-FAILED_STOPS = ("usage limit", "waiting after a usage limit", "the pause control cannot be read",
+FAILED_STOPS = ("usage limit", "login failure", "waiting after a usage limit", "the pause control cannot be read",
                 "the owner's controls are not here", MORNING_HUNG)
 
 
