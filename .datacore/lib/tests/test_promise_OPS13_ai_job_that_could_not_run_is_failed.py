@@ -19,9 +19,9 @@ real code, deployed the way chief-of-staff's deploy ships it onto the always-on 
 (module `server/lib` over core `lib`).
 
 What the owner observes, and what is graded, per job and per refusal:
-- "marked failed": the job exits non-zero, OR job_verify's own artifact check for that
-  job (the manifest's `artifacts`, run by jobs/checks.run_check exactly as job_verify
-  runs it) fails on what the run left behind. Either one is enough; both passing is
+- "marked failed": the job exits non-zero, OR jobcheck's own artifact check for that
+  job (the current manifest entry passed to jobcheck.check_job) fails on what
+  the run left behind. Either one is enough; both passing is
   the break.
 - "says so": the job's log names the reason (a usage limit or a login problem), so the
   red is actionable. Graded separately so a fix that only flips the exit code is not
@@ -260,12 +260,13 @@ def _manifest_job(name: str):
 
 
 def _check_failures(job, home: Path) -> list[str]:
-    """job_verify's artifact contract for `job`, read on this throwaway host."""
-    from jobs import checks
+    """The current checker's full job contract, read on this throwaway host."""
+    import jobcheck
+    current = next(j for j in jobcheck.load_list(MANIFEST)[0] if j["name"] == job.name)
     old = os.environ.get("HOME")
     os.environ["HOME"] = str(home)
     try:
-        return [e for a in job.artifacts for e in checks.run_check(a)]
+        return jobcheck.check_job(current)
     finally:
         if old is None:
             os.environ.pop("HOME", None)

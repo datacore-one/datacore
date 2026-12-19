@@ -1,60 +1,37 @@
-"""P0-4 (audit B-F2 root cause): job_verify never writes into a generated
-next_actions.org; a recurring failure is filed through the single capture
-point, the space's inbox.org.
+"""P0-4: recurring failures use the inbox capture point, never a generated task file.
 
-Seeded failure: restore `--allow-any-file --file 2-datacore/org/next_actions.org`
-in job_verify._file_task. The adapter then nests the heading under the first
-level-1 section (level 2) while emitting item.create at level 1, and the next
-projection meets a "concurrent edit" it can never resolve: nightshift's
-2-datacore was skipped for 56 cycles from 2026-09-23 18:25Z.
+Drive the current jobcheck CLI and inspect durable state. An existing projected
+next_actions.org must remain byte-identical; the repair ID must reach inbox.org.
 """
-import subprocess
 import sys
-from types import SimpleNamespace
-
-import job_verify
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _promise_repair import JobInstall
 
 NEXT = "* Operations\n** TODO an existing projected task\n:PROPERTIES:\n:ID: p04-existing\n:END:\n"
 
 
-def _space(tmp_path, monkeypatch):
-    org = tmp_path / "2-datacore" / "org"
-    org.mkdir(parents=True)
+def _file_failure(tmp_path):
+    i = JobInstall(tmp_path)
+    org = i.space / "org"
     (org / "next_actions.org").write_text(NEXT)
     (org / "inbox.org").write_text("#+TITLE: Inbox\n")
-    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
-    monkeypatch.setattr(job_verify, "TASK_FILE", str(org / "next_actions.org"))
-    return org
+    result = i.verify()
+    assert result.returncode == 1, result.stdout + result.stderr
+    task = i.repair()
+    assert task["job"] == "fixture-job" and task["id"], task
+    return org, task
 
 
-JOB = SimpleNamespace(name="box-ledger-verify", machine="box", cmd="ledger_cli.py verify",
-                      schedule="20 7 * * *")
-REC = {"consecutive": 3, "first_failed": "2026-09-24"}
-
-
-def test_a_recurring_failure_is_filed_into_the_inbox_not_the_generated_file(tmp_path, monkeypatch):
-    org = _space(tmp_path, monkeypatch)
-    tid = job_verify._file_task(JOB, REC, ["ledger-verify.log: regex '^OK ' did not match"])
-    assert (org / "next_actions.org").read_text() == NEXT, \
-        "the generated next_actions.org must never be written by job_verify"
+def test_a_recurring_failure_is_filed_into_the_inbox_not_the_generated_file(tmp_path):
+    org, task = _file_failure(tmp_path)
+    assert (org / "next_actions.org").read_bytes() == NEXT.encode(), "jobcheck wrote a generated file"
     inbox = (org / "inbox.org").read_text()
-    assert "job-verify: box-ledger-verify is failing on box" in inbox, inbox
-    assert tid, "the filed task's id is returned so the pass can close it"
-    assert tid in inbox
+    assert "fixture-job" in inbox and task["id"] in inbox, f"repair bypassed capture point: {inbox!r}"
 
 
-def test_the_adapter_is_never_asked_to_bypass_the_capture_point(tmp_path, monkeypatch):
-    _space(tmp_path, monkeypatch)
-    seen = []
-
-    def fake_run(cmd, **kw):
-        seen.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, stdout='{"added": true, "id": "x"}\n', stderr="")
-
-    monkeypatch.setattr(job_verify.subprocess, "run", fake_run)
-    job_verify._file_task(JOB, REC, ["boom"])
-    assert seen, "a task is filed"
-    for cmd in seen:
-        assert "--allow-any-file" not in cmd
-        files = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--file"]
-        assert files and all(not f.endswith("next_actions.org") for f in files), cmd
+def test_the_adapter_is_never_asked_to_bypass_the_capture_point(tmp_path):
+    # Judge the durable effect rather than an obsolete adapter subprocess shape.
+    org, task = _file_failure(tmp_path)
+    assert (org / "next_actions.org").read_bytes() == NEXT.encode()
+    assert task["id"] in (org / "inbox.org").read_text(), "the repair never passed through inbox.org"

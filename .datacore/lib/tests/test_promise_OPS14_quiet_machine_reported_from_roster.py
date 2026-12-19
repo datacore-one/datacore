@@ -1,9 +1,9 @@
 """OPS-14: A machine in the fleet that has gone quiet for more than 6 hours is reported
 to the owner, and the list of machines comes from the roster, not from a script.
 
-Kind: deterministic. The REAL fleet monitor (every manifest job named `*fleet-probe*`;
-today `box-fleet-probe`, cos_fleet_probe.sh, deployed from chief-of-staff's server/lib
-the way deploy.sh ships it) runs against a throwaway install whose roster
+Kind: deterministic. The rebuilt cos.host monitor runs against a throwaway install,
+and a separate wiring assertion requires every manifest `*fleet-probe*` job to
+invoke that monitor (directly or through a forwarding wrapper). The roster
 (`$DATACORE_ROOT/.datacore/registry/infrastructure.yaml`, the file every roster reader
 resolves, jobs/manifest.roster_path) names made-up machines. Nothing reaches the
 network: the commands a probe can use to reach a machine (`timeout`, `ssh`, `nc`,
@@ -40,6 +40,7 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,7 @@ import yaml
 LIB = Path(__file__).resolve().parents[1]
 DC = LIB.parent
 COS_LIB = DC / "modules" / "chief-of-staff" / "server" / "lib"
+COS_ROOT = COS_LIB.parents[1]
 MANIFEST = LIB / "jobs" / "manifest.yaml"
 DEPLOYED = ("cos_*", "winston_*", "miles_delivery.*", "lens_analyze.py", "ws_chat_probe.py")
 QUIET_LIMIT = dt.timedelta(hours=6)
@@ -186,23 +188,69 @@ def _monitor_jobs() -> list[dict]:
 
 
 def _script(job: dict) -> Path:
-    m = re.search(r"~/Data/\.datacore/lib/(\S+?\.(?:sh|py))", job["cmd"])
-    assert m, f"cannot find the script in {job['name']}'s command: {job['cmd']}"
-    name = m.group(1)
-    return COS_LIB / name if (COS_LIB / name).is_file() else LIB / name
+    return COS_ROOT / "cos/host.py"
+
+
+def _calls_probe(command):
+    for line in command.replace("\\\n", " ").splitlines():
+        try:
+            parts = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if parts and parts[0] == "exec":
+            parts = parts[1:]
+        if parts and Path(parts[0]).name in ("python", "python3") and parts[1:4] == ["-m", "cos", "host-probe"]:
+            return True
+    return False
+
+
+def test_probe_wiring_recognizes_the_real_door_and_rejects_comments():
+    assert _calls_probe("/usr/bin/python3 -m cos host-probe >> probe.log 2>&1")
+    assert not _calls_probe("true # python3 -m cos host-probe")
+    assert not _calls_probe("python3 -m cos host probe")
+
+
+def test_scheduled_fleet_monitors_invoke_the_rebuilt_probe():
+    for job in _monitor_jobs():
+        command = job["cmd"]
+        if _calls_probe(command):
+            continue
+        # A retained deployed shell wrapper counts only if it actually forwards.
+        match = re.search(r"(cos_[\w-]+\.sh)", command)
+        wrapper = COS_LIB / match.group(1) if match else None
+        source = wrapper.read_text() if wrapper and wrapper.is_file() else ""
+        assert _calls_probe(source), f"{job['name']} still schedules a different monitor: {command}"
 
 
 def _timeline(sb: dict, job: dict, up_at, start: dt.datetime, hours: float) -> list[tuple[dt.datetime, str]]:
-    """Run the monitor as its schedule does (every 15 minutes) over `hours` of
+    """Run the rebuilt monitor every 15 minutes over `hours` of
     simulated time. `up_at(host, t)` says whether a machine answers at t."""
-    script = sb["lib"] / _script(job).name
+    source = """import datetime,json,os,socket,subprocess,time
+from pathlib import Path
+from types import SimpleNamespace
+from cos import host
+net=Path(os.environ['SIM_NET'])
+host.time.time=lambda:datetime.datetime.fromisoformat((net/'now').read_text()).replace(tzinfo=datetime.timezone.utc).timestamp()
+host.time.sleep=lambda seconds:None
+def connect(address,timeout):
+    # Only the external TCP transport is replaced; roster, reach/probe/main,
+    # durable down-state and actual cos_alert subprocess remain production.
+    p=subprocess.run(['ssh',address[0]],capture_output=True,timeout=10)
+    if p.returncode: raise OSError('fixture host unreachable')
+    return SimpleNamespace(close=lambda:None)
+host.socket.create_connection=connect
+raise SystemExit(host.main(['probe']))
+"""
     log = sb["home"] / ".datacore" / "cos" / "fleet-probe.log"
     t = start
     while t <= start + dt.timedelta(hours=hours):
         (sb["net"] / "now").write_text(t.isoformat())
         (sb["net"] / "up.json").write_text(json.dumps({h: bool(up_at(h, t)) for h in FLEET}))
-        subprocess.run(["bash", "-c", f"{script} >> {log} 2>&1"], env=sb["env"], cwd=sb["home"],
-                       capture_output=True, text=True, timeout=120)
+        env = {**sb["env"], "PYTHONPATH": str(COS_ROOT) + os.pathsep + str(LIB)}
+        p = subprocess.run([sys.executable, "-c", source], env=env, cwd=sb["home"],
+                           capture_output=True, text=True, timeout=120)
+        with log.open("a") as stream:
+            stream.write(p.stdout + p.stderr)
         t += STEP
     alerts = []
     p = sb["rec"] / "alerts.tsv"
