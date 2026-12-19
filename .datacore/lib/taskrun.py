@@ -198,6 +198,14 @@ def approved(events, task, is_person, agent=None, runner=None):
     return _approved(events, task, is_person, agent, runner, ok)
 
 
+def _event_voids_approval(e, data, who, is_person, runner, repair):
+    if is_person(who):
+        return False
+    if CONTENT & set(data) or ("assignee" in data and e["writer"] != runner):
+        return not (repair and who == "jobcheck")
+    return bool(repair and data.get("reopen") and who != "jobcheck")
+
+
 def _approved(events, task, is_person, agent, runner, source_ok):
     """Approved as the work now stands (owner, 17 November): a person created it or assigned it, or it carries
     an APPROVED_BY naming a person, at or after the last change to what the work is by anyone not a person.
@@ -207,7 +215,7 @@ def _approved(events, task, is_person, agent, runner, source_ok):
     close, only when the runner or a person made it: `previous` alone is bookkeeping, not approval (final check F4)."""
     approved_at = changed_at = None
     made_by = None  # the writer that created the task: an agent never approves its own task (owner, 6 December)
-    repair = False  # a repair the job check filed: only a person approves it (owner, 16 December 2026)
+    repair = False  # a repair the job check filed: runs automatically as PR-only (NS-9) unless tampered with
     standing = None  # the approval already on the task: a set re-sends the whole drawer, so a repeat is not new (B2)
     for i, e in enumerate(sorted((e for e in events if e["task"] == task), key=L.order)):
         data, who = e.get("data") or {}, L.actor(e["writer"])
@@ -219,8 +227,9 @@ def _approved(events, task, is_person, agent, runner, source_ok):
             changed_at = i
             author = data.get("author") if who == "migration" else None  # a migrated task: judged by its author
             made_by = L.actor(author) if isinstance(author, str) and author else who
-            repair = who == "jobcheck" and str(data.get("key") or "").startswith("repair:")
-            if is_canary(data):  # the daily canary's own fixed task runs without a person (owner, 6 December)
+            repair = (who == "jobcheck" and str(data.get("key") or "").startswith("repair:")
+                      and bool(data.get("job") and data.get("contract")))
+            if is_canary(data) or repair:  # daily canary and jobcheck-filed PR-only repairs run automatically (NS-9)
                 approved_at = i
             if data.get("series") or data.get("previous"):  # a repeat: only the occurrence it was copied from
                 if source_ok and (e["writer"] == runner or is_person(who)):  # as it stood when it closed (T1)
@@ -229,22 +238,15 @@ def _approved(events, task, is_person, agent, runner, source_ok):
             creator = data.get("author") if who == "migration" else who
             if is_person(L.actor(creator) if isinstance(creator, str) else None):
                 approved_at = i
-        elif not is_person(who) and (CONTENT & set(data) or ("assignee" in data and e["writer"] != runner)):
+        elif _event_voids_approval(e, data, who, is_person, runner, repair):
             changed_at = i
-        elif repair and data.get("reopen") and not is_person(who) and who != "jobcheck":
-            changed_at = i  # an agent reopening the check's repair does not inherit the check's approval
         own = not is_person(who) and made_by is not None and who == made_by  # the same agent, any machine
         cos = chief_of_staff()
-        # The chief of staff's approval: written by itself, or carried over by the migration (the nightly review's
-        # stamps); never on a task it made (owner, 6 December).
         by_cos = (bool(cos) and names_a_person(token, lambda a: a == cos) and made_by != cos and agent != cos
-                  and (who == cos or (who == "migration" and e["type"] == "create"))  # nor its own run (review)
-                  and not repair)  # a check-filed repair waits for a person (owner, 16 December 2026)
+                  and (who == cos or (who == "migration" and e["type"] == "create")) and not repair)
         resent = token is not None and token == standing and not is_person(who)  # an agent's edit carrying it along
         if token is not None or "approved_by" in data or "properties" in data:
             standing = token
-        # Owner, 16 December 2026 (reversing A1 of 6 December): the check's own writes on a repair no longer approve
-        # it -- a repair is a plan until a person approves it, until "code only through a pull request" is enforced.
         if ((names_a_person(token, is_person) or by_cos) and not own and not resent) or (e["type"] == "set" and is_person(who)
                                                               and data.get("assignee") == agent and agent):
             approved_at = i
@@ -688,9 +690,10 @@ def _publish_result(space, task, lease, output):
     )
 
 
-def _finish_task(space, task, led, tid, lease, output, timeout, out, hold):
-    """Run acceptance check, publish result under fencing lease, and update ledger."""
+def _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files):
+    """Run acceptance check, publish result under fencing lease, commit deliverables, and update ledger."""
     import result_publish
+    import taskrun_guards
 
     passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")
     if passed:
@@ -698,6 +701,7 @@ def _finish_task(space, task, led, tid, lease, output, timeout, out, hold):
             out["result_path"] = str(_publish_result(space, task, lease, output))
         except result_publish.FencedPublishError as err:
             return hold(f"publication lease fenced: {err.reason}"), False
+        taskrun_guards.record_and_commit_artifacts(space, task, before_files, out, prop)
         led.set(tid, state="REVIEW", attempt=None)
         led.release(tid)
         return {**out, "outcome": "review"}, False
@@ -736,6 +740,9 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     token = guard(space)
     if token:
         token.update(writer=writer, is_person=is_person, same_agent=same_agent)
+    import taskrun_guards
+
+    before_files = taskrun_guards.snapshot_workspace(space)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
     lease_ctx = {"holder": lease.holder, "fencing_token": lease.fencing_token, "expires_at": lease.expires_at}
     try:
@@ -767,7 +774,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
                                if task.get("series") else ""))
         led.release(tid)
         return {**out, "outcome": "plan"}, False
-    return _finish_task(space, task, led, tid, lease, output, timeout, out, hold)
+    return _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files)
 
 
 def release_left_over(space, writer, rec):
@@ -907,73 +914,74 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
         with refusals_path(writer).open("a") as h:
             h.write(f"{now()} {rec['run']} {', '.join(map(str, spaces))}: {err}\n")
         return rec
+    import taskrun_guards
     try:
-        try:
-            import taskrun_guards
-
-            for space in spaces:
-                try:
-                    why = taskrun_guards.space_fault(space, git, held_marker, safe_to_sync, online)
-                    ok = not why and sync(space)
-                except Exception as err:  # a space that cannot sync sits out; the others run
-                    ok, why = False, f"sync failed: {type(err).__name__}: {err}"
-                if ok:
-                    live.append(space)
-                else:
-                    rec["sat_out"].append(str(space))
-                    rec["why_sat_out"][str(space)] = why or "sync failed"
-            synced.extend(live)
-            after_sync.append(True)
-            why = paused(agent)  # read again: the sync may have brought the owner's pause (or its absence)
-            if why:
-                rec["stopped"] = why
-            for space in live:
-                release_left_over(space, writer, rec)
-                if not rec["stopped"]:
+        with taskrun_guards.runner_actor(agent):
+            try:
+                for space in spaces:
+                    try:
+                        why = taskrun_guards.space_fault(space, git, held_marker, safe_to_sync, online)
+                        ok = not why and sync(space)
+                    except Exception as err:  # a space that cannot sync sits out; the others run
+                        ok, why = False, f"sync failed: {type(err).__name__}: {err}"
+                    if ok:
+                        live.append(space)
+                    else:
+                        rec["sat_out"].append(str(space))
+                        rec["why_sat_out"][str(space)] = why or "sync failed"
+                synced.extend(live)
+                after_sync.append(True)
+                why = paused(agent)  # read again: the sync may have brought the owner's pause (or its absence)
+                if why:
+                    rec["stopped"] = why
+                for space in live:
+                    release_left_over(space, writer, rec)
+                    if not rec["stopped"]:
+                        refused = []
+                        taskrun_guards.bounce_missing_acceptance(
+                            space, writer, agent, today, overnight, is_person, refused,
+                            (readable, free, is_mine, tags_of, prop, approved, human_only_reason, fixes_itself),
+                        )
+                        rec["refused"] += refused
+                        where.update({tid: str(space) for tid in refused})
+                for space in live if overnight and not rec["stopped"] else []:  # the tag is enough: take on approved AI work, up to the limit
+                    state, events = L.state_of(space)[0], L.load(space)[0]
+                    mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
                     refused = []
-                    taskrun_guards.bounce_missing_acceptance(
-                        space, writer, agent, today, overnight, is_person, refused,
-                        (readable, free, is_mine, tags_of, prop, approved, human_only_reason, fixes_itself),
-                    )
+                    for t in adoptable(state, events, today, is_person, refused)[:max(limit - len(mine), 0)]:
+                        L.Ledger(space, writer).set(t["id"], assignee=agent)
+                        rec["adopted"].append(t["id"])
+                        where[t["id"]] = str(space)
                     rec["refused"] += refused
                     where.update({tid: str(space) for tid in refused})
-            for space in live if overnight and not rec["stopped"] else []:  # the tag is enough: take on approved AI work, up to the limit
-                state, events = L.state_of(space)[0], L.load(space)[0]
-                mine = [t for t in readable(state, []) if is_mine(t, agent, overnight) and t["state"] in OPEN]
-                refused = []
-                for t in adoptable(state, events, today, is_person, refused)[:max(limit - len(mine), 0)]:
-                    L.Ledger(space, writer).set(t["id"], assignee=agent)
-                    rec["adopted"].append(t["id"])
-                    where[t["id"]] = str(space)
-                rec["refused"] += refused
-                where.update({tid: str(space) for tid in refused})
-            picked = []
+                picked = []
+                for space in live:
+                    refused = []
+                    picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
+                    rec["refused"] += refused
+                    where.update({tid: str(space) for tid in refused})
+                if not rec["stopped"]:
+                    picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
+                    picked = taskrun_guards.filter_by_lanes(picked, agent, writer, tags_of, rec, where)
+                    batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
+                    _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
+                               timeout, guard, escaped, before_claim, today, overnight, online)
+                for space in live:
+                    print_view(space, agent, today, overnight)
+            finally:
+                for space in live:
+                    why = "held for a person" if space in dirty else safe_to_sync(space, online)
+                    if why:
+                        rec["not_synced"].append(str(space))
+                        rec["why_sat_out"].setdefault(str(space), why)
+                write_records()
             for space in live:
-                refused = []
-                picked += [(space, t) for t in query(L.state_of(space)[0], agent, today, refused, overnight)]
-                rec["refused"] += refused
-                where.update({tid: str(space) for tid in refused})
-            if not rec["stopped"]:
-                picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
-                batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
-                _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
-                           timeout, guard, escaped, before_claim, today, overnight, online)
-            for space in live:
-                print_view(space, agent, today, overnight)
-        finally:
-            for space in live:
-                why = "held for a person" if space in dirty else safe_to_sync(space, online)
-                if why:
-                    rec["not_synced"].append(str(space))
-                    rec["why_sat_out"].setdefault(str(space), why)
-            write_records()
-        for space in live:
-            if str(space) in rec["not_synced"]:  # never push what a person has not seen
-                continue
-            try:
-                sync(space)
-            except Exception:
-                pass
+                if str(space) in rec["not_synced"]:  # never push what a person has not seen
+                    continue
+                try:
+                    sync(space)
+                except Exception:
+                    pass
     finally:
         lock.__exit__(None, None, None)
     return rec

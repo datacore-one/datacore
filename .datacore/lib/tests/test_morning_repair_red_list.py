@@ -93,11 +93,12 @@ def test_owner_only_and_usage_limit_faults_are_never_delegated_or_in_repair(tmp_
     assert delegated == ["v2-egress"], "only a fault an agent can repair is handed out as a repair"
     frag, _ = _recheck(tmp_path, monkeypatch, found)
     needs = {s["title"]: s["needs"] for s in frag["still_failing"]}
+    in_repair_needs = {s["title"]: s["needs"] for s in frag["in_repair"]}
     for _, f in OWNER_ONLY:
         assert needs[f["title"]].startswith("needs the owner"), needs[f["title"]]
         assert "in repair" not in needs[f["title"]]
-    assert needs[usage["title"]].startswith("waiting on the usage limit")
-    assert needs[plain["title"]].startswith("in repair")
+    assert in_repair_needs[usage["title"]].startswith("waiting on the usage limit")
+    assert in_repair_needs[plain["title"]].startswith("in repair")
 
 
 def test_an_owner_only_fault_with_an_old_repair_item_is_still_not_in_repair(tmp_path, monkeypatch):

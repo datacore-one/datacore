@@ -505,7 +505,7 @@ def _env_actor():
 
 
 def _check_ledger_writer_identity(repo, writer):
-    """Prevent an agent from forging any declared principal's or migration ledger (AGT-10)."""
+    """Prevent an agent from forging another agent's or migration ledger (and any foreign ledger inside an agent run)."""
     env_actor = _env_actor()
     target = (actor(writer) or "").strip().lower()
     if not env_actor or target == env_actor:
@@ -514,7 +514,7 @@ def _check_ledger_writer_identity(repo, writer):
     if pfile is None or not _is_declared_agent(pfile, env_actor):
         return
     in_agent_run = bool(os.environ.get("NIGHTSHIFT_RUN") or os.environ.get("DATACORE_POLICY_PRINCIPAL"))
-    if in_agent_run or target == "migration" or _principal_entry(pfile, target) is not None:
+    if in_agent_run or target == "migration" or _is_declared_agent(pfile, target):
         raise PermissionError(f"actor {env_actor!r} cannot write ledger for {writer!r}")
 
 

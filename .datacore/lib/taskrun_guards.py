@@ -57,7 +57,7 @@ def prioritize(picked: list[tuple[Path, dict]], priority_map: dict[str, int]) ->
                 priority=priority_map.get(task.get("priority"), default_prio),
                 scheduled_ts=_ts(task.get("scheduled"), float("inf")),
                 created_ts=_ts(task.get("created"), 0.0),
-                overdue=False,
+                overdue=(task.get("state") == "NEXT"),
             )
         )
     out: list[tuple[Path, dict]] = []
@@ -381,3 +381,153 @@ def handle_stop(rec: dict, agent: str, result: dict, stop, claim_backoff_mod) ->
     else:
         rec["stopped"] = "usage limit"
         claim_backoff_mod.record_failure(agent, str(result.get("why") or "usage limit"))
+
+
+def _lanes_config_path(spaces: list[Path]) -> Path | None:
+    import yaml
+
+    install = _find_root_file(spaces, "install.yaml")
+    if install is not None:
+        doc = yaml.safe_load(install.read_text(encoding="utf-8"))
+        roles = doc.get("roles") if isinstance(doc, dict) else None
+        firm = roles.get("firm") if isinstance(roles, dict) else None
+        if isinstance(firm, str) and firm.strip():
+            cand = install.parent / firm.strip() / ".datacore" / "config" / "agent_lanes.yaml"
+            if cand.is_file():
+                return cand
+    return _find_root_file(spaces, ".datacore/config/agent_lanes.yaml")
+
+
+def _load_lanes(spaces: list[Path]) -> dict[str, set[str]]:
+    import yaml
+
+    cfg = _lanes_config_path(spaces)
+    if cfg is None:
+        return {}
+    try:
+        doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    lanes = doc.get("lanes") if isinstance(doc, dict) else None
+    if not isinstance(lanes, dict):
+        return {}
+    out: dict[str, set[str]] = {}
+    for name, spec in lanes.items():
+        if isinstance(spec, dict) and isinstance(spec.get("tags"), list):
+            out[str(name).strip().lower()] = {str(t).strip().lower() for t in spec["tags"] if str(t).strip()}
+    return out
+
+
+def _lane_owner_for(task_tags: set[str], agent: str, lanes: dict[str, set[str]]) -> str | None:
+    own_tags = lanes.get(agent.lower(), set())
+    if task_tags & own_tags:
+        return None
+    for other, other_tags in lanes.items():
+        if other != agent.lower() and (task_tags & other_tags):
+            return other
+    return None
+
+
+def filter_by_lanes(
+    picked: list[tuple[Path, dict]],
+    agent: str,
+    writer: str,
+    tags_of_fn,
+    rec: dict,
+    where: dict[str, str],
+) -> list[tuple[Path, dict]]:
+    """Refuse and hand off tasks whose tags belong to another agent's lane (AGT-2)."""
+    if not picked:
+        return picked
+    lanes = _load_lanes([s for s, _ in picked])
+    if not lanes:
+        return picked
+    kept: list[tuple[Path, dict]] = []
+    for space, task in picked:
+        task_tags = {str(t).strip().lower() for t in tags_of_fn(task) if str(t).strip().lower() != "ai"}
+        target = _lane_owner_for(task_tags, agent, lanes)
+        if target is None:
+            kept.append((space, task))
+            continue
+        L.Ledger(space, writer).set(task["id"], assignee=target)
+        rec["tasks"].append({
+            "task": task["id"],
+            "space": str(space),
+            "title": task["title"],
+            "outcome": "refused",
+            "why": f"out of lane: handed off to {target}",
+        })
+        rec["refused"].append(task["id"])
+        where[task["id"]] = str(space)
+    return kept
+
+
+_IGNORED_WORKSPACE_DIRS = {".git", ".datacore", "ledger", "log"}
+
+
+def snapshot_workspace(space: Path) -> dict[str, tuple[int, int]]:
+    """Record (mtime_ns, size) for workspace deliverable files before task execution."""
+    root = Path(space)
+    snap: dict[str, tuple[int, int]] = {}
+    if not root.is_dir():
+        return snap
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        if rel.parts[0] in _IGNORED_WORKSPACE_DIRS or str(rel) == "org/nightshift.org":
+            continue
+        st = p.stat()
+        snap[rel.as_posix()] = (st.st_mtime_ns, st.st_size)
+    return snap
+
+
+def _commit_artifacts(space: Path, tid: str, rel_paths: list[str]) -> str:
+    if not rel_paths or not L.is_work_tree(space):
+        return ""
+    add = L.git(space, "add", "--", *rel_paths, check=False)
+    if add.returncode != 0:
+        return ""
+    commit = L.git(space, "commit", "-q", "-m", f"result: {tid}", "--", *rel_paths, check=False)
+    if commit.returncode != 0:
+        return ""
+    return L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def runner_actor(agent: str):
+    """Bind DATACORE_ACTOR to the runner's own actor outside nested untrusted agent runs."""
+    if os.environ.get("NIGHTSHIFT_RUN") or os.environ.get("DATACORE_POLICY_PRINCIPAL"):
+        yield
+        return
+    prev = os.environ.get("DATACORE_ACTOR")
+    os.environ["DATACORE_ACTOR"] = agent
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("DATACORE_ACTOR", None)
+        else:
+            os.environ["DATACORE_ACTOR"] = prev
+
+
+def record_and_commit_artifacts(space: Path, task: dict, before: dict[str, tuple[int, int]], out: dict, prop_fn) -> None:
+    """Link verified check/files into run evidence and commit delivered workspace artifacts (AGT-12, AGT-13)."""
+    if task.get("check"):
+        out["check"] = task["check"]
+    after = snapshot_workspace(space)
+    changed = sorted(k for k, v in after.items() if before.get(k) != v)
+    if not changed:
+        surface = str(prop_fn(task, "surface") or "").strip().lstrip("./")
+        if surface and (Path(space) / surface).is_file():
+            changed = [surface]
+    if not changed:
+        return
+    out["files"] = changed
+    out["result"] = changed[0]
+    sha = _commit_artifacts(space, task["id"], changed)
+    if sha:
+        out["artifact_commit"] = sha
