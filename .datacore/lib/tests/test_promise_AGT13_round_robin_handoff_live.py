@@ -101,7 +101,7 @@ def test_installed_allowed_pairs_have_recent_completed_rounds():
     completed=set(); errors=[]
     for space in ROOT.iterdir():
         if not space.is_dir() or not space.name[0:1].isdigit(): continue
-        tasks,problems=L.state_of(space); errors.extend(problems)
+        tasks,problems=L.state_of(space); errors.extend(problems); errors.extend(L.check(space))
         runs=list(L.log_entries(space))
         for tid,t in tasks.items():
             if t.get('drill')!='delegation-fleet-exercise' and not tid.startswith('delegation-fleet-exercise-'): continue

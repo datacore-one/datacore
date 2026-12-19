@@ -73,7 +73,7 @@ def test_published_weekly_delegations_finish_within_a_day_of_eligibility(tmp_pat
         cloned=subprocess.run(['git','-c','core.hooksPath=/dev/null','clone','-q','--depth','1',remote.stdout.strip(),str(copy)],capture_output=True,text=True,timeout=180,env=env)
         assert cloned.returncode==0, f'{role} published history not verified (clone exit {cloned.returncode})'
         tasks,errors=L.state_of(copy)
-        assert not errors, f'{role} published history has unreadable records'
+        assert not errors and not L.check(copy), f'{role} published history has unreadable records'
         for tid,t in tasks.items():
             if L.actor(t.get('created_by'))!=chief or not t.get('assignee') or t['assignee']==chief: continue
             created=datetime.fromisoformat(t['created']).timestamp()
