@@ -45,20 +45,21 @@ def _ts(iso: str | None, default: float) -> float:
 
 
 def prioritize(picked: list[tuple[Path, dict]], priority_map: dict[str, int]) -> list[tuple[Path, dict]]:
-    """Order due tasks with algos.scheduler.PriorityQueue preserving priority/scheduled/created/id order."""
+    """Order due tasks with algos.scheduler.PriorityQueue (priority, NEXT before TODO, scheduled, created, id)."""
     pq = PriorityQueue()
     by_key: dict[str, tuple[Path, dict]] = {}
     default_prio = len(priority_map)
     for idx, (space, task) in enumerate(picked):
         key = f"{task['id']}\x00{idx}"
         by_key[key] = (space, task)
+        base = priority_map.get(task.get("priority"), default_prio)
         pq.push(
             ScheduledTask(
                 task_id=key,
-                priority=priority_map.get(task.get("priority"), default_prio),
+                priority=base * 2 + (0 if task.get("state") == "NEXT" else 1),
                 scheduled_ts=_ts(task.get("scheduled"), float("inf")),
                 created_ts=_ts(task.get("created"), 0.0),
-                overdue=(task.get("state") == "NEXT"),
+                overdue=False,
             )
         )
     out: list[tuple[Path, dict]] = []
@@ -389,7 +390,10 @@ def _lanes_config_path(spaces: list[Path]) -> Path | None:
 
     install = _find_root_file(spaces, "install.yaml")
     if install is not None:
-        doc = yaml.safe_load(install.read_text(encoding="utf-8"))
+        try:
+            doc = yaml.safe_load(install.read_text(encoding="utf-8"))
+        except (OSError, ValueError, yaml.YAMLError):
+            doc = None
         roles = doc.get("roles") if isinstance(doc, dict) else None
         firm = roles.get("firm") if isinstance(roles, dict) else None
         if isinstance(firm, str) and firm.strip():
@@ -407,7 +411,7 @@ def _load_lanes(spaces: list[Path]) -> dict[str, set[str]]:
         return {}
     try:
         doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, yaml.YAMLError):
         return {}
     lanes = doc.get("lanes") if isinstance(doc, dict) else None
     if not isinstance(lanes, dict):
@@ -419,12 +423,23 @@ def _load_lanes(spaces: list[Path]) -> dict[str, set[str]]:
     return out
 
 
+def _canonical_agent(agent: str) -> str:
+    raw = str(agent or "").strip().lower()
+    try:
+        import actor_identity
+        canon = actor_identity.principal_of(raw)[0]
+        return str(canon).strip().lower() if canon else raw
+    except Exception:  # noqa: BLE001 -- fallback to raw actor
+        return raw
+
+
 def _lane_owner_for(task_tags: set[str], agent: str, lanes: dict[str, set[str]]) -> str | None:
-    own_tags = lanes.get(agent.lower(), set())
+    me = _canonical_agent(agent)
+    own_tags = lanes.get(agent.lower(), set()) | lanes.get(me, set())
     if task_tags & own_tags:
         return None
     for other, other_tags in lanes.items():
-        if other != agent.lower() and (task_tags & other_tags):
+        if other not in (agent.lower(), me) and (task_tags & other_tags):
             return other
     return None
 
@@ -463,7 +478,7 @@ def filter_by_lanes(
     return kept
 
 
-_IGNORED_WORKSPACE_DIRS = {".git", ".datacore", "ledger", "log"}
+_IGNORED_WORKSPACE_DIRS = {".git", ".datacore", "ledger", "log", "__pycache__", "node_modules"}
 
 
 def snapshot_workspace(space: Path) -> dict[str, tuple[int, int]]:
@@ -472,24 +487,51 @@ def snapshot_workspace(space: Path) -> dict[str, tuple[int, int]]:
     snap: dict[str, tuple[int, int]] = {}
     if not root.is_dir():
         return snap
-    for p in root.rglob("*"):
-        if not p.is_file():
-            continue
-        rel = p.relative_to(root)
-        if rel.parts[0] in _IGNORED_WORKSPACE_DIRS or str(rel) == "org/nightshift.org":
-            continue
-        st = p.stat()
-        snap[rel.as_posix()] = (st.st_mtime_ns, st.st_size)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in _IGNORED_WORKSPACE_DIRS]
+        base = Path(dirpath)
+        for name in filenames:
+            p = base / name
+            rel = p.relative_to(root).as_posix()
+            if rel == "org/nightshift.org":
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            snap[rel] = (st.st_mtime_ns, st.st_size)
     return snap
+
+
+def _unignored_paths(space: Path, rel_paths: list[str]) -> list[str]:
+    if not rel_paths:
+        return []
+    chk = L.git(space, "check-ignore", "--", *rel_paths, check=False)
+    ignored = {ln.strip() for ln in chk.stdout.splitlines() if ln.strip()} if chk.returncode == 0 else set()
+    return [p for p in rel_paths if p not in ignored]
+
+
+def _surface_rel(space: Path, task: dict, prop_fn) -> str:
+    raw = str(prop_fn(task, "surface") or "").strip().lstrip("./")
+    if not raw:
+        return ""
+    space_name = Path(space).name + "/"
+    rel = raw.removeprefix(space_name) if raw.startswith(space_name) else raw
+    root = Path(space).resolve()
+    cand = (root / rel).resolve()
+    return cand.relative_to(root).as_posix() if cand.is_relative_to(root) and cand != root else ""
 
 
 def _commit_artifacts(space: Path, tid: str, rel_paths: list[str]) -> str:
     if not rel_paths or not L.is_work_tree(space):
         return ""
-    add = L.git(space, "add", "--", *rel_paths, check=False)
+    paths = _unignored_paths(space, rel_paths)
+    if not paths:
+        return ""
+    add = L.git(space, "add", "--", *paths, check=False)
     if add.returncode != 0:
         return ""
-    commit = L.git(space, "commit", "-q", "-m", f"result: {tid}", "--", *rel_paths, check=False)
+    commit = L.git(space, "commit", "-q", "-m", f"result: {tid}", "--", *paths, check=False)
     if commit.returncode != 0:
         return ""
     return L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
@@ -512,16 +554,24 @@ def runner_actor(agent: str):
             os.environ["DATACORE_ACTOR"] = prev
 
 
+def _select_artifact_paths(space: Path, task: dict, before: dict[str, tuple[int, int]], prop_fn) -> list[str]:
+    after = snapshot_workspace(space)
+    changed = sorted(k for k, v in after.items() if before.get(k) != v)
+    surface = _surface_rel(space, task, prop_fn)
+    if not surface:
+        return changed
+    prefix = surface.rstrip("/") + "/"
+    in_surface = [p for p in changed if p == surface or p.startswith(prefix)]
+    if in_surface:
+        return in_surface
+    return [surface] if (Path(space) / surface).is_file() else changed
+
+
 def record_and_commit_artifacts(space: Path, task: dict, before: dict[str, tuple[int, int]], out: dict, prop_fn) -> None:
     """Link verified check/files into run evidence and commit delivered workspace artifacts (AGT-12, AGT-13)."""
     if task.get("check"):
         out["check"] = task["check"]
-    after = snapshot_workspace(space)
-    changed = sorted(k for k, v in after.items() if before.get(k) != v)
-    if not changed:
-        surface = str(prop_fn(task, "surface") or "").strip().lstrip("./")
-        if surface and (Path(space) / surface).is_file():
-            changed = [surface]
+    changed = _select_artifact_paths(space, task, before, prop_fn)
     if not changed:
         return
     out["files"] = changed

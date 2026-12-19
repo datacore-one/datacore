@@ -54,7 +54,7 @@ def _personal_inbox(root: Path) -> Path | None:
 
 
 def _inbox_entry(finding: dict) -> str:
-    title = str(finding.get("title") or "Unassigned work").replace("\n", " ").strip()
+    title = str(finding.get("title") or "Unassigned work").replace("\r", " ").replace("\n", " ").strip()
     space = str(finding.get("space") or "")
     tid = str(finding.get("id") or "")
     return (
@@ -71,11 +71,12 @@ def _inbox_entry(finding: dict) -> str:
 def _pending_inbox_entries(unassigned: list[dict], filed: dict, existing: str) -> tuple[list[str], list[str]]:
     appended: list[str] = []
     chunks: list[str] = []
+    existing_lines = set(existing.splitlines())
     for f in unassigned:
         key = f"{f['space']}/{f['id']}"
         tid = str(f.get("id") or "")
         title = str(f.get("title") or "")
-        if key in filed or (tid and f":SOURCE_TASK_ID: {tid}" in existing):
+        if key in filed or (tid and f":SOURCE_TASK_ID: {tid}" in existing_lines):
             filed[key] = title
             continue
         chunks.append(_inbox_entry(f))
@@ -89,7 +90,9 @@ def _write_inbox_chunks(inbox: Path, existing: str, chunks: list[str]) -> None:
         return
     inbox.parent.mkdir(parents=True, exist_ok=True)
     prefix = "" if (not existing or existing.endswith("\n")) else "\n"
-    inbox.write_text(existing + prefix + "".join(chunks), encoding="utf-8")
+    tmp = inbox.with_name(f".{inbox.name}.{os.getpid()}.tmp")
+    tmp.write_text(existing + prefix + "".join(chunks), encoding="utf-8")
+    tmp.replace(inbox)
 
 
 def file_unassigned_to_inbox(found: list[dict], *, root: Path, state_path: Path, dry_run: bool = False) -> list[str]:
@@ -139,8 +142,8 @@ def delegation_policy_problem(space: Path, sender: str | None, assignee: str, ag
     try:
         import approvals_policy
         policy = approvals_policy.load_policy(policy_path)
-    except Exception:  # noqa: BLE001 -- unreadable policy handled elsewhere
-        return None
+    except Exception as exc:  # noqa: BLE001 -- fail closed when an existing policy file cannot load
+        return f"forbidden delegation: delegation policy unreadable ({exc})"
     limits = _policy_allowed_targets(policy, acting)
     if limits is None:
         return None
@@ -169,7 +172,7 @@ def canary_check_passes(space: Path, task: dict) -> bool:
     """Independently re-run a canary task's check command before confirming DONE (AGT-14)."""
     cmd = str(task.get("check") or "").strip()
     if not cmd:
-        return True
+        return False
     try:
         res = subprocess.run(cmd, shell=True, cwd=str(space), capture_output=True, text=True, timeout=60)
         return res.returncode == 0
@@ -177,11 +180,13 @@ def canary_check_passes(space: Path, task: dict) -> bool:
         return False
 
 
-def confirm_canary_if_ready(space: Path, led, task: dict | None, writer: str) -> str:
-    """Confirm a REVIEW canary DONE only when another actor completed it and its check passes."""
+def confirm_canary_if_ready(space: Path, led, task: dict | None, writer: str, is_canary_fn=None) -> str:
+    """Confirm a REVIEW canary DONE only when it is an intact canary completed by another actor and its check passes."""
     if not task:
         return "missing"
     state = task["state"]
+    if is_canary_fn is not None and not is_canary_fn(task):
+        return state
     if state == "REVIEW" and L.actor(task.get("worker")) not in (None, L.actor(writer)):
         if canary_check_passes(space, task):
             led.set(task["id"], state="DONE")
@@ -203,7 +208,8 @@ def _location_from_run(row: dict) -> str:
 def result_location(st, tid: str, task: dict, prop_fn) -> str:
     """Return the saved result location recorded by the latest run, or the task's SURFACE (AGT-14)."""
     for e in reversed(st.runs):
-        rows = e["data"].get("tasks")
+        data = e.get("data")
+        rows = data.get("tasks") if isinstance(data, dict) else None
         for r in rows if isinstance(rows, list) else []:
             if isinstance(r, dict) and r.get("task") == tid:
                 loc = _location_from_run(r)
@@ -214,5 +220,7 @@ def result_location(st, tid: str, task: dict, prop_fn) -> str:
 
 
 def format_location_suffix(st, tid: str, task: dict, prop_fn) -> str:
+    if task.get("state") not in ("DONE", "REVIEW"):
+        return ""
     loc = result_location(st, tid, task, prop_fn)
     return f" ({loc})" if loc else ""

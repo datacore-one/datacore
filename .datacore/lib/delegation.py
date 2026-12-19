@@ -493,7 +493,7 @@ def canary(space, *, writer, assignee, now, verdict_path, budget=CANARY_BUDGET):
     if prev.get("verdict") == "dispatched" and prev.get("item"):
         import delegation_guards
         t, age = L.state_of(space)[0].get(prev["item"]), now - float(prev.get("at") or 0)
-        state = delegation_guards.confirm_canary_if_ready(space, led, t, writer)
+        state = delegation_guards.confirm_canary_if_ready(space, led, t, writer, is_canary_fn=is_canary)
         if state == "DONE":
             verdict("completed", item=prev["item"], owner=t.get("worker"), detail=f"closed in under {hours(age)}")
         elif age <= budget:
