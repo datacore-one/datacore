@@ -197,6 +197,26 @@ def _quota_reset(payload: dict, at: datetime) -> datetime | None:
     return d if d > at else d + timedelta(days=1)
 
 
+def _quota_state(last: dict, ends: list, streak, limit: timedelta, window: timedelta,
+                 now: datetime, owner: str) -> tuple[str, int, str] | None:
+    """CAD-7: usage-limit liveness state; amber while waiting, red once window passes without a real run."""
+    if last.get("result") != "quota" or not ends:
+        return None
+    reset = _quota_reset(last, ends[-1][0])
+    if reset is not None:
+        if now < reset:
+            return ("amber", 0, f"waiting on quota until {reset:%Y-%m-%d %H:%MZ} (usage limit, not a failure)")
+        if now - reset <= limit:
+            return ("amber", 0, f"usage limit reset at {reset:%Y-%m-%d %H:%MZ}; waiting for its next run")
+        reset_days = max(1, (now - reset - window).days)
+        return ("red", reset_days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
+    origin = streak or ends[-1][0]
+    if (now - ends[-1][0]) <= limit and (now - origin) <= limit:
+        return ("amber", 0, f"quota: {last.get('reason', '')[:80]}")
+    return ("red", max(1, (now - origin - window).days),
+            f"late: no real run since quota stop on {origin.date().isoformat()}: {owner}")
+
+
 def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str, name: str,
                     today: date, *, executing: bool = False) -> tuple | None:
     """A cadence its owner's own scheduler runs (DIP-0050 P2): None while unregistered.
@@ -257,29 +277,9 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
         if p.get("result") not in STOP_RESULTS:
             break
         streak = t
-    reset = _quota_reset(last, ends[-1][0]) if last.get("result") == "quota" and ends else None
-    if reset is not None:
-        if now < reset:
-            return ("amber", 0, f"waiting on quota until {reset:%Y-%m-%d %H:%MZ} (usage limit, not a failure)")
-        if now - reset <= limit:
-            return ("amber", 0, f"usage limit reset at {reset:%Y-%m-%d %H:%MZ}; waiting for its next run")
-        # SCHEDULER-SILENT after quota reset (CAD-7 extension): when the
-        # owner's scheduler has stopped producing ANY cadence.run events,
-        # the cadence is not individually overdue — the scheduler is down.
-        # The "failed"/"blocked" and "ok" paths below have this check; the
-        # quota-reset path was missing it, so a cadence whose quota reset
-        # while the scheduler was down counted as overdue instead of amber.
-        all_runs = _attests(space, owner, "cadence.run")
-        if not any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs):
-            last_any = max(t for t, p in all_runs) if all_runs else ends[-1][0]
-            return ("amber", 0,
-                    f"quota reset at {reset:%Y-%m-%d %H:%MZ} but no runs at all since "
-                    f"{last_any.date().isoformat()}: scheduler appears down ({owner})")
-        # Days overdue measured from the RESET, not the anchor (which may be
-        # ancient if the cadence was quota-blocked for weeks).  The error
-        # message says "no real run since the reset" — the count should too.
-        reset_days = max(0, (now - reset - window).days)
-        return ("red", reset_days, f"late: no real run since the usage limit reset at {reset:%Y-%m-%d %H:%MZ}: {owner}")
+    quota_verdict = _quota_state(last, ends, streak, limit, window, now, owner)
+    if quota_verdict is not None:
+        return quota_verdict
     if last.get("result") in STOP_RESULTS and ends:
         if (now - ends[-1][0]) <= limit:
             # The cadence ran recently and was stopped. It is active, just stuck —
@@ -287,21 +287,12 @@ def scheduled_state(space: Path, venture: str, owner: str, role: str, freq: str,
             return ("amber", 0, f"{last['result']}: {last.get('reason', '')[:80]}")
         # The last recorded stop is old — nothing was recorded recently. But
         # before calling it red, check whether the owner's scheduler is down
-        # (CAD-7 extension).  A scheduler outage that silences every cadence
-        # of one owner is one cause, not one per cadence; the count should
-        # not climb.  The "ok" path below catches the case where the last run
-        # was green; this catches the case where the last run was a stop.
+        # (CAD-7 extension).
         all_runs = _attests(space, owner, "cadence.run")
         if not any((now - t) <= SCHEDULER_SILENCE for t, p in all_runs):
             return ("amber", 0,
                     f"{last['result']} but no runs at all since {ends[-1][0].date().isoformat()}: "
                     f"scheduler appears down ({owner})")
-        # The agent has produced recent runs but this cadence is stale: red.
-        # Days overdue is measured from the LAST RUN (when the agent stopped
-        # trying), not from anchor (last_ok or since_reg).  A forever-blocked
-        # cadence whose since_reg is months old would otherwise carry a large
-        # day-count that sails past the grace filter, counting it as overdue
-        # even though the agent ran yesterday and was merely blocked.  CAD-7.
         stop_days = max(0, (now - ends[-1][0] - window).days)
         return ("red", stop_days, f"late: no run recorded since {ends[-1][0].date().isoformat()} "
                                   f"(last recorded: {last['result']}): {owner}")

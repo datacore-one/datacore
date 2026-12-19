@@ -26,7 +26,21 @@ class Attestation:
     ok: bool
 
 
-def _from_log(space: Path, latest: dict, registry: Path | None, now: float) -> None:
+def _record_attestation(latest: dict, history: dict[str, list[Attestation]] | None,
+                        since: float | None, name: str, job: str, att: Attestation) -> None:
+    if history is not None and (since is None or att.timestamp >= since):
+        history.setdefault(name, []).append(att)
+    jobs = latest.setdefault(name, {})
+    previous = jobs.get(job)
+    if previous is None or att.hlc > previous.hlc:
+        jobs[job] = att
+    elif att.hlc == previous.hlc and not att.ok:  # simultaneous contradictory observations conservatively fail
+        jobs[job] = Attestation(att.hlc, att.timestamp, False)
+
+
+def _from_log(space: Path, latest: dict, registry: Path | None, now: float,
+              history: dict[str, list[Attestation]] | None = None,
+              since: float | None = None) -> None:
     """Job verifications the space's writers recorded in the task ledger's log."""
     import taskledger
     for entry in taskledger.log_entries(space):
@@ -48,12 +62,7 @@ def _from_log(space: Path, latest: dict, registry: Path | None, now: float) -> N
         if name is None:
             continue
         hlc = f"{int(timestamp * 1000):013d}.{int(entry['n']) % 10000:04d}.{actor}"
-        jobs = latest.setdefault(name, {})
-        previous = jobs.get(job)
-        if previous is None or hlc > previous.hlc:
-            jobs[job] = Attestation(hlc, timestamp, ok)
-        elif hlc == previous.hlc and not ok:  # simultaneous contradictory observations conservatively fail
-            jobs[job] = Attestation(hlc, timestamp, False)
+        _record_attestation(latest, history, since, name, job, Attestation(hlc, timestamp, ok))
 
 
 def latest_jobs(root: Path, now: float, *, registry: Path | None = None) -> dict[str, dict[str, Attestation]]:
@@ -66,3 +75,17 @@ def latest_jobs(root: Path, now: float, *, registry: Path | None = None) -> dict
     for space in [root, *sorted(p for p in root.glob("[0-9]*-*") if p.is_dir())]:
         _from_log(space, latest, registry, now)
     return latest
+
+
+def job_history(root: Path, now: float, *, hours: float = 26.0,
+                registry: Path | None = None) -> dict[str, list[Attestation]]:
+    """All valid job.verify attestations within [now - hours*3600, now], ordered by hlc, per principal."""
+    latest: dict[str, dict[str, Attestation]] = {}
+    history: dict[str, list[Attestation]] = {}
+    since = now - hours * 3600.0
+    root = Path(root)
+    for space in [root, *sorted(p for p in root.glob("[0-9]*-*") if p.is_dir())]:
+        _from_log(space, latest, registry, now, history=history, since=since)
+    for rows in history.values():
+        rows.sort(key=lambda a: a.hlc)
+    return history

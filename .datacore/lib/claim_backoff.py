@@ -12,12 +12,32 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ops_markers import AUTH_FAILURE_MARKERS
 
 PROBE_AFTER = timedelta(hours=6)
+_RESET_ISO_RE = re.compile(
+    r"resets?\s+(?:at\s+)?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)",
+    re.IGNORECASE,
+)
+
+
+def _parse_iso(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_reset_at(detail: str) -> datetime | None:
+    m = _RESET_ISO_RE.search(detail or "")
+    return _parse_iso(m.group(1)) if m else None
 
 #: Provider phrases meaning "nothing will run until a person acts", beyond the
 #: login markers ops_markers already lists. Rate limits are transient and stay
@@ -71,6 +91,13 @@ def status(actor: str, now: datetime | None = None) -> tuple[bool, str | None]:
         last = datetime.fromisoformat(block["last_failure"])
     except (ValueError, KeyError, TypeError, OSError):
         return True, f"access block file {path} is unreadable; delete it to resume"
+    reset = _parse_iso(block.get("reset_at")) or _parse_reset_at(str(block.get("detail") or ""))
+    if reset is not None:
+        if now < reset:
+            return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "
+                          f"-- waiting for reset at {reset.isoformat(timespec='minutes')}; "
+                          f"delete {path} to resume now")
+        return False, None  # known reset has passed
     if now - last >= PROBE_AFTER:
         return False, None  # due for one probe
     return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "
@@ -93,6 +120,11 @@ def record_failure(actor: str, detail: str, now: datetime | None = None) -> bool
     except (OSError, ValueError):
         block, new = {"since": now.isoformat(timespec="minutes")}, True
     block.update(last_failure=now.isoformat(), detail=detail[:300])
+    reset = _parse_reset_at(detail)
+    if reset is not None:
+        block["reset_at"] = reset.isoformat()
+    else:
+        block.pop("reset_at", None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(block, indent=1))
     return new

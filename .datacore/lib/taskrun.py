@@ -713,11 +713,13 @@ def _finish_task(space, task, led, tid, lease, output, timeout, out, hold, befor
     return {**out, "outcome": "failed", "why": why}, False
 
 
-def _classify_nonfinish(outcome, output, led, tid, out, hold):
+def _classify_nonfinish(outcome, output, led, tid, out, hold, run_id=""):
     if outcome == "auth_failed":
         led.release(tid)
         return {**out, "outcome": "failed", "why": f"login failure: {str(output)[:300]}"}, "login"
     if outcome == "limit":
+        if claim_backoff._parse_reset_at(str(output)):
+            led.set(tid, attempt=f"quota-reset:{run_id}")
         return hold(f"usage limit: {str(output)[:300]}"), True
     return hold(f"outcome unknown: {str(output)[:300]}"), False
 
@@ -765,7 +767,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if moved:
         return {**hold("commits on main, on HEAD or a branch switch, outside the ledger: " + ", ".join(moved[:5])), "escaped": moved}, False
     if outcome != "finished":
-        return _classify_nonfinish(outcome, output, led, tid, out, hold)
+        return _classify_nonfinish(outcome, output, led, tid, out, hold, run_id)
     if plan_only:
         led.set(tid, state="WAITING", attempt=None, plan=str(output)[:4000],
                 waiting_for="approval: a person sets APPROVED_BY or assigns it to the agent, then NEXT"
@@ -774,6 +776,17 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
         led.release(tid)
         return {**out, "outcome": "plan"}, False
     return _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files)
+
+
+def _release_quota_holds(space, writer, agent, overnight):
+    """Clear known-reset quota holds once reset passes so tasks can run again without consuming failures."""
+    state = L.state_of(space)[0]
+    led = L.Ledger(space, writer)
+    for t in state.values():
+        if (t.get("state") in OPEN and t.get("holder") is None
+                and str(t.get("attempt") or "").startswith("quota-reset:")
+                and is_mine(t, agent, overnight)):
+            led.set(t["id"], attempt=None)
 
 
 def release_left_over(space, writer, rec):
@@ -964,6 +977,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     release_left_over(space, writer, rec)
                     where.update({tid: str(space) for tid in rec["released"][before_rel:]})
                     if not rec["stopped"]:
+                        _release_quota_holds(space, writer, agent, overnight)
                         refused = []
                         taskrun_guards.bounce_missing_acceptance(
                             space, writer, agent, today, overnight, is_person, refused,

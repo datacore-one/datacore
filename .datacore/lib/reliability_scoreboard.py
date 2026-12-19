@@ -257,22 +257,61 @@ def r6_rebuildable(cos: Path, day: str) -> tuple[bool, str]:
 
 
 
+def _slo_health(samples: list) -> tuple[bool, str]:
+    """Evaluate multi-window burn rate and EWMA anomaly over in-window job.verify observations."""
+    from algos.slo import AlertSeverity, EWMA, evaluate_burn_rate
+
+    total = len(samples)
+    long_errors = sum(1 for s in samples if not s.ok)
+    short_n = max(1, min(total, max(1, total // 6)))
+    short_errors = sum(1 for s in samples[-short_n:] if not s.ok)
+    burn = evaluate_burn_rate(
+        short_errors=short_errors, short_total=short_n,
+        long_errors=long_errors, long_total=total,
+    )
+    ewma = EWMA()
+    last_ewma = None
+    for s in samples:
+        last_ewma = ewma.update(0.0 if s.ok else 1.0)
+    notes: list[str] = []
+    if burn.severity != AlertSeverity.OK:
+        notes.append(f"burn={burn.severity.value}")
+    if last_ewma is not None and last_ewma.is_anomaly:
+        notes.append("ewma=anomaly")
+    return not notes, "; ".join(notes)
+
+
+def _principal_row(name: str, jobs: dict, samples: list, now: float, hours: float) -> dict:
+    if not jobs:
+        return {"principal": name, "ok": None, "note": f"not heard from in {hours:.0f}h"}
+    failing = sorted(j for j, r in jobs.items() if not r.ok)
+    slo_ok, slo_note = _slo_health(samples or sorted(jobs.values(), key=lambda r: r.hlc))
+    age_h = (now - max(r.timestamp for r in jobs.values())) / 3600
+    parts = [f"{len(jobs) - len(failing)}/{len(jobs)} contracts verified {age_h:.0f}h ago"]
+    if failing:
+        parts.append(f"failing: {', '.join(failing)[:80]}")
+    if slo_note:
+        parts.append(slo_note)
+    return {"principal": name, "ok": (not failing) and slo_ok, "note": "; ".join(parts)}
+
+
 def principal_rows(root: Path, now: float | None = None, hours: float = 26.0) -> list[dict]:
     """One row per agent principal (product description: a scoreboard row per
     principal). Its health is what its own machine's verifier recorded in a
     space's task-ledger log (job_verify -> metric.attest job.verify) within the window: how many
-    contracts passed, how many failed, how long ago. A principal nobody has
-    heard from is a row that says so, not a missing row."""
+    contracts passed, how many failed, how long ago, plus SLO burn-rate and EWMA checks.
+    A principal nobody has heard from is a row that says so, not a missing row."""
     from actor_identity import principals
-    from job_attestations import InvalidEvidence, latest_jobs
+    from job_attestations import InvalidEvidence, job_history, latest_jobs
     now = time.time() if now is None else now
     registry = root / ".datacore" / "registry" / "principals.yaml"
     ps = principals(registry)
     error = False
     try:
         latest = latest_jobs(root, now, registry=registry)
+        history = job_history(root, now, hours=hours, registry=registry)
     except (OSError, InvalidEvidence):
-        latest, error = {}, True
+        latest, history, error = {}, {}, True
     rows = []
     for name, p in ps.items():
         if str(p.get("kind") or "") != "agent":
@@ -281,13 +320,7 @@ def principal_rows(root: Path, now: float | None = None, hours: float = 26.0) ->
             rows.append({"principal": name, "ok": None, "note": "verification evidence unreadable or invalid"})
             continue
         jobs = {job: rec for job, rec in latest.get(name, {}).items() if now - rec.timestamp <= hours * 3600}
-        if not jobs:
-            rows.append({"principal": name, "ok": None, "note": f"not heard from in {hours:.0f}h"})
-            continue
-        failing = sorted(j for j, r in jobs.items() if not r.ok)
-        age_h = (now - max(r.timestamp for r in jobs.values())) / 3600
-        rows.append({"principal": name, "ok": not failing,
-                     "note": f"{len(jobs) - len(failing)}/{len(jobs)} contracts verified {age_h:.0f}h ago" + (f"; failing: {', '.join(failing)[:80]}" if failing else "")})
+        rows.append(_principal_row(name, jobs, history.get(name) or [], now, hours))
     return rows
 
 

@@ -657,13 +657,24 @@ def _dead_lettered(iid: str) -> bool:
         return False
 
 
+def _elapsed_24h(doc: dict, now: float | None = None) -> bool:
+    """True once at least 24 hours have passed since `swept_at` (or when `swept_at` is absent/0)."""
+    swept_at = doc.get("swept_at")
+    if isinstance(swept_at, (int, float)) and swept_at > 0:
+        return (time.time() if now is None else now) - float(swept_at) >= 24 * 3600
+    return True
+
+
 def _in_repair_since_yesterday(fid: str, day: str) -> bool:
-    """Yesterday's sweep already handed this finding over: the repair has taken 24 hours."""
+    """Yesterday's sweep already handed this finding over and at least 24 hours have elapsed."""
     from datetime import timedelta
     prev = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
     try:
-        old = json.loads((STATE / f"{prev}.json").read_text())["findings"]
+        doc = json.loads((STATE / f"{prev}.json").read_text())
+        old = doc["findings"]
     except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not _elapsed_24h(doc):
         return False
     return any(o.get("id") == fid and o.get("item") for o in old)
 
@@ -675,8 +686,11 @@ def nights_red(fid: str, day: str) -> int:
     n, d = 0, date.fromisoformat(day)
     while n < 400:
         try:
-            old = json.loads((STATE / f"{(d - timedelta(days=n + 1)).isoformat()}.json").read_text())["findings"]
+            doc = json.loads((STATE / f"{(d - timedelta(days=n + 1)).isoformat()}.json").read_text())
+            old = doc["findings"]
         except (OSError, ValueError, KeyError, TypeError):
+            break
+        if n == 0 and not _elapsed_24h(doc):
             break
         if not any(isinstance(o, dict) and o.get("id") == fid and not o.get("cleared_by_sweep") for o in old):
             break

@@ -167,6 +167,19 @@ def _hlc_ms(iso: str | None) -> str | None:
         return None  # undateable: recovered_since answers "not recovered"
 
 
+def _job_failed(job_name: str, manifest: Path, proc: subprocess.CompletedProcess, out: str) -> list[str]:
+    """Extract failure lines for `job_name` from legacy job_verify or switched jobcheck output."""
+    failing = [ln for ln in out.splitlines() if ln.startswith(f"job '{job_name}'")]
+    if failing or proc.returncode == 0:
+        return failing
+    import jobcheck
+    jobs, _ = jobcheck.load_list(manifest)
+    target = next((j for j in jobs if j.get("name") == job_name), None)
+    if target is None:
+        return [f"job '{job_name}' missing from {manifest}"]
+    return [f"job '{job_name}' FAILED: {e}" for e in jobcheck.check_job(target)]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--job", required=True)
@@ -239,12 +252,12 @@ def main() -> int:
     # the repair is judged by the same code that judged the failure.
     proc = subprocess.run(
         [sys.executable, str(LIB / "job_verify.py"), "--machine", a.machine,
-         "--no-emit", "--alert", "log"],
+         "--manifest", str(manifest), "--no-emit", "--alert", "log"],
         capture_output=True, text=True, timeout=900)
     out = proc.stdout + proc.stderr
 
     # job_verify reports every job for the machine; this repair is about one.
-    failing = [ln for ln in out.splitlines() if ln.startswith(f"job '{a.job}'")]
+    failing = _job_failed(a.job, manifest, proc, out)
     judge, stamp = _judgeable(a.job, a.contract_sha, manifest)
     if failing and not judge:
         print(f"cannot be judged yet: {a.job} has not run since this repair, so its failing output "
@@ -257,9 +270,8 @@ def main() -> int:
         pass
     if failing:
         print(f"not yet: {a.job} still fails verification", file=sys.stderr)
-        for ln in out.splitlines():
-            if a.job in ln:
-                print(f"  {ln.strip()[:200]}", file=sys.stderr)
+        for ln in failing:
+            print(f"  {ln.strip()[:200]}", file=sys.stderr)
         return 1
 
     print(f"repaired: {a.job} verifies on {a.machine}, and its contract is unchanged")

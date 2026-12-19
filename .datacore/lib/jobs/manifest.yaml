@@ -2158,4 +2158,30 @@ jobs:
         # Awake time, like mac-join's: two missed 4-hour refreshes.
         max_age_hours: 8
 
+  # ── Cross-machine peer checker watchdog (OPS-16) ───────────────────────────
+  # Each host's job_verify judges only itself; box and nightshift watch every
+  # other machine's job.verify attestations so a silent checker is reported by
+  # a peer machine within a day.
+  - name: box-peer-checker-watch
+    machine: box
+    schedule: "45 7 * * *"
+    cmd: "python3 ~/Data/.datacore/lib/jobs/peer_checker_watch.py --exclude-machine box --out ~/.datacore/state/peer-checker-watch.json"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/peer-checker-watch.json"
+        check: regex
+        arg: '"ok": true'
+        max_age_hours: 26
+
+  - name: nightshift-peer-checker-watch
+    machine: nightshift
+    schedule: "50 7 * * *"
+    cmd: "python3 ~/Data/.datacore/lib/jobs/peer_checker_watch.py --exclude-machine nightshift --out ~/.datacore/state/peer-checker-watch.json"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/peer-checker-watch.json"
+        check: regex
+        arg: '"ok": true'
+        max_age_hours: 26
+
 unverified_jobs_see_comment_above: true
