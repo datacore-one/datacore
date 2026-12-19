@@ -27,6 +27,8 @@ NETWORK = ("could not resolve", "timed out", "connection refused", "network is",
            "hung up", "early eof", "rpc failed", "undefined error")
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
 MARKER = Path(".datacore") / "sync-phase"  # `gitsync` in a space (or the root, for code repositories); `manual`: by hand
 _HELD = threading.local()
 
@@ -312,16 +314,26 @@ def _has_duplicate_ids(text: str) -> bool:
     return False
 
 
-def _org_blob(repo, rev, path):
-    return blob(repo, f"{rev}:{path}") if git(repo, "cat-file", "-e", f"{rev}:{path}").returncode == 0 else b""
+def _org_entry(repo, rev, path) -> tuple[str | None, str | None, bytes | None]:
+    """Return (mode, oid, content) for a git tree entry, or (None, None, None) if absent."""
+    p = git(repo, "ls-tree", rev, "--", path)
+    if p.returncode != 0 or not p.stdout.strip():
+        return None, None, None
+    header = p.stdout.splitlines()[0].split("\t", 1)[0].split()
+    if len(header) < 3 or header[1] != "blob":
+        return None, None, None
+    return header[0], header[2], blob(repo, header[2])
 
 
-def _write_tree_updates(repo, tree, updates):
+def _write_tree_updates(repo, tree, updates) -> str | None:
     with tempfile.TemporaryDirectory() as tmp:
         idx = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        git(repo, "read-tree", tree, env=idx)
-        git(repo, "update-index", "-z", "--index-info", data="".join(updates).encode(), env=idx)
-        return git(repo, "write-tree", env=idx).stdout.strip() or tree
+        if git(repo, "read-tree", tree, env=idx).returncode != 0:
+            return None
+        if git(repo, "update-index", "-z", "--index-info", data="".join(updates).encode(), env=idx).returncode != 0:
+            return None
+        wt = git(repo, "write-tree", env=idx)
+        return wt.stdout.strip() if wt.returncode == 0 and wt.stdout.strip() else None
 
 
 def _co_modified_org_files(repo, base, theirs):
@@ -332,31 +344,62 @@ def _co_modified_org_files(repo, base, theirs):
     return sorted(ours_org & theirs_org)
 
 
+def _record_org_conflict(repo, path, how, o_oid, t_oid, theirs, file_task) -> str:
+    if how.startswith("kept this host's copy"):
+        short_t = out(repo, "rev-parse", "--short", theirs)
+        how = (f"the other side was dropped, this machine's copy kept; theirs is in history at "
+               f"{short_t}: check it and file a follow-up")
+    key = hashlib.sha256(f"{path}{o_oid}{t_oid}".encode()).hexdigest()[:12]
+    file_task(repo, f"Check the sync conflict settled in {Path(repo).name}/{path} ({how})", key)
+    return f"{path}: conflict settled ({how})"
+
+
+def _load_regular_org_blobs(repo, base, theirs, path):
+    _, _, b_blob = _org_entry(repo, base, path)
+    o_mode, o_oid, o_blob = _org_entry(repo, "HEAD", path)
+    t_mode, t_oid, t_blob = _org_entry(repo, theirs, path)
+    regular = ("100644", "100755")
+    if o_blob is None or t_blob is None or o_mode not in regular or t_mode not in regular:
+        return None
+    b_bytes = b_blob if b_blob is not None else b""
+    if any(b"\0" in x for x in (b_bytes, o_blob, t_blob)):
+        return None
+    return o_mode, o_oid, t_oid, b_bytes, o_blob, t_blob
+
+
 def _merge_one_org_blob(repo, base, theirs, path, file_task):
-    b_blob, o_blob, t_blob = _org_blob(repo, base, path), _org_blob(repo, "HEAD", path), _org_blob(repo, theirs, path)
-    if not o_blob or not t_blob or any(b"\0" in x for x in (b_blob, o_blob, t_blob)):
-        return "", ""
+    loaded = _load_regular_org_blobs(repo, base, theirs, path)
+    if loaded is None:
+        return "", "", "", False
+    o_mode, o_oid, t_oid, b_bytes, o_blob, t_blob = loaded
     with suppress(ImportError, UnicodeDecodeError):
-        merged, how, person = _settle_org(repo, b_blob, o_blob, t_blob, theirs_ref=theirs)
-        sha = git(repo, "hash-object", "-w", "--stdin", data=merged).stdout.decode().strip()
-        if person and file_task is not None:
-            key = hashlib.sha256(f"{path}{sha}".encode()).hexdigest()[:12]
-            file_task(repo, f"Check the sync conflict settled in {Path(repo).name}/{path} ({how})", key)
-            return sha, f"{path}: conflict settled ({how})"
-        return sha, ""
-    return "", ""
+        merged, how, person = _settle_org(repo, b_bytes, o_blob, t_blob, theirs_ref=theirs)
+        if person and file_task is None:
+            return "", "", "", True
+        ho = git(repo, "hash-object", "-w", "--stdin", data=merged)
+        sha = ho.stdout.decode().strip() if ho.returncode == 0 else ""
+        if not sha:
+            return "", "", "", False
+        note = _record_org_conflict(repo, path, how, o_oid, t_oid, theirs, file_task) if person else ""
+        return o_mode, sha, note, False
+    return "", "", "", False
 
 
 def _merge_org_into_tree(repo, base, theirs, tree, org_paths, file_task):
     """Apply semantic Org AST merges for co-modified .org files even when line-based git merge succeeded (SYN-14)."""
     notes, updates = [], []
     for path in org_paths:
-        sha, note = _merge_one_org_blob(repo, base, theirs, path, file_task)
+        mode, sha, note, refused = _merge_one_org_blob(repo, base, theirs, path, file_task)
+        if refused:
+            return None, ["the update would conflict with local commits"]
         if sha:
-            updates.append(f"100644 {sha}\t{path}\0")
+            updates.append(f"{mode} {sha}\t{path}\0")
         if note:
             notes.append(note)
-    return (_write_tree_updates(repo, tree, updates) if updates else tree), notes
+    if not updates:
+        return tree, notes
+    new_tree = _write_tree_updates(repo, tree, updates)
+    return (new_tree, notes) if new_tree else (None, ["failed to update merged git tree for org files"])
 
 
 def _settle_org(repo, base, ours, theirs, theirs_ref="MERGE_HEAD"):
@@ -483,6 +526,8 @@ def merged_commit(repo, theirs, file_task=None, resolve_ledger=None, branch="mai
         notes = []
         if both_org:
             tree, notes = _merge_org_into_tree(repo, base, theirs, tree, both_org, file_task)
+            if tree is None:
+                return None, notes
         return out(repo, "commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"), notes
     if file_task is None:
         return None, ["the update would conflict with local commits"]

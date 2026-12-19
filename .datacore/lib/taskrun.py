@@ -43,7 +43,6 @@ from delegation_requirements import human_only_reason
 OPEN = ("TODO", "NEXT")
 PRIORITY = {"A": 0, "B": 1, "C": 2}
 MAX_FAILURES = 3
-OUTSIDE_MAIN_OK = (L.DIR + "/", "log/")
 # What the work is. A change to any of these by someone who is not a person voids an earlier approval.
 CONTENT = {"title", "body", "check", "properties", "tags", "priority", "scheduled", "deadline", "parent",
            "repeat", "surface", "done_when", "boundary", "context", "key_files"}
@@ -810,27 +809,26 @@ def print_view(space, agent, today, overnight=True):
 def _space_bucket_activity(rec, where, here, ids) -> bool:
     if any(t.get("space") == here for t in rec["tasks"]):
         return True
-    for bucket in ("adopted", "plan_only", "refused"):
+    for bucket in ("adopted", "plan_only", "refused", "deferred"):
         if any(where.get(i) == here for i in rec[bucket]):
             return True
-    return any(i in ids for i in rec["released"])
+    return any(i in ids or where.get(i) == here for i in rec["released"])
 
 
 def _space_has_activity(rec, where, here, ids, problems) -> bool:
-    flags = (rec["stopped"], rec["deferred"], here in rec["sat_out"], here in rec["not_synced"], problems)
+    flags = (rec["stopped"], here in rec["sat_out"], here in rec["not_synced"], problems)
     return any(flags) or _space_bucket_activity(rec, where, here, ids)
 
 
 def _space_run_payload(rec, where, here, ids, problems) -> dict:
-    buckets = {k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")}
+    buckets = {k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused", "deferred")}
     return {
         "run": rec["run"], "started": rec["started"], "finished": rec["finished"], "stopped": rec["stopped"],
         "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
         "not_synced": here in rec["not_synced"], "problems": problems,
         "tasks": [t for t in rec["tasks"] if t.get("space") == here],
-        "deferred": list(rec["deferred"]),
         **buckets,
-        "released": [i for i in rec["released"] if i in ids],
+        "released": [i for i in rec["released"] if i in ids or where.get(i) == here],
     }
 
 
@@ -962,7 +960,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 if why:
                     rec["stopped"] = why
                 for space in live:
+                    before_rel = len(rec["released"])
                     release_left_over(space, writer, rec)
+                    where.update({tid: str(space) for tid in rec["released"][before_rel:]})
                     if not rec["stopped"]:
                         refused = []
                         taskrun_guards.bounce_missing_acceptance(

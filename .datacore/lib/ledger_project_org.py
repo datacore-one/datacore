@@ -128,7 +128,7 @@ def _project_one(space: Path, root: Path, as_json: bool) -> tuple[dict, bool]:
     except Exception as exc:  # noqa: BLE001 -- isolate per-space projection failures (SYN-7)
         if not as_json:
             print(f"  {relative:14} FAILED: {exc}", file=sys.stderr)
-        return {"space": relative, "status": "error", "error": str(exc)}, False
+        return {"space": relative, "status": "error", "error": type(exc).__name__}, False
     status = "generated" if line.startswith("generated ") else "authored"
     if not as_json:
         print(f"  {relative:14} {line}")

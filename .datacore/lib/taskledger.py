@@ -676,8 +676,10 @@ class Log:
             entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
                      "task": task, "ref": ref, "data": data}
-            with path.open("a") as h:
-                h.write(dump(entry) + "\n")
+            payload = dump(entry) + "\n"
+            _check_ledger_size(complete(text), payload)
+            with path.open("a", encoding="utf-8") as h:
+                h.write(payload)
                 h.flush()
                 os.fsync(h.fileno())
         return entry
@@ -732,7 +734,13 @@ def reappend(repo, writer, base, mine):
     return len(lost)
 
 
-OUTSIDE_MAIN_OK = (DIR + "/", "log/", "org/nightshift.org")  # ledger, log, and runner printed view
+OUTSIDE_MAIN_OK_PREFIXES = (DIR + "/", "log/")
+OUTSIDE_MAIN_OK_FILES = frozenset({"org/nightshift.org"})
+OUTSIDE_MAIN_OK = OUTSIDE_MAIN_OK_PREFIXES
+
+
+def _outside_main_ok(path: str) -> bool:
+    return path in OUTSIDE_MAIN_OK_FILES or path.startswith(OUTSIDE_MAIN_OK_PREFIXES)
 
 
 def _out(repo, *args):
@@ -771,7 +779,7 @@ def _unverified_commits(repo) -> list[str]:
 
 def _unpushed_non_artifact_files(repo, diff: str) -> list[str]:
     """Return unpushed paths outside ledger/log touched by commits other than verified runner artifact commits."""
-    other_set = {p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)}
+    other_set = {p for p in diff.splitlines() if p and not _outside_main_ok(p)}
     if not other_set:
         return []
     bad: dict[str, None] = {}
@@ -913,8 +921,10 @@ def _git_commit_paths(repo, writer, paths, result):
 def _own_commit_paths(repo: Path, own: str, writer: str) -> list[str]:
     paths = [p for p in (own, f"log/{writer}") if (repo / p).exists()]
     view = repo / "org" / "nightshift.org"
-    if view.is_file() and view.read_text(errors="replace").startswith("# Generated from the ledger"):
-        paths.append("org/nightshift.org")
+    if not view.is_symlink() and view.is_file():
+        with view.open("r", encoding="utf-8", errors="replace") as fh:
+            if fh.read(64).startswith("# Generated from the ledger"):
+                paths.append("org/nightshift.org")
     return paths
 
 
