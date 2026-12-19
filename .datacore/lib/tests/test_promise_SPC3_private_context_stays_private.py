@@ -11,8 +11,7 @@ fresh or hand-made space is in; hooks disabled, so only the code is judged):
   * `context_merge.rebuild_context` refuses to write a composed file git would
     track while a private layer exists (the private text is written nowhere);
   * a sync never publishes the private layer or a composed file holding it:
-    `ledger_transport.converge` (autosave `git add -A`) and
-    `git_fleet_sync --execute`;
+    `gitsync.sync_repo` and the `gitsync run` CLI;
   * composing space A reads only A's layers, never B's private layer.
 
 Production (@production, local): no repository on this machine (root and every
@@ -88,23 +87,39 @@ def _compose_by_hand(sp: Path) -> None:
 
 
 def test_converge_never_publishes_private_context(world):
-    import ledger_transport as lt
+    import gitsync
     root, sp, origin = world
     _compose_by_hand(sp)
-    lt.converge(sp, root=root)
+    gitsync.sync_repo(sp, "knowledge")
     leaks = _origin_leaks(origin)
     assert not leaks, f"converge published the private layer in: {leaks}"
 
 
+@pytest.mark.parametrize("entry", ["repository", "fleet"])
+def test_control_public_work_reaches_origin(world, monkeypatch, entry):
+    import gitsync
+    root, sp, origin = world
+    monkeypatch.setenv("DATACORE_STATE", str(root.parent / "state"))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "true")
+    (sp / "public.md").write_text("share this public work\n")
+    if entry == "repository":
+        gitsync.sync_repo(sp, "knowledge")
+    else:
+        gitsync.main(["run", "--root", str(root)])
+    result = _git(origin, "show", "main:public.md")
+    assert result.returncode == 0 and result.stdout == "share this public work\n", result.stderr
+
+
 def test_fleet_sync_never_publishes_private_context(world, monkeypatch, capsys):
-    import git_fleet_sync
+    import gitsync
     root, sp, origin = world
     _compose_by_hand(sp)
-    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(root), "--execute"])
-    git_fleet_sync.main()
+    monkeypatch.setenv("DATACORE_STATE", str(root.parent / "state"))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "true")
+    gitsync.main(["run", "--root", str(root)])
     capsys.readouterr()
     leaks = _origin_leaks(origin)
-    assert not leaks, f"git_fleet_sync published the private layer in: {leaks}"
+    assert not leaks, f"gitsync published the private layer in: {leaks}"
 
 
 def test_composing_one_space_never_reads_another_spaces_private_layer(tmp_path):

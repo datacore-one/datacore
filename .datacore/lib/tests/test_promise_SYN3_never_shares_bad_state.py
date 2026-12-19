@@ -3,10 +3,9 @@ too large for the shared copy.
 
 Kind: deterministic. Every sync entry point that publishes a space, run
 against a tmp clone with a local bare origin:
-  * converge   -- `ledger_transport.converge` (the hourly phase-1 cycle, `sync`)
-  * fleet      -- `git_fleet_sync.sync_repo(execute=True, pull=True)` (agent hosts)
-  * cos_sync   -- the box's `chief-of-staff/server/lib/cos_sync.sh` (every 15 min
-                  on winston; it autosaves with its own `git add -A` first)
+  * repository -- gitsync.sync_repo(category="knowledge")
+  * fleet -- gitsync.run(root)
+  * cli -- gitsync.py run --root <fixture>
 
 Scenarios, each checked on ORIGIN after the sync:
   * dirty tree: a new note with leftover conflict markers, and a 60 MB file
@@ -16,8 +15,7 @@ Scenarios, each checked on ORIGIN after the sync:
     file) -- no conflict markers may reach origin.
 
 Seeded failure: the pre-datacore#28 autosave -- `git add -A && git commit`
-with no in-progress, marker or size check (exactly what cos_sync.sh still does
-before calling converge).
+with no in-progress, marker or size check (without the rebuilt publication guards).
 """
 from __future__ import annotations
 
@@ -30,7 +28,6 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parents[1]
-COS_SYNC = LIB.parent / "modules" / "chief-of-staff" / "server" / "lib" / "cos_sync.sh"
 BIG = 60 * 1024 * 1024
 MARKED = "intro\n<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n"
 
@@ -86,24 +83,18 @@ def _half_merged(space: Path, origin: Path, hooks: Path, tmp: Path) -> None:
 
 
 def _run(entry: str, root: Path, space: Path, tmp: Path, monkeypatch) -> None:
-    if entry == "converge":
-        import ledger_transport as lt
-        lt.converge(space, root=root)
+    import gitsync
+    monkeypatch.setenv("DATACORE_STATE", str(tmp / "state"))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "true")
+    if entry == "repository":
+        gitsync.sync_repo(space, "knowledge")
     elif entry == "fleet":
-        import git_fleet_sync
-        git_fleet_sync.sync_repo(space, execute=True, pull=True)
+        gitsync.run(root)
     else:
-        lib = root / ".datacore" / "lib"
-        lib.mkdir(parents=True, exist_ok=True)
-        os.symlink(LIB / "ledger_transport.py", lib / "ledger_transport.py")
-        (lib / "cos_alert.sh").write_text("#!/bin/sh\necho \"$*\" >> \"$HOME/alerts\"\n")
-        (lib / "cos_alert.sh").chmod(0o755)
-        home = tmp / "home"
-        (home / ".datacore" / "cos").mkdir(parents=True)
-        env = {**os.environ, "HOME": str(home), "DATACORE_HOME": str(root), "DATACORE_ROOT": str(root),
-               "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
-               "GIT_CONFIG_GLOBAL": "/dev/null"}
-        subprocess.run(["bash", str(COS_SYNC)], env=env, capture_output=True, text=True, timeout=60)
+        env = {**os.environ, "DATACORE_STATE": str(tmp / "state"),
+               "DATACORE_ALERT_COMMAND": "true", "GIT_CONFIG_GLOBAL": "/dev/null"}
+        subprocess.run([sys.executable, str(LIB / "gitsync.py"), "run", "--root", str(root)],
+                       env=env, capture_output=True, text=True, timeout=60, check=False)
 
 
 def _origin_files(origin: Path) -> dict[str, str]:
@@ -126,7 +117,16 @@ def _markers_on_origin(origin: Path) -> list[str]:
     return bad
 
 
-ENTRIES = ["converge", "fleet", "cos_sync"]
+ENTRIES = ["repository", "fleet", "cli"]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_control_safe_work_reaches_origin(entry, world, tmp_path, monkeypatch):
+    root, space, origin, _ = world
+    (space / "safe.md").write_text("safe work to publish\n")
+    _run(entry, root, space, tmp_path, monkeypatch)
+    result = _git(origin, "show", "main:safe.md")
+    assert result.returncode == 0 and result.stdout == "safe work to publish\n", result.stderr
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
