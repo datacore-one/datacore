@@ -43,7 +43,7 @@ GUIDE_STEPS = [
     ("6 databases", "python .datacore/lib/zettel_db.py init-all"),
     ("7 hooks", "ln -sf ../../.datacore/hooks/pre-commit .git/hooks/pre-commit"),
     ("7 hooks", "ln -sf ../../.datacore/hooks/pre-push .git/hooks/pre-push"),
-    ("8 verify", "python3 .datacore/lib/ledger_transport.py status"),
+    ("8 verify", "python3 .datacore/lib/gitsync.py check"),
 ]
 
 GIT = ["git", "-c", "user.name=fresh", "-c", "user.email=fresh@example.invalid",

@@ -57,7 +57,21 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 DC = LIB.parent
-COS_LIB = DC / "modules" / "chief-of-staff" / "server" / "lib"
+
+
+def _cos_module_root() -> Path:
+    cand = DC / "modules" / "chief-of-staff"
+    if (cand / "cos").is_dir():
+        return cand
+    env_root = os.environ.get("DATACORE_ROOT")
+    if env_root:
+        alt = Path(env_root) / ".datacore" / "modules" / "chief-of-staff"
+        if (alt / "cos").is_dir():
+            return alt
+    return Path.home() / "Data" / ".datacore" / "modules" / "chief-of-staff"
+
+
+COS_LIB = _cos_module_root() / "server" / "lib"
 STAND_IN = LIB / "sim" / "stand_in.py"
 MANIFEST = LIB / "jobs" / "manifest.yaml"
 RUNTIMES = ("claude", "hermes", "codex", "openclaw")
@@ -69,7 +83,6 @@ DEPLOYED = ("cos_*", "winston_*", "miles_delivery.*", "lens_analyze.py", "ws_cha
 
 #: Box jobs run hermetically here: manifest job -> (deployed script, crontab log name).
 BOX_JOBS = {
-    "box-inbox": ("cos_inbox.sh", "inbox.log"),
     "box-research": ("cos_research.sh", "research.log"),
     "box-tomorrow": ("cos_tomorrow.sh", "tomorrow.log"),
 }
@@ -77,6 +90,7 @@ BOX_JOBS = {
 #: Model jobs that do not go through cos_llm_call, and the eval that holds each to
 #: this promise. Reviewed by hand; the static test checks each file exists.
 COVERED_ELSEWHERE = {
+    "box-inbox": "this file: test_cos_inbox_fails_when_the_model_cannot_run",
     "box-taskrun": "this file: test_taskrun_refusal_is_recorded_and_stops_work",
     "hermes-taskrun": "this file: test_taskrun_refusal_is_recorded_and_stops_work",
     "nightshift-github-triage-report": "this file: test_the_github_triage_report_fails_when_the_model_cannot_run",
@@ -338,6 +352,47 @@ def test_control_the_same_job_with_a_working_model_exits_0(tmp_path, job_name):
         (log.read_text()[-800:] if log.exists() else r.stderr)
 
 
+@pytest.mark.parametrize("provider", ROUTES)
+@pytest.mark.parametrize("mode", REFUSALS)
+def test_cos_inbox_fails_when_the_model_cannot_run(tmp_path, mode, provider):
+    """box-inbox runs `python3 -m cos inbox` directly (no cos_llm.sh wrapper)."""
+    box = _box(tmp_path, mode)
+    _route(box, provider)
+    (box["data"] / "0-personal" / "org" / "inbox.org").write_text(
+        "* TODO a capture waiting for the nightly run\n:PROPERTIES:\n:ID: ops13-cap-1\n:END:\n"
+    )
+    log = box["home"] / ".datacore" / "cos" / "inbox.log"
+    cos_root = _cos_module_root()
+    env = {**box["env"], "SIM_JOB": "box-inbox", "PYTHONPATH": str(cos_root)}
+    r = subprocess.run(["bash", "-c", f"{sys.executable} -m cos inbox >> {log} 2>&1"],
+                       env=env, cwd=box["home"], capture_output=True, text=True, timeout=600)
+    calls = _stand_in_calls(box)
+    assert calls and all(c.get("mode") == mode for c in calls), \
+        f"box-inbox never reached a stand-in model: {log.read_text()[-600:] if log.exists() else r.stderr}"
+    failures = _check_failures(_manifest_job("box-inbox"), box["home"])
+    text = log.read_text() if log.exists() else ""
+    assert r.returncode != 0 or failures, (
+        f"box-inbox could not run its model ({mode}) yet exited 0 and jobcheck passed:\n{text[-600:]}")
+    assert SAYS_WHY.search(text), f"box-inbox is failed but its log does not say why:\n{text[-600:]}"
+
+
+def test_control_cos_inbox_with_a_working_model_exits_0(tmp_path):
+    """Control: `python3 -m cos inbox` exits 0 in the same sandbox when the model answers."""
+    box = _box(tmp_path, "ok")
+    _route(box, "anthropic")
+    (box["data"] / "0-personal" / "org" / "inbox.org").write_text(
+        "* TODO a capture waiting for the nightly run\n:PROPERTIES:\n:ID: ops13-cap-1\n:END:\n"
+    )
+    log = box["home"] / ".datacore" / "cos" / "inbox.log"
+    cos_root = _cos_module_root()
+    env = {**box["env"], "SIM_JOB": "box-inbox", "PYTHONPATH": str(cos_root)}
+    r = subprocess.run(["bash", "-c", f"{sys.executable} -m cos inbox >> {log} 2>&1"],
+                       env=env, cwd=box["home"], capture_output=True, text=True, timeout=600)
+    assert _stand_in_calls(box), "box-inbox control never reached the stand-in model"
+    assert r.returncode == 0, f"box-inbox fails even with a working model:\n" + \
+        (log.read_text()[-800:] if log.exists() else r.stderr)
+
+
 # --------------------------------------------------------------- a host-agnostic model job
 
 @pytest.mark.parametrize("mode", REFUSALS)
@@ -441,11 +496,19 @@ def _model_use(path: Path, depth: int = 0) -> tuple[str, str] | None:
     return None
 
 
+_COS_DOOR = re.compile(r"-m\s+cos\s+(inbox|tomorrow|research|weekly-plan|morning-run|morning-catch-up)\b")
+
+
 def _model_jobs() -> dict[str, tuple[str, str]]:
     import yaml
     out = {}
     for j in yaml.safe_load(MANIFEST.read_text())["jobs"]:
-        for f in _cmd_scripts(str(j.get("cmd") or "")):
+        cmd = str(j.get("cmd") or "")
+        door = _COS_DOOR.search(cmd)
+        if door:
+            out[j["name"]] = ("cos-door", f"-m cos {door.group(1)}")
+            continue
+        for f in _cmd_scripts(cmd):
             hit = _model_use(f)
             if hit:
                 out[j["name"]] = hit

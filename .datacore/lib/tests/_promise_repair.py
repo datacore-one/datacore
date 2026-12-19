@@ -152,6 +152,8 @@ if sys.argv[1:3]==['pr','create']:
     print('https://example.invalid/pr/1')
 elif sys.argv[1:3]==['pr','list']:
     print(state.read_text() if state.exists() else '[]')
+elif sys.argv[1:3]==['pr','view']:
+    print(json.dumps({'files':[{'path':'src/producer.py'}]}))
 else:
     raise SystemExit('unsupported fixture PR command')
 """,

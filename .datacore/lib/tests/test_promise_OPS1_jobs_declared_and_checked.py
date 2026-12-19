@@ -25,7 +25,8 @@ import pytest
 import fleet_reach
 import yaml
 
-import job_verify
+import alert_route
+import jobcheck
 
 LIB = Path(__file__).resolve().parents[1]
 MANIFEST = LIB / "jobs" / "manifest.yaml"
@@ -33,24 +34,25 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 
 
 def _run(tmp_path, monkeypatch, artifact: dict) -> tuple[int, list[str]]:
+    from types import SimpleNamespace
     monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
-    manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(yaml.safe_dump({"version": 1, "jobs": [{
+    jobs = [{
         "name": "fixture-job", "machine": "box", "schedule": "0 3 * * *",
-        "cmd": "true", "on_fail": "telegram", "artifacts": [artifact]}]}))
+        "cmd": "true", "on_fail": "telegram", "artifacts": [artifact],
+    }]
     space = tmp_path / "space"
-    space.mkdir()
+    (space / "ledger").mkdir(parents=True)
     sent: list[str] = []
-    monkeypatch.setattr(job_verify, "_send_telegram", lambda m: sent.append(m) or True)
+    monkeypatch.setattr(alert_route, "send_telegram", lambda m, **k: sent.append(m) or True)
     # No agent to hand the repair to: the operator must be told.
-    monkeypatch.setattr(job_verify, "_delegate_repair", lambda *a, **k: ("refused", "fixture"))
-    monkeypatch.setattr(job_verify, "_file_task", lambda *a, **k: None)
-    try:
-        job_verify.main(["--machine", "box", "--manifest", str(manifest), "--space", str(space)])
-        code = 0
-    except SystemExit as exc:
-        code = exc.code or 0
-    return code, sent
+    no_repairer = SimpleNamespace(
+        person_on=lambda m: None,
+        resident_agent=lambda m: None,
+        repairer=lambda m: None,
+        owner=lambda: "owner",
+    )
+    out = jobcheck.run(jobs, "box", space, no_repairer)
+    return (1 if out["failing"] else 0), sent
 
 
 def test_missing_output_alerts_me(tmp_path, monkeypatch):
@@ -89,7 +91,7 @@ def test_every_declared_job_has_a_freshness_bound():
 
 _SCRIPT = re.compile(r"([\w.-]+\.(?:sh|py))\b")
 _TAG = re.compile(r"#\s*datacore-job:([\w.-]+)")
-_VERIFIER = ("job_verify.py", "job_verify_notify.sh")
+_VERIFIER = ("job_verify.py", "job_verify_notify.sh", "jobcheck.py")
 
 
 def _declared(machine: str) -> tuple[set[str], str]:
@@ -133,7 +135,7 @@ def test_every_box_cron_job_is_declared_and_verified_daily():
             pytest.fail(f"could not read the box schedule ({pl.kind}, timeout) -- could not tell is not a pass")
         assert out.returncode == 0, f"could not read the box schedule ({pl.kind}): {out.stderr[-200:]}"
         lines += _cron_jobs(out.stdout)
-    assert any("job_verify" in l for l in lines), "the verifier is not scheduled on the box"
+    assert any("job_verify" in l or "jobcheck" in l for l in lines), "the verifier is not scheduled on the box"
     missing = _undeclared(lines, "box")
     assert missing == [], "box jobs scheduled but not in the manifest:\n" + "\n".join(missing)
 
@@ -165,10 +167,11 @@ def test_every_mac_datacore_job_is_declared_and_verified_daily():
     from jobs.manifest import effective_doc
     verifier_duty = any(
         j.get("machine") == "mac" and j.get("trigger") in ("join", "wake", "arrival")
-        and "job_verify" in " ".join(str(j.get(k, "")) for k in ("cmd", "command", "name")).replace("-", "_")
+        and any(v in " ".join(str(j.get(k, "")) for k in ("cmd", "command", "name")).replace("-", "_")
+                for v in ("job_verify", "jobcheck"))
         for j in (effective_doc(MANIFEST) or {}).get("jobs") or [])
     join_tick = any(l.startswith("launchd io.datacore.join:") and "visitor_join" in l for l in lines)
-    assert any("job_verify" in l for l in lines) or (verifier_duty and join_tick), \
+    assert any("job_verify" in l or "jobcheck" in l for l in lines) or (verifier_duty and join_tick), \
         "the verifier is not scheduled on the mac (no clock job, and no join duty run by a scheduled join tick)"
     missing = _undeclared(lines, "mac")
     assert missing == [], "mac jobs scheduled but not in the manifest:\n" + "\n".join(missing)

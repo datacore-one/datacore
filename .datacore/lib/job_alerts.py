@@ -18,6 +18,16 @@ def default_escalation_state() -> Path:
     return base / "job-escalations.json"
 
 
+def default_alert_state() -> Path:
+    base = Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state")
+    return base / "job-alert-cooldown.json"
+
+
+def default_withheld_state() -> Path:
+    base = Path(os.environ.get("DATACORE_STATE") or Path.home() / ".datacore" / "state")
+    return base / "job-withheld-alerts.json"
+
+
 def _read_state(path: Path) -> dict:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -120,3 +130,130 @@ def scan_withheld_repairs(
     tasks = L.state_of(Path(space))[0]
     entries = (_withheld_entry(tid, task, now, window_s) for tid, task in sorted(tasks.items()))
     return [entry for entry in entries if entry is not None]
+
+
+def record_and_should_alert(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    failed: bool,
+    artifact_sig: str = "",
+    now: float | None = None,
+    cooldown_s: float = 86400.0,
+) -> bool:
+    """Enforce per-job alert cooldown with daily reminders while a failure persists (MSG-3)."""
+    path = state_path or default_alert_state()
+    ts = time.time() if now is None else float(now)
+    state = _read_state(path)
+    if not failed:
+        if job_name in state:
+            state.pop(job_name, None)
+            _safe_write(path, state)
+        return False
+    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else {}
+    last = rec.get("last_alerted")
+    due = not isinstance(last, (int, float)) or isinstance(last, bool) or (ts - float(last)) >= cooldown_s
+    updated = {
+        "first_failed": rec.get("first_failed", ts),
+        "last_alerted": ts if due else last,
+        "sig": artifact_sig,
+    }
+    state[job_name] = updated
+    _safe_write(path, state)
+    return due
+
+
+def check_withheld_and_alert(
+    state_path: Path | None,
+    job_name: str,
+    *,
+    failed: bool,
+    withheld: bool,
+    now: float | None = None,
+    window_s: float = 86400.0,
+) -> bool:
+    """Track a repair-withheld failure and return True once after `window_s` elapses (MSG-13)."""
+    path = state_path or default_withheld_state()
+    ts = time.time() if now is None else float(now)
+    state = _read_state(path)
+    if not failed:
+        if job_name in state:
+            state.pop(job_name, None)
+            _safe_write(path, state)
+        return False
+    if not withheld:
+        return False
+    rec = state.get(job_name) if isinstance(state.get(job_name), dict) else None
+    if rec is None:
+        state[job_name] = {"first_failed_time": ts, "alerted_at": None}
+        _safe_write(path, state)
+        return False
+    if withheld_due(rec, ts, window_s=window_s):
+        state[job_name] = {**rec, "alerted_at": ts}
+        _safe_write(path, state)
+        return True
+    return False
+
+
+def _safe_write(path: Path, data: dict) -> None:
+    try:
+        _write_state(path, data)
+    except OSError:
+        pass
+
+
+def format_machine_alert(machine: str, items: list[dict]) -> str:
+    """Format one or more failing jobs on a machine into a single operator alert (MSG-11)."""
+    if len(items) == 1:
+        it = items[0]
+        detail = it.get("reason") or "; ".join(it.get("failures") or []) or "check failed"
+        return f"job.verify FAILED on {machine}: {it['job']} — {detail}"
+    names = ", ".join(it["job"] for it in items)
+    reasons = sorted({str(it.get("reason") or (it.get("failures") or ["check failed"])[0]) for it in items})
+    lines = [f"job.verify FAILED on {machine} ({len(items)} jobs: {names}):"]
+    lines.extend(f"- {r}" for r in reasons[:4])
+    return "\n".join(lines)
+
+
+def _deliver_channel(channel: str, message: str, send_fn=None) -> bool:
+    if send_fn is not None:
+        return bool(send_fn(channel, message))
+    import alert_route
+    if channel == "command":
+        return alert_route.send_command(message)
+    if channel == "telegram":
+        return alert_route.send_telegram(message)
+    return False
+
+
+def dispatch_machine_alerts(
+    machine: str,
+    items: list[dict],
+    *,
+    state_path: Path | None = None,
+    now: float | None = None,
+    cooldown_s: float = 86400.0,
+    send_fn=None,
+) -> list[str]:
+    """Apply cooldown per job and send one batched alert per (channel, machine) (MSG-3, MSG-11, INS-5)."""
+    by_channel: dict[str, list[dict]] = {}
+    for item in items:
+        channel = str(item.get("channel") or "log")
+        if channel == "log":
+            continue
+        bypass = bool(item.get("bypass_cooldown"))
+        if bypass or record_and_should_alert(
+            state_path,
+            item["job"],
+            failed=True,
+            artifact_sig=str(item.get("sig") or ""),
+            now=now,
+            cooldown_s=cooldown_s,
+        ):
+            by_channel.setdefault(channel, []).append(item)
+    sent: list[str] = []
+    for channel, group in sorted(by_channel.items()):
+        msg = format_machine_alert(machine, group)
+        if _deliver_channel(channel, msg, send_fn=send_fn):
+            sent.append(msg)
+    return sent

@@ -270,7 +270,7 @@ ls -la ~/Data/0-personal/org/
 ls -la ~/Data/.datacore/
 
 # Test sync (the transport; the old ./sync script is retired)
-python3 .datacore/lib/ledger_transport.py status
+python3 .datacore/lib/gitsync.py check
 
 # Everything still missing, with the fix for each (identity, principals,
 # event logs, personal inbox, jobs); `datacore doctor` includes the same list
@@ -540,7 +540,7 @@ python .datacore/lib/zettel_db.py init-all
 
 ```bash
 # Status of every registered repo (touches nothing)
-python3 .datacore/lib/ledger_transport.py status
+python3 .datacore/lib/gitsync.py check
 
 # Converge knowledge repos, fast-forward code repos
 python3 .datacore/lib/gitsync.py run

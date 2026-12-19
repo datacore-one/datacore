@@ -435,8 +435,97 @@ def _file_repair(j, machine, failures, keyed, led, writer, who, person, space, m
     _capture_repair_to_inbox(space, tid, name, machine)
 
 
-def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None, manifest=None):
-    """Check every job on `machine`, record the verdicts, file or close repairs. Returns the summary."""
+def _artifact_sig(job, now):
+    parts = []
+    for a in job.get("artifacts") or []:
+        where = expand(str(a.get("path") or ""), now)
+        try:
+            st = os.stat(where)
+            parts.append(f"{where}:{st.st_size}:{int(st.st_mtime)}")
+        except OSError:
+            parts.append(f"{where}:missing")
+    return "|".join(parts)
+
+
+def _clear_job_alerts(name, now, dry):
+    if dry:
+        return
+    import job_alerts
+    job_alerts.record_and_should_alert(None, name, failed=False, now=now)
+    job_alerts.check_withheld_and_alert(None, name, failed=False, withheld=False, now=now)
+
+
+def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig="", withheld=False, now=0.0):
+    if channel == "log":
+        return
+    if withheld:
+        import job_alerts
+        if not job_alerts.check_withheld_and_alert(None, j["name"], failed=True, withheld=True, now=now):
+            return
+        alert_items.append({"job": j["name"], "channel": channel, "failures": failures,
+                            "reason": reason, "sig": sig, "bypass_cooldown": True})
+        return
+    alert_items.append({"job": j["name"], "channel": channel, "failures": failures,
+                        "reason": reason, "sig": sig})
+
+
+def _close_passing_repairs(keyed, name, machine, led, dry):
+    closed = 0
+    for t in keyed:
+        if t["state"] in OPEN:
+            closed += 1
+            if not dry:
+                led.set(t["id"], state="DONE", resolution=f"job {name} passed its check on {machine}")
+    return closed
+
+
+def _reassign_resident_repair(j, keyed, machine, roster, led, dry):
+    resident = roster.resident_agent(machine)
+    for t in keyed:
+        if t["state"] in OPEN and resident and t.get("assignee") == resident:
+            who, _ = assignee(j, roster)
+            if who and who != resident and not dry:
+                led.set(t["id"], assignee=who)
+
+
+def _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now, alert_items):
+    _reassign_resident_repair(j, keyed, machine, roster, led, dry)
+    waiting = next((t for t in keyed if t.get("state") == "WAITING"), None)
+    if waiting is not None:
+        reason = waiting.get("waiting_for") or "repair stalled"
+        _queue_failure_alert(alert_items, j, failures, channel, reason=reason,
+                             sig=_artifact_sig(j, now), withheld=True, now=now)
+
+
+def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space, manifest, notes,
+                        dry, channel, now, alert_items):
+    name = j["name"]
+    if any(t["state"] != "DONE" for t in keyed):
+        _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now, alert_items)
+        return 0
+    who, person = assignee(j, roster)
+    if not who:
+        notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
+        _queue_failure_alert(alert_items, j, failures, channel,
+                             reason=f"no repairer for {name} on {machine}", sig=_artifact_sig(j, now))
+        return 0
+    if not dry:
+        _file_repair(j, machine, failures, keyed, led, writer, who, person, space, manifest, notes)
+    if person:
+        _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now))
+    return 1
+
+
+def _dispatch_run_alerts(machine, alert_items, now, dry, send_fn=None):
+    if dry or not alert_items:
+        return []
+    import job_alerts
+    return job_alerts.dispatch_machine_alerts(machine, alert_items, now=now, send_fn=send_fn)
+
+
+def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None, manifest=None,
+        alert=None, send_fn=None):
+    """Check every job on `machine`, record verdicts, file or close repairs, and dispatch alerts."""
     now = time.time() if now is None else now
     machine = _resolve_machine(machine)
     writer = writer or f"jobcheck@{machine}"
@@ -445,7 +534,7 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
     mine = [j for j in jobs if j["machine"] == machine]
     pending = _first_seen_pending(mine, space, machine, now, dry)
     failing = filed = closed = 0
-    notes = []
+    notes, alert_items = [], []
     for j in mine:
         name = j["name"]
         if name in pending:
@@ -455,32 +544,17 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
         failures = check_job(j, now, join)
         keyed = [t for t in state.values() if t.get("key") == f"repair:{name}"]
         if not dry:
-            log.write("metric.attest", {"metric": "job.verify", "job": name, "ok": not failures,
-                                        "failures": failures})
+            log.write("metric.attest", {"metric": "job.verify", "job": name, "ok": not failures, "failures": failures})
         if not failures:
-            for t in keyed:
-                if t["state"] in OPEN:
-                    closed += 1
-                    if not dry:
-                        led.set(t["id"], state="DONE", resolution=f"job {name} passed its check on {machine}")
+            closed += _close_passing_repairs(keyed, name, machine, led, dry)
+            _clear_job_alerts(name, now, dry)
             continue
         failing += 1
-        if any(t["state"] != "DONE" for t in keyed):
-            resident = roster.resident_agent(machine)
-            for t in keyed:
-                if t["state"] in OPEN and resident and t.get("assignee") == resident:
-                    who, _ = assignee(j, roster)
-                    if who and who != resident and not dry:
-                        led.set(t["id"], assignee=who)
-            continue
-        who, person = assignee(j, roster)
-        if not who:
-            notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
-            continue
-        filed += 1
-        if not dry:
-            _file_repair(j, machine, failures, keyed, led, writer, who, person, space, manifest, notes)
-    return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed,
+        channel = alert or j.get("on_fail") or "log"
+        filed += _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
+                                     manifest, notes, dry, channel, now, alert_items)
+    sent = _dispatch_run_alerts(machine, alert_items, now, dry, send_fn=send_fn)
+    return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed, "alerts": sent,
             "lines": [f"OK {len(mine)} jobs {failing} failing {filed} filed {closed} closed", *notes]}
 
 
@@ -531,6 +605,19 @@ def join_record():
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def default_manifest_path(root=None):
+    """INS-5: default job list path belongs to the install (untracked manifest.local.yaml on fresh installs)."""
+    from jobs.manifest import lists_roster_machines
+    base = Path(root) if root is not None else ROOT
+    local = base / ".datacore" / "lib" / "jobs" / "manifest.local.yaml"
+    tracked = base / ".datacore" / "lib" / "jobs" / "manifest.yaml"
+    if local.exists():
+        return local
+    if tracked.exists() and lists_roster_machines(tracked):
+        return tracked
+    return local
 
 
 def _load_default_jobs():
@@ -601,19 +688,26 @@ def _build_parser():
         p.add_argument("--manifest", default=None)
     sub.choices["run"].add_argument("--space")
     sub.choices["run"].add_argument("--dry", action="store_true")
+    sub.choices["run"].add_argument("--alert", choices=("log", "telegram", "command"), default=None)
     for flag in ("--job", "--contract"):
         sub.choices["check"].add_argument(flag, required=True)
     sub.choices["check"].add_argument("--task")
     return ap
 
 
+build_parser = _build_parser
+
+
+def _resolve_manifest(manifest_arg):
+    if manifest_arg:
+        manifest = Path(manifest_arg)
+        return manifest, *load_list(manifest)
+    return _load_default_jobs()
+
+
 def main(argv=None):
     a = _build_parser().parse_args(argv)
-    if a.manifest:
-        manifest = Path(a.manifest)
-        jobs, ignored = load_list(manifest)
-    else:
-        manifest, jobs, ignored = _load_default_jobs()
+    manifest, jobs, ignored = _resolve_manifest(a.manifest)
     roster = LiveRoster()
     if a.cmd == "check":
         return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
@@ -623,7 +717,7 @@ def main(argv=None):
     if space is None:
         ignored.append(f"no space under {ROOT} runs the task ledger: verdicts and repairs not recorded")
     out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None,
-              manifest=manifest)
+              manifest=manifest, alert=a.alert)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
     unread = any(line.startswith("ignored: the job list") or line.startswith("no space under") for line in ignored)
     return 1 if out["failing"] or unread else 0  # a list nobody could read is a failure the wrapper relays

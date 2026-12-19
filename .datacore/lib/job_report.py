@@ -10,10 +10,13 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAX_ITEMS = 10
+CHECK_OF = {"unit": "units-unreadable", "v2": "v2-verify-unreadable"}
 
 TRANSPORT_REASON_RE = re.compile(
     r"URLError|HTTPError|TimeoutError|Connection\w*Error|OSError|SSL\w*Error|"
@@ -189,24 +192,189 @@ def _read_undelivered_rows(path: Path, since_ts: float) -> dict[str, list[dict]]
     return grouped
 
 
-def collect_undelivered(log_path: Path, since_ts: float) -> list[dict]:
+def _default_undelivered_log() -> Path:
+    return Path(
+        os.environ.get("DATACORE_UNDELIVERED_LOG")
+        or (Path.home() / ".datacore" / "state" / "undelivered-alerts.jsonl")
+    )
+
+
+def _undelivered_finding(sender: str, rows: list[dict]) -> dict:
+    reasons = sorted({str(r.get("reason") or "") for r in rows if r.get("reason")})
+    code = any(_is_code_delivery_failure(r) for r in reasons)
+    detail = "; ".join(reasons) or "delivery failed"
+    return {
+        "id": f"undelivered:{sender}",
+        "kind": "delivery",
+        "sender": sender,
+        "count": len(rows),
+        "code": code,
+        "item": None if code else "",
+        "title": f"{sender} reached nobody ({len(rows)} message(s))",
+        "evidence": detail,
+        "needs": "" if code else f"a person: reached nobody ({detail})",
+        "reasons": reasons,
+    }
+
+
+def collect_undelivered(
+    log_path: Path | None = None,
+    since_ts: float | None = None,
+    *,
+    now: float | None = None,
+) -> list[dict]:
     """Read undelivered JSONL entries since `since_ts`, grouped by sender (MSG-10)."""
-    path = Path(log_path)
+    path = Path(log_path) if log_path is not None else _default_undelivered_log()
     if not path.is_file():
         return []
+    base_now = time.time() if now is None else float(now)
+    cutoff = (base_now - 86400.0) if since_ts is None else float(since_ts)
+    grouped = _read_undelivered_rows(path, cutoff)
+    return [_undelivered_finding(sender, rows) for sender, rows in sorted(grouped.items())]
+
+
+def collect_v2_log(log_path: Path) -> list[dict]:
+    """Parse v2-verify log lines; missing/unreadable log yields an explicit check finding (DAY-6)."""
+    path = Path(log_path)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [{
+            "id": "v2-verify-unreadable",
+            "kind": "check",
+            "title": "v2-verify check could not run",
+            "evidence": f"could not tell: {path.name} unreadable ({exc})",
+        }]
     out = []
-    for sender, rows in sorted(_read_undelivered_rows(path, since_ts).items()):
-        reasons = sorted({str(r.get("reason") or "") for r in rows if r.get("reason")})
-        code = any(_is_code_delivery_failure(r) for r in reasons)
-        out.append({
-            "id": f"undelivered:{sender}",
-            "kind": "delivery",
-            "sender": sender,
-            "count": len(rows),
-            "code": code,
-            "item": "" if not code else None,
-            "title": f"{sender} reached nobody ({len(rows)} message(s))",
-            "evidence": "; ".join(reasons) or "delivery failed",
-            "reasons": reasons,
-        })
+    for line in text.splitlines():
+        m = re.match(r"^\s*FAIL\s+(\S+)\s*(.*)$", line)
+        if not m:
+            continue
+        slug = re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-")
+        detail = m.group(2).strip() or "FAIL"
+        out.append({"id": f"v2-{slug}", "kind": "v2", "title": f"v2-verify: {m.group(1)}", "evidence": detail})
     return out
+
+
+def _atomic_json(path: Path, payload: dict) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def last_sweep_ts(state_dir: Path) -> float | None:
+    """Return latest `swept_at` timestamp persisted in `state_dir`, or None."""
+    d = Path(state_dir)
+    if not d.is_dir():
+        return None
+    stamps = []
+    for f in sorted(d.glob("*.json")):
+        val = _load_json(f).get("swept_at")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            stamps.append(float(val))
+    return max(stamps) if stamps else None
+
+
+def _today_str(now: float | None = None) -> str:
+    dt = datetime.now(timezone.utc) if now is None else datetime.fromtimestamp(float(now), timezone.utc)
+    return dt.date().isoformat()
+
+
+def _prior_delegations(state_file: Path) -> tuple[set[str], dict[str, str]]:
+    prev = _load_json(state_file).get("findings")
+    rows = [f for f in prev if isinstance(f, dict) and f.get("item")] if isinstance(prev, list) else []
+    open_map = {str(f["id"]): str(f["item"]) for f in rows}
+    return set(open_map), open_map
+
+
+def _is_non_code_delivery(finding: dict) -> bool:
+    return finding.get("kind") == "delivery" and not finding.get("code")
+
+
+def sweep(
+    *,
+    state_dir: Path,
+    findings_fn,
+    delegate_fn,
+    cap: int = MAX_ITEMS,
+    day: str | None = None,
+    now: float | None = None,
+) -> dict:
+    """Nightly repair sweep with per-night delegation cap and delivery-failure filter (MEM-66, MSG-10)."""
+    ts = time.time() if now is None else float(now)
+    day = day or _today_str(ts)
+    state_file = Path(state_dir) / f"{day}.json"
+    earlier, open_map = _prior_delegations(state_file)
+    found = list(findings_fn())
+    non_code_delivery = [dict(f) for f in found if _is_non_code_delivery(f)]
+    delegatable = [f for f in found if not _is_non_code_delivery(f)]
+    selected, excess = plan_nightly_batch(delegatable, earlier, open_map, cap=cap)
+    recorded = _apply_delegations(selected, delegate_fn, day) + excess + non_code_delivery
+    payload = {"date": day, "swept_at": ts, "findings": recorded}
+    _atomic_json(state_file, payload)
+    return payload
+
+
+def _apply_delegations(selected: list[dict], delegate_fn, day: str) -> list[dict]:
+    out = []
+    for item in selected:
+        entry = dict(item)
+        if not entry.get("reused") and not entry.get("item"):
+            entry["item"] = delegate_fn(entry, day)
+        out.append(entry)
+    return out
+
+
+def _merge_still_failing(still: list[dict], unknown: list[dict], current: list[dict]) -> list[dict]:
+    out = list(still)
+    seen = {f.get("id") for f in out}
+    for u in unknown:
+        row = {**u, "needs": u.get("needs") or "could not tell: check could not run"}
+        if row.get("id") not in seen:
+            out.append(row)
+            seen.add(row.get("id"))
+    for cur in current:
+        if cur.get("id") not in seen:
+            out.append(dict(cur))
+            seen.add(cur.get("id"))
+    return out
+
+
+def recheck(
+    *,
+    state_dir: Path,
+    fragments_dir: Path,
+    findings_fn,
+    alert_fn=None,
+    day: str | None = None,
+    now: float | None = None,
+    check_of: dict[str, str] | None = None,
+) -> dict:
+    """Morning recheck: partition swept findings, flag unreadable checks, write repairs.json (DAY-6, MEM-66, MSG-10)."""
+    day = day or _today_str(now)
+    swept = _load_json(Path(state_dir) / f"{day}.json").get("findings") or []
+    current = list(findings_fn())
+    repaired, unknown, still = reconcile_recheck(swept, current, check_of or CHECK_OF)
+    still_failing = _merge_still_failing(still, unknown, current)
+    write_repairs_fragment(day, repaired, still_failing, [], fragments_dir)
+    if still_failing and alert_fn is not None:
+        alert_fn(f"Overnight repair summary ({day}): {len(still_failing)} item(s) still failing; full list in repairs.json.")
+    return {"date": day, "repaired": repaired, "still_failing": still_failing, "in_repair": []}
