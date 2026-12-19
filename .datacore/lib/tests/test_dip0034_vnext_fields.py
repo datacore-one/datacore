@@ -96,3 +96,9 @@ def test_reserved_envelope_fields_reappend_and_command_isolation(tmp_path: Path)
     weird_cmd = L.command_payload(weird)
     assert weird_cmd["principal_id"] == "miles"
     assert weird_cmd["fence_token"] == 0
+
+    # Ledger.append refuses extra keys outside EXTRA_COMMAND_FIELDS
+    with pytest.raises(ValueError, match="forbidden keys"):
+        led.append("set", tid, {"state": "NEXT"}, extra={"writer": "forged@evil", "n": 999})
+    with pytest.raises(ValueError, match="must be a mapping"):
+        led.append("set", tid, {"state": "NEXT"}, extra="bad")  # type: ignore[arg-type]

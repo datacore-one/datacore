@@ -36,9 +36,21 @@ CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence 
 RUN = {"attempt", "attempt_id", "fence_token", "failures", "waiting_for", "plan", "closed"}  # per-run bookkeeping, never repeated
 #: Reserved DIP-0034 vNext fields for Datacore 3.0 forward compatibility.
 RESERVED_VNEXT_DATA_FIELDS = frozenset({"depends_on", "rrule", "attempt_id", "fence_token"})
-COMMAND_FIELDS = frozenset({"id", "type", "task", "data", "principal_id", "attempt_id", "fence_token"})
+EXTRA_COMMAND_FIELDS = frozenset({"principal_id", "attempt_id", "fence_token"})
+COMMAND_FIELDS = frozenset({"id", "type", "task", "data"}) | EXTRA_COMMAND_FIELDS
 ENVELOPE_FIELDS = frozenset({"writer", "instance_id", "n", "prev", "lc", "at", "sig", "anchor"})
 _SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
+
+
+def _validated_extra(extra) -> dict:
+    if extra is None:
+        return {}
+    if not isinstance(extra, dict):
+        raise ValueError(f"event extra must be a mapping, not {type(extra).__name__}")
+    bad = sorted(repr(k) if not isinstance(k, str) else k for k in extra if not isinstance(k, str) or k not in EXTRA_COMMAND_FIELDS)
+    if bad:
+        raise ValueError(f"event extra contains forbidden keys: {', '.join(bad)}")
+    return {k: v for k, v in extra.items() if v is not None}
 
 
 def _resolve_principal_id(event: dict) -> str | None:
@@ -631,6 +643,7 @@ class Ledger:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
+        extra_fields = _validated_extra(extra)
         _check_ledger_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -642,9 +655,7 @@ class Ledger:
             rows = text.splitlines()
             event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
-                     "at": self.now(), "type": kind, "task": task, "data": data}
-            if extra:
-                event.update(extra)
+                     "at": self.now(), "type": kind, "task": task, "data": data, **extra_fields}
             if event["task"] is None:  # a new task is named after its create event
                 event["task"] = task_id(event)
             line = dump(event) + "\n"
