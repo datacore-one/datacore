@@ -37,6 +37,18 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from algos.scheduler import Lease, LeaseTable
+from algos.storage import LeaseStore, ResultPublisher
+
+__all__ = [
+    "DEFAULT_TTL",
+    "ENV_NOW",
+    "FencedPublishError",
+    "Lease",
+    "LeaseAuthority",
+    "LeaseStore",
+    "ResultPublisher",
+    "default_state_dir",
+]
 
 ENV_NOW = "DATACORE_PUBLICATION_NOW"
 DEFAULT_TTL = 3600.0
@@ -152,14 +164,26 @@ def _refusal_reason(table: LeaseTable, task_id: str, holder: str, fencing_token:
 
 
 class LeaseAuthority:
-    """Space-scoped, file-locked lease authority for fenced result publication."""
+    """Space-scoped, file-locked lease authority for fenced result publication.
 
-    def __init__(self, space: str | Path, *, state_path: str | Path | None = None) -> None:
+    Implements both ``LeaseStore`` and ``ResultPublisher``. Passing an optional
+    ``lease_store`` delegates lease acquisition and fence validation to an
+    external store (e.g., PostgreSQL) while keeping atomic destination staging.
+    """
+
+    def __init__(
+        self,
+        space: str | Path,
+        *,
+        state_path: str | Path | None = None,
+        lease_store: LeaseStore | None = None,
+    ) -> None:
         self.space = Path(space).resolve()
         base_dir = default_state_dir(self.space)
         self.state_path = Path(state_path).resolve() if state_path else (base_dir / "leases.json")
         self.lock_path = self.state_path.with_name(self.state_path.name + ".lock")
         self.results_dir = self.state_path.parent / "results"
+        self._lease_store = lease_store
 
     def default_result_path(self, task_id: str) -> Path:
         safe_id = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in task_id)
@@ -201,6 +225,8 @@ class LeaseAuthority:
             raise ValueError("task_id and holder must be non-empty strings")
         ts = _resolve_now(now)
         dur = _validate_ttl(ttl)
+        if self._lease_store is not None:
+            return self._lease_store.acquire(task_id, holder=holder, ttl=dur, now=ts)
         with self._locked():
             table = self._load_table()
             lease = table.acquire(task_id, holder=holder, now=ts, ttl=dur)
@@ -209,11 +235,20 @@ class LeaseAuthority:
             return lease
 
     def current(self, task_id: str) -> Lease | None:
+        if self._lease_store is not None:
+            return self._lease_store.current(task_id)
         with self._locked():
             return self._load_table()._leases.get(task_id)
 
     def validate(self, task_id: str, *, holder: str, fencing_token: int, now: float | None = None) -> bool:
         ts = _resolve_now(now)
+        if self._lease_store is not None:
+            try:
+                return self._lease_store.validate(
+                    task_id, holder=holder, fencing_token=fencing_token, now=ts
+                ) is True
+            except Exception:
+                return False
         with self._locked():
             return self._load_table().validate_write(
                 task_id, holder=holder, fencing_token=fencing_token, now=ts
@@ -228,6 +263,39 @@ class LeaseAuthority:
             os.fsync(fh.fileno())
         return staged
 
+    def _commit_with_external_store(
+        self,
+        store: LeaseStore,
+        staged: Path,
+        dest: Path,
+        task_id: str,
+        holder: str,
+        fencing_token: int,
+        now: float | None,
+    ) -> None:
+        ts = _resolve_now(now)
+        try:
+            ok = store.validate(task_id, holder=holder, fencing_token=fencing_token, now=ts)
+        except Exception as exc:
+            raise FencedPublishError(task_id, holder, fencing_token, f"lease store error: {exc}") from exc
+        if ok is not True:
+            raise FencedPublishError(task_id, holder, fencing_token, "external lease validation failed")
+        os.replace(staged, dest)
+
+    def _commit_local(
+        self, staged: Path, dest: Path, task_id: str, holder: str, fencing_token: int, now: float | None
+    ) -> None:
+        with self._locked():
+            ts = _resolve_now(now)
+            try:
+                table = self._load_table()
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                raise FencedPublishError(task_id, holder, fencing_token, f"corrupt lease store: {exc}") from exc
+            if not table.validate_write(task_id, holder=holder, fencing_token=fencing_token, now=ts):
+                reason = _refusal_reason(table, task_id, holder, fencing_token, ts)
+                raise FencedPublishError(task_id, holder, fencing_token, reason)
+            os.replace(staged, dest)
+
     def publish_bytes(
         self,
         task_id: str,
@@ -241,16 +309,12 @@ class LeaseAuthority:
         dest = self._resolve_destination(destination)
         staged = self._stage_bytes(dest, content)
         try:
-            with self._locked():
-                ts = _resolve_now(now)
-                try:
-                    table = self._load_table()
-                except (OSError, ValueError, json.JSONDecodeError) as exc:
-                    raise FencedPublishError(task_id, holder, fencing_token, f"corrupt lease store: {exc}") from exc
-                if not table.validate_write(task_id, holder=holder, fencing_token=fencing_token, now=ts):
-                    reason = _refusal_reason(table, task_id, holder, fencing_token, ts)
-                    raise FencedPublishError(task_id, holder, fencing_token, reason)
-                os.replace(staged, dest)
+            if self._lease_store is not None:
+                self._commit_with_external_store(
+                    self._lease_store, staged, dest, task_id, holder, fencing_token, now
+                )
+            else:
+                self._commit_local(staged, dest, task_id, holder, fencing_token, now)
             return dest
         finally:
             if staged.exists():

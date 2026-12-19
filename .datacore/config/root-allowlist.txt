@@ -31,6 +31,7 @@ CODE_OF_CONDUCT\.md
 SECURITY\.md
 LICENSE
 CODEOWNERS
-# ---- datacore installer / bootstrap ----
+# ---- datacore installer / bootstrap / packaging ----
+pyproject\.toml
 sync
 install\.yaml.*example

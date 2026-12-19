@@ -1,0 +1,140 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datacore-core"
+version = "3.0.0"
+description = "Datacore 3.0 core primitives: event-sourced ledger, policy engine, capability tokens, fenced publication, sync, and algorithms"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML>=6.0",
+    "cryptography>=42.0",
+    "python-dateutil>=2.8",
+]
+
+[project.optional-dependencies]
+org = [
+    "org-workspace",
+    "ruamel.yaml>=0.18",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+datacore-ledger = "taskledger:main"
+datacore-taskrun = "taskrun:main"
+datacore-publish = "result_publish:main"
+datacore-sync = "gitsync:main"
+datacore-jobcheck = "jobcheck:main"
+
+[tool.setuptools]
+package-dir = { "" = ".datacore/lib" }
+py-modules = [
+    "actor_identity",
+    "approvals_policy",
+    "cadence_liveness",
+    "check_diagnosis",
+    "claim_backoff",
+    "commit_gate",
+    "config_plane",
+    "context_merge",
+    "credential_access",
+    "credential_files",
+    "credential_store",
+    "creds",
+    "cross_model_audit",
+    "date_utils",
+    "delegation",
+    "delegation_guards",
+    "delegation_requirements",
+    "egress_scan",
+    "env_utils",
+    "execution_controls",
+    "file_utils",
+    "git_fleet_sync",
+    "git_integration",
+    "git_inventory",
+    "git_publication",
+    "git_relay",
+    "gitsync",
+    "intent_sources",
+    "intent_tasks",
+    "job_attestations",
+    "job_verify",
+    "job_verify_alert_filter",
+    "jobcheck",
+    "jobcheck_compare",
+    "journal_store",
+    "knowledge_commit",
+    "ledger_attest",
+    "ledger_project_org",
+    "ledger_recover",
+    "ledger_transport",
+    "module_manifest",
+    "network_context",
+    "ops_markers",
+    "org_literal",
+    "org_readonly",
+    "org_space",
+    "org_sync_merge",
+    "org_transaction",
+    "org_union_merge",
+    "org_view_reconcile",
+    "org_workspace_adapter",
+    "owner_controls",
+    "preserved_yaml",
+    "principals_check",
+    "priority_score",
+    "process_run",
+    "promise_evals",
+    "promise_gate",
+    "publication_history",
+    "publication_moves",
+    "publication_state",
+    "publication_workspace_gc",
+    "relay_client",
+    "reliability_scoreboard",
+    "result_publish",
+    "roster",
+    "safe_move",
+    "secret_http",
+    "space_catalog",
+    "spaces",
+    "state_store",
+    "tag_utils",
+    "taskledger",
+    "taskrun",
+    "taskrun_agent",
+    "taskrun_guards",
+    "tg_format",
+    "tool_containment",
+    "tool_policy",
+    "validate_org_dates",
+    "worktree_lifecycle",
+    "yaml_safety",
+]
+
+[tool.setuptools.packages.find]
+where = [".datacore/lib"]
+include = [
+    "algos*",
+    "briefing*",
+    "datacore*",
+    "detectors*",
+    "executors*",
+    "harness*",
+    "hermes_plugin*",
+    "jobs*",
+    "policy*",
+    "sync*",
+]
+exclude = [
+    "tests*",
+    "*.tests*",
+    "hermes_runtime*",
+]
