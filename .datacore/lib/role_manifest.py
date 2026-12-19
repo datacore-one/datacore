@@ -12,7 +12,9 @@ from typing import Any
 
 import yaml
 
-ROLE_ID_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*$")
+ROLE_ID_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\Z")
+_OPEN_FENCE_RE = re.compile(r"^---[ \t]*\Z")
+_CLOSE_FENCE_RE = re.compile(r"^(?:---|\.\.\.)[ \t]*\Z")
 
 OPERATING_MODES: frozenset[str] = frozenset({
     "resident",
@@ -64,14 +66,14 @@ def _validate_policy_strings(value: Any, path: str, errors: list[str]) -> None:
 
 
 def _validate_spend_bounds(policy: dict[str, Any], field: str, errors: list[str]) -> None:
-    if "max_spend_usd" not in policy or policy["max_spend_usd"] is None:
+    val = policy.get("max_spend_usd")
+    if val is None:
         return
-    val = policy["max_spend_usd"]
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
         errors.append(f"{field}.max_spend_usd must be a non-negative finite number, got {val!r}")
         return
-    if policy.get("can_spend") is False and val > 0:
-        errors.append(f"{field}.max_spend_usd cannot be positive when can_spend is false")
+    if val > 0 and policy.get("can_spend") is not True:
+        errors.append(f"{field}.max_spend_usd cannot be positive unless can_spend is true")
 
 
 def _validate_policy_flags_and_lists(policy: dict[str, Any], field: str, errors: list[str]) -> None:
@@ -85,20 +87,30 @@ def _validate_policy_flags_and_lists(policy: dict[str, Any], field: str, errors:
             _validate_policy_strings(val, f"{field}.{key}", errors)
 
 
+def _unknown_policy_keys(policy: dict[str, Any]) -> list[str]:
+    bad: list[str] = []
+    for key in policy:
+        if not isinstance(key, str):
+            bad.append(repr(key))
+        elif key not in AUTHORITY_POLICY_KEYS:
+            bad.append(key)
+    return sorted(bad)
+
+
 def validate_authority_policy(
     policy: Any, errors: list[str], field: str = "authority_policy"
 ) -> None:
     if not isinstance(policy, dict):
         errors.append(f"{field} must be a mapping")
         return
-    unknown = sorted(set(policy.keys()) - AUTHORITY_POLICY_KEYS)
+    unknown = _unknown_policy_keys(policy)
     if unknown:
         errors.append(f"{field} contains unknown keys: {', '.join(unknown)}")
     _validate_policy_flags_and_lists(policy, field, errors)
     _validate_spend_bounds(policy, field, errors)
     esc = policy.get("escalates_to")
-    if esc is not None and (not isinstance(esc, str) or not esc.strip()):
-        errors.append(f"{field}.escalates_to must be a non-empty string")
+    if esc is not None and (not isinstance(esc, str) or not esc.strip() or any(ch.isspace() for ch in esc)):
+        errors.append(f"{field}.escalates_to must be a non-empty identifier without whitespace")
 
 
 def validate_role_manifest(data: Any) -> list[str]:
@@ -107,29 +119,36 @@ def validate_role_manifest(data: Any) -> list[str]:
         return ["role manifest root must be a mapping"]
     errors: list[str] = []
     role_id = data.get("role")
-    if not isinstance(role_id, str) or not ROLE_ID_RE.match(role_id):
+    if not isinstance(role_id, str) or not ROLE_ID_RE.fullmatch(role_id):
         errors.append(f"role must be a valid lowercase identifier, got {role_id!r}")
     title = data.get("title")
     if not isinstance(title, str) or not title.strip():
         errors.append("title must be a non-empty string")
-    if "operating_mode" in data and data["operating_mode"] is not None:
+    if data.get("operating_mode") is not None:
         validate_operating_mode(data["operating_mode"], errors)
-    if "authority_policy" in data and data["authority_policy"] is not None:
+    if data.get("authority_policy") is not None:
         validate_authority_policy(data["authority_policy"], errors)
     return errors
+
+
+def _frontmatter_block(raw: str, path: Path) -> str:
+    lines = raw.lstrip("\ufeff").splitlines()
+    idx = 0
+    while idx < len(lines) and (not lines[idx].strip() or lines[idx].strip().startswith("<!--")):
+        idx += 1
+    if idx >= len(lines) or not _OPEN_FENCE_RE.match(lines[idx]):
+        raise RoleManifestError(f"role markdown missing YAML frontmatter: {path}")
+    for end in range(idx + 1, len(lines)):
+        if _CLOSE_FENCE_RE.match(lines[end]):
+            return "\n".join(lines[idx + 1 : end])
+    raise RoleManifestError(f"unterminated YAML frontmatter in {path}")
 
 
 def _extract_yaml_payload(path: Path) -> Any:
     raw = path.read_text(encoding="utf-8")
     if path.suffix.lower() in (".yaml", ".yml"):
         return yaml.safe_load(raw)
-    stripped = raw.lstrip()
-    if not stripped.startswith("---"):
-        raise RoleManifestError(f"role markdown missing YAML frontmatter: {path}")
-    end = stripped.find("\n---", 3)
-    if end == -1:
-        raise RoleManifestError(f"unterminated YAML frontmatter in {path}")
-    return yaml.safe_load(stripped[3:end])
+    return yaml.safe_load(_frontmatter_block(raw, path))
 
 
 def load_role_manifest(path: str | Path, *, validate: bool = True) -> dict[str, Any]:

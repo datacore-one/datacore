@@ -13,6 +13,7 @@ The writer comes from --writer or $DATACORE_LEDGER_WRITER; there is no default, 
 every line says who wrote it. A change the rules refuse is still written (files only
 grow), reported on stderr, and the command exits 2.
 """
+import copy
 import datetime
 import contextlib
 import hashlib
@@ -40,6 +41,20 @@ ENVELOPE_FIELDS = frozenset({"writer", "instance_id", "n", "prev", "lc", "at", "
 _SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
 
 
+def _resolve_principal_id(event: dict) -> str | None:
+    raw_p = event.get("principal_id")
+    if isinstance(raw_p, str) and raw_p.strip():
+        return raw_p.strip()
+    writer = event.get("writer")
+    if isinstance(writer, str) and writer.strip():
+        return writer.strip().split("@", 1)[0]
+    return None
+
+
+def _command_extra(event: dict) -> dict:
+    return {k: event[k] for k in ("principal_id", "attempt_id", "fence_token") if k in event}
+
+
 def command_payload(event: dict) -> dict:
     """Extract the immutable command projection separated from the transport envelope.
 
@@ -47,15 +62,19 @@ def command_payload(event: dict) -> dict:
     `anchor`) may be re-wrapped on conflict recovery without altering this
     canonical command payload.
     """
-    out = {k: event[k] for k in ("id", "type", "task", "data") if k in event}
-    principal = event.get("principal_id")
-    if not principal and isinstance(event.get("writer"), str) and event["writer"]:
-        principal = event["writer"].split("@", 1)[0]
+    if not isinstance(event, dict):
+        raise TypeError("event must be a mapping")
+    out = {k: event[k] for k in ("id", "type", "task") if k in event}
+    if "data" in event:
+        out["data"] = copy.deepcopy(event["data"])
+    principal = _resolve_principal_id(event)
     if principal:
         out["principal_id"] = principal
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
     for opt in ("attempt_id", "fence_token"):
-        if opt in event and event[opt] is not None:
-            out[opt] = event[opt]
+        val = event.get(opt) if event.get(opt) is not None else data.get(opt)
+        if val is not None:
+            out[opt] = val
     return out
 
 
@@ -607,7 +626,7 @@ class Ledger:
             self.path.write_text(clean)
         return clean
 
-    def append(self, kind, task, data, event_id=None):
+    def append(self, kind, task, data, event_id=None, extra=None):
         if kind not in ALLOWED_KINDS:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
@@ -624,6 +643,8 @@ class Ledger:
             event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
                      "at": self.now(), "type": kind, "task": task, "data": data}
+            if extra:
+                event.update(extra)
             if event["task"] is None:  # a new task is named after its create event
                 event["task"] = task_id(event)
             line = dump(event) + "\n"
@@ -753,7 +774,7 @@ def reappend(repo, writer, base, mine):
     known = {e["id"] for e in parse(base or "", writer)[0]}
     lost = [e for e in parse(mine or "", writer)[0] if e["id"] not in known]
     for e in lost:
-        led.append(e["type"], e["task"], e["data"], event_id=e["id"])
+        led.append(e["type"], e["task"], e["data"], event_id=e["id"], extra=_command_extra(e) or None)
     return len(lost)
 
 

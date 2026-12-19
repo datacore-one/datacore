@@ -1,6 +1,7 @@
 """Tests for unified role.yaml and module.yaml operating_mode / authority_policy schemas."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -45,47 +46,67 @@ def test_authority_policy_validation_rules() -> None:
     validate_authority_policy(valid, errs)
     assert errs == []
 
-    # Fail-closed on unknown key
+    # Fail-closed on unknown string and non-string YAML 1.1 keys (bool/int)
     errs = []
-    validate_authority_policy({"can_fly": True}, errs)
+    validate_authority_policy({"can_fly": True, True: False, 123: 1}, errs)
     assert any("unknown keys" in e for e in errs)
 
-    # Contradictory spend bounds
+    # Spend bounds fail-closed: positive max_spend_usd requires explicit can_spend: true
+    for bad_policy in (
+        {"can_spend": False, "max_spend_usd": 10},
+        {"max_spend_usd": 10},
+        {"can_spend": None, "max_spend_usd": 10},
+        {"can_spend": True, "max_spend_usd": -1},
+        {"can_spend": True, "max_spend_usd": math.nan},
+        {"can_spend": True, "max_spend_usd": math.inf},
+    ):
+        errs = []
+        validate_authority_policy(bad_policy, errs)
+        assert errs, f"expected error for {bad_policy}"
+
+    # Rejects bare wildcard, bool spend, and whitespace in escalates_to
     errs = []
-    validate_authority_policy({"can_spend": False, "max_spend_usd": 10}, errs)
-    assert any("cannot be positive" in e for e in errs)
-
-    # Rejects bare wildcard or bool spend
-    errs = []
-    validate_authority_policy({"allowed_effects": ["*"], "max_spend_usd": True}, errs)
-    assert len(errs) == 2
+    validate_authority_policy(
+        {"allowed_effects": ["*"], "max_spend_usd": True, "escalates_to": "owner with space"}, errs
+    )
+    assert len(errs) == 3
 
 
-def test_load_role_yaml_and_markdown_templates(tmp_path: Path) -> None:
-    role_yaml = tmp_path / "role.yaml"
-    role_yaml.write_text(
-        "role: dev.backend\n"
-        "title: Backend Engineer\n"
-        "operating_mode: on-demand\n"
-        "authority_policy:\n"
-        "  can_spend: false\n"
-        "  can_merge: false\n"
-        "  escalates_to: cto\n",
+def test_frontmatter_security_and_all_templates(tmp_path: Path) -> None:
+    # Trailing newline in role ID must be rejected
+    assert validate_role_manifest({"role": "chief-of-staff\n", "title": "CoS"})
+
+    # Multiline scalar containing ---- must NOT truncate frontmatter and bypass authority_policy
+    tricky = tmp_path / "tricky.md"
+    tricky.write_text(
+        "---\nrole: dev\ntitle: |\n  hello\n----\nauthority_policy:\n  can_spend: not-a-bool\n---\nBody\n",
         encoding="utf-8",
     )
-    loaded = load_role_manifest(role_yaml)
-    assert loaded["operating_mode"] == "on-demand"
-    assert loaded["authority_policy"]["escalates_to"] == "cto"
-
-    cos = load_role_manifest(TEMPLATES_DIR / "chief-of-staff.base.md")
-    assert cos["role"] == "chief-of-staff"
-    assert cos["operating_mode"] == "resident"
-    assert cos["authority_policy"]["can_spend"] is False
-
-    bad = tmp_path / "bad.yaml"
-    bad.write_text("role: BAD_ID\ntitle: X\noperating_mode: invalid\n", encoding="utf-8")
     with pytest.raises(RoleManifestError):
-        load_role_manifest(bad)
+        load_role_manifest(tricky)
+
+    # CRLF + UTF-8 BOM + leading auto-generated comment all parse cleanly
+    crlf = tmp_path / "crlf.md"
+    crlf.write_bytes(
+        "\ufeff<!-- AUTO-GENERATED -->\r\n---\r\nrole: dev.backend\r\ntitle: Backend\r\n"
+        "operating_mode: on-demand\r\nauthority_policy:\r\n  can_spend: false\r\n---\r\nBody\r\n".encode("utf-8")
+    )
+    parsed = load_role_manifest(crlf)
+    assert parsed["operating_mode"] == "on-demand"
+    assert parsed["authority_policy"]["can_spend"] is False
+
+    # YAML 1.1 non-string keys in role.yaml raise RoleManifestError (not TypeError)
+    bad_keys = tmp_path / "bad_keys.yaml"
+    bad_keys.write_text("role: dev\ntitle: Dev\nauthority_policy:\n  on: true\n  123: foo\n", encoding="utf-8")
+    with pytest.raises(RoleManifestError):
+        load_role_manifest(bad_keys)
+
+    # Every tracked role template in .datacore/templates/roles/ loads cleanly
+    templates = sorted(TEMPLATES_DIR.glob("*.base.md"))
+    assert templates
+    for tpl in templates:
+        loaded = load_role_manifest(tpl)
+        assert loaded["role"]
 
 
 def test_module_manifest_validates_operating_mode_and_authority_policy() -> None:
