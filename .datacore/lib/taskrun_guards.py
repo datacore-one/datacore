@@ -12,6 +12,7 @@ import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import taskledger as L
@@ -492,9 +493,6 @@ def _commit_artifacts(space: Path, tid: str, rel_paths: list[str]) -> str:
     if commit.returncode != 0:
         return ""
     return L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
-
-
-from contextlib import contextmanager
 
 
 @contextmanager
