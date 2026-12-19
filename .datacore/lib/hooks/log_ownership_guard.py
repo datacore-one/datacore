@@ -243,7 +243,7 @@ def _foreign_owners(rng: str, files: list[str], mine: list[str]) -> set[str]:
         owner = next((g for g in m.groups() if g), "")
         who = base_writer(owner)
         if who not in mine and who not in SHARED_ROLE_LOGS and not never_leaves(rng, f):
-            foreign.add(owner)
+            foreign.add(f)
     return foreign
 
 
@@ -274,8 +274,8 @@ def main(argv: list[str]) -> int:
     allowed = members(root)
     print(f"\ndatacore/pre-push REFUSED: {me!r} modified another actor's event log:",
           file=sys.stderr)
-    for a in sorted(foreign):
-        print(f"  .datacore/events/{a}.jsonl", file=sys.stderr)
+    for p in sorted(foreign):
+        print(f"  {p}", file=sys.stderr)
     print("\nPer-writer logs are disjoint files, which is the entire reason a merge\n"
           "is a union that cannot conflict. Writing another actor's log breaks that\n"
           "silently — the merge succeeds and the events are attributed to someone\n"

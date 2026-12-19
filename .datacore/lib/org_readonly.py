@@ -273,7 +273,7 @@ def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
         if b is None:  # in the list only after the edit started: nothing to compare it with, so nothing is changed
             continue
         current = state[tid]
-        change = ovr.split_field_changes(Path(space), tid, b, a, current)
+        change = ovr.split_field_changes(Path(space), tid, b, a, current, dry_run=dry_run)
         change.update(_merge_props(current, b["props"], a["props"], taskledger))
         if change:
             if current.get("state") in taskledger.FINAL:

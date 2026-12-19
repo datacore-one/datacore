@@ -33,7 +33,7 @@ LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 ALLOWED_KINDS = frozenset({"create", "set", "claim", "release"})
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
 RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
-_SNAPSHOT_CACHE: dict[tuple[str, str], str] = {}
+_SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
 
 
 def sha(line):
@@ -313,7 +313,7 @@ def _compute_state(repo):
 
 
 def state_of(repo):
-    state, problems, _snap = state_with_snapshot(repo)
+    state, problems, _snap = state_with_snapshot(repo, _make_snapshot=False)
     return state, problems
 
 
@@ -331,22 +331,52 @@ def tip_fingerprint(repo):
     return tip_digest(tips)
 
 
-def state_with_snapshot(repo, snapshot=None):
-    """Return `(state, problems, snapshot)` reusing immutable cached JSON when log tips match."""
-    import copy
+def _snapshot_cache_hit(repo, key, head_sha, digest, snapshot):
+    import ledger_recover
+    cached = _SNAPSHOT_CACHE.get(key)
+    if cached is None or cached[0] != head_sha or cached[1] != digest:
+        return None
+    if snapshot is not None and snapshot.digest != digest:
+        return None
+    return None if ledger_recover.check_committed_history(repo) else cached[2]
+
+
+def state_with_snapshot(repo, snapshot=None, *, _make_snapshot=True):
+    """Return `(state, problems, snapshot)` reusing bounded immutable cached JSON when log tips and HEAD match."""
     from algos.hlc import Snapshot
 
     key = str(Path(repo).resolve())
+    head_sha = (_out(repo, "rev-parse", "--verify", "-q", "HEAD") or "") if is_work_tree(repo) else ""
     digest = tip_fingerprint(repo)
-    cached = _SNAPSHOT_CACHE.get((key, digest))
-    if snapshot is not None and snapshot.digest == digest and cached is not None:
-        return json.loads(cached), [], snapshot
+    hit = _snapshot_cache_hit(repo, key, head_sha, digest, snapshot)
+    if hit is not None:
+        state = json.loads(hit)
+        snap = snapshot or (Snapshot(digest=digest, offset=len(state), state=json.loads(hit)) if _make_snapshot else None)
+        return state, [], snap
     state, problems = _compute_state(repo)
     if problems:
         return state, problems, None
-    _SNAPSHOT_CACHE[(key, digest)] = json.dumps(state, sort_keys=True)
-    snap = Snapshot(digest=digest, offset=len(state), state=copy.deepcopy(state))
+    payload = json.dumps(state, sort_keys=True)
+    _SNAPSHOT_CACHE[key] = (head_sha, digest, payload)
+    snap = Snapshot(digest=digest, offset=len(state), state=json.loads(payload)) if _make_snapshot else None
     return state, problems, snap
+
+
+def _parse_iso_utc(iso):
+    if not isinstance(iso, str) or not iso.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.timezone.utc)
+
+
+def _recently_closed(t, now):
+    now_dt, closed_dt = _parse_iso_utc(now), _parse_iso_utc(t.get("closed"))
+    if now_dt is None or closed_dt is None:
+        return False
+    return (now_dt - closed_dt) <= datetime.timedelta(days=1)
 
 
 SHOWN_AS = {"title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent", "properties",
@@ -367,9 +397,7 @@ def render(state, header="", now=None):
     """Org text for a state: sorted, deterministic, read-only. Open tasks, children under their
     parent, and tasks closed in the day before `now`."""
     def shown(t):
-        return t["state"] not in FINAL or (now and t.get("closed") and
-                                           datetime.datetime.fromisoformat(now) - datetime.datetime.fromisoformat(t["closed"])
-                                           <= datetime.timedelta(days=1))
+        return t["state"] not in FINAL or _recently_closed(t, now)
 
     def key(t):
         s = t["state"]
@@ -509,6 +537,7 @@ class Ledger:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
+        _check_log_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with _locked(self.path):
@@ -568,8 +597,8 @@ def _is_declared_agent(pfile, env_actor):
 
 
 def _check_log_writer_identity(repo, writer):
-    """Prevent a declared agent principal from appending to another agent's log (AGT-10)."""
-    env_actor = os.environ.get("DATACORE_ACTOR", "").strip().lower()
+    """Prevent a declared agent principal from appending to another agent's ledger/log (AGT-10)."""
+    env_actor = (os.environ.get("DATACORE_ACTOR") or os.environ.get("DATACORE_POLICY_PRINCIPAL", "")).strip().lower()
     target = (actor(writer) or "").strip().lower()
     if not env_actor or target == env_actor:
         return
@@ -720,6 +749,20 @@ def old_ledger_writes(repo):
     return new
 
 
+def _cycle_locked(repo, online, writer):
+    import ledger_recover
+    _rec, problems = ledger_recover.recover_history(repo, online=online)
+    if problems:
+        return [], problems
+    writers = changed_writers(repo)
+    for w in writers:  # every writer that changed here commits its own files first
+        problems += commit_own(repo, w)["refused"]
+    # Then one merge and push, without setting anything aside: a writer that appended after the list was
+    # taken keeps its lines where they are, and the next cycle commits them.
+    r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
+    return writers, problems + r["problems"] + r["refused"]
+
+
 def cycle(repo, online=True, writer=None, wait=120.0):
     """The hourly cycle for a switched space: each writer that changed here syncs its own files; nothing when
     the space is off main or holds unpushed work beside the ledger (then a person looks first). Under the sync
@@ -738,15 +781,7 @@ def cycle(repo, online=True, writer=None, wait=120.0):
         return {"synced": [], "refused": why, "problems": [], "warnings": stale}
     try:
         with _repo_lock(repo, wait):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
-            import ledger_recover
-            _rec, problems = ledger_recover.recover_history(repo, online=online)
-            writers = changed_writers(repo)
-            for w in writers:  # every writer that changed here commits its own files first
-                problems += commit_own(repo, w)["refused"]
-            # Then one merge and push, without setting anything aside: a writer that appended after the list was
-            # taken keeps its lines where they are, and the next cycle commits them.
-            r = sync(repo, writers[0] if writers else (writer or writer_here()), online=online, others=False)
-            problems += r["problems"] + r["refused"]
+            writers, problems = _cycle_locked(repo, online, writer)
     except _gitsync().Busy:  # a running task or another sync holds the space: it is synced after (review 1)
         return {"synced": [], "refused": "", "problems": [], "warnings": stale + ["busy: another sync or a running task holds this space"]}
     # The old-ledger writes are a warning: a problem would stop the print and the night's run (verification).

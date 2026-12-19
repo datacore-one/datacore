@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import secrets
 from pathlib import Path
 
 _HEADING_RE = re.compile(r"^(\*+) ")
@@ -10,38 +12,52 @@ _ID_RE = re.compile(r"^\s*:ID:\s*(\S+)\s*$")
 _FIELDS = ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def _scan_own_block(lines: list[str], start: int) -> tuple[int, str | None]:
+    """Return `(own_end, drawer_id)` stopping at the next heading of any level."""
+    j, in_drawer, tid = start + 1, False, None
+    while j < len(lines) and not _HEADING_RE.match(lines[j]):
+        stripped = lines[j].strip()
+        if stripped == ":PROPERTIES:":
+            in_drawer = True
+        elif stripped == ":END:":
+            in_drawer = False
+        elif in_drawer and tid is None:
+            id_m = _ID_RE.match(lines[j])
+            if id_m:
+                tid = id_m.group(1)
+        j += 1
+    return j, tid
+
+
 def _heading_blocks(text: str) -> list[tuple[int, int, str | None]]:
-    """Return `(start, end, own_id)` line spans for top-level/nested headings."""
+    """Return `(start, own_end, own_id)` line spans for every heading (top-level and nested)."""
     lines = text.splitlines()
     blocks: list[tuple[int, int, str | None]] = []
     i = 0
     while i < len(lines):
-        m = _HEADING_RE.match(lines[i])
-        if not m:
+        if not _HEADING_RE.match(lines[i]):
             i += 1
             continue
-        level = len(m.group(1))
-        j, own, tid = i + 1, True, None
-        while j < len(lines):
-            mm = _HEADING_RE.match(lines[j])
-            if mm and len(mm.group(1)) <= level:
-                break
-            if mm:
-                own = False
-            if own and tid is None:
-                id_m = _ID_RE.match(lines[j])
-                if id_m:
-                    tid = id_m.group(1)
-            j += 1
-        blocks.append((i, j, tid))
-        i = j
+        own_end, tid = _scan_own_block(lines, i)
+        blocks.append((i, own_end, tid))
+        i = own_end
     return blocks
 
 
 def hold_view_edit(space: Path, tid: str, change: str, body_text: str) -> bool:
     """Append ONE [NEEDS_REVIEW] inbox entry for an unclear/conflicting view edit (idempotent)."""
     inbox = Path(space) / "org" / "inbox.org"
-    inbox.parent.mkdir(parents=True, exist_ok=True)
     existing = inbox.read_text(encoding="utf-8") if inbox.exists() else "#+TITLE: Inbox\n"
     digest = hashlib.sha256(f"{tid}\n{change}\n{body_text.strip()}".encode("utf-8")).hexdigest()[:12]
     if f":VIEW_DIGEST: {digest}" in existing:
@@ -58,7 +74,7 @@ def hold_view_edit(space: Path, tid: str, change: str, body_text: str) -> bool:
         f"{snippet}\n"
     )
     sep = "" if (not existing or existing.endswith("\n")) else "\n"
-    inbox.write_text(existing + sep + entry, encoding="utf-8")
+    _atomic_write_text(inbox, existing + sep + entry)
     return True
 
 
@@ -104,24 +120,34 @@ def reconcile_removed_and_reordered(
         hold_view_edit(space, moved, "reorder", f"Manual reorder in view: {moved}")
 
 
-def _norm_current_field(current: dict, field: str):
+def _norm_tags(val):
+    items = val.strip(":").replace(",", ":").split(":") if isinstance(val, str) else (val or [])
+    return sorted(x for x in items if x) or None
+
+
+def _norm_current_field(current: dict, field: str, base_val=None):
     val = current.get(field)
     if field == "tags":
-        return sorted(val or []) or None
+        return _norm_tags(val)
+    if field in ("scheduled", "deadline") and isinstance(val, str):
+        return val[:10] if isinstance(base_val, str) and len(base_val) == 10 else val
+    if field == "body" and isinstance(val, str):
+        return val.strip() or None
     return val or None
 
 
 def split_field_changes(
-    space: Path, tid: str, b: dict, a: dict, current: dict
+    space: Path, tid: str, b: dict, a: dict, current: dict, *, dry_run: bool = False
 ) -> dict:
     """Compute non-conflicting field updates; hold 3-way clashes in inbox.org instead of clobbering."""
     change: dict = {}
     for k in _FIELDS:
         if a[k] == b[k]:
             continue
-        cur_val = _norm_current_field(current, k)
+        cur_val = _norm_current_field(current, k, b[k])
         if cur_val != b[k] and cur_val != a[k]:
-            hold_view_edit(space, tid, f"conflict:{k}", f"Human {k}: {a[k]}\nLedger {k}: {cur_val}")
+            if not dry_run:
+                hold_view_edit(space, tid, f"conflict:{k}", f"Human {k}: {a[k]}\nLedger {k}: {cur_val}")
             continue
         change[k] = a[k]
     return change

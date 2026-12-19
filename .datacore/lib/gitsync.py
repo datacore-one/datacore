@@ -538,22 +538,31 @@ def network_result(repo, branch, err, notes):
 res = result
 
 
+def _preflight_space(repo, branch, online):
+    why = unsafe(repo, branch)
+    if why:
+        return "blocked", why, []
+    if not out(repo, "remote", "get-url", "origin"):
+        return "current", "single host: no remote, nothing to do", []
+    if str(LIB) not in sys.path:
+        sys.path.append(str(LIB))
+    import ledger_recover
+    fork_notes = ledger_recover.recover_history(repo, online=online)[1]
+    if fork_notes:
+        return "blocked", fork_notes[0], fork_notes
+    return None, "", []
+
+
 def sync_space(repo, file_task, resolve_ledger, online=True):
     n = 0
 
     def result(*a, **k):  # every outcome says how many files it committed
         return res(*a, committed=n, **k)
     branch = default_branch(repo)
-    why = unsafe(repo, branch)
-    if why:
-        return result(repo, "blocked", why)
-    if not out(repo, "remote", "get-url", "origin"):
-        return result(repo, "current", "single host: no remote, nothing to do")
-    sys.path.append(str(LIB))
-    import ledger_recover
-    _rec, fork_notes = ledger_recover.recover_history(repo, online=online)
+    state, why, pre_notes = _preflight_space(repo, branch, online)
+    if state is not None:
+        return result(repo, state, why, pre_notes)
     moved, notes = commit_work(repo)
-    notes = fork_notes + notes
     n = moved
     if not online:
         return result(repo, "offline", "not online", notes)
