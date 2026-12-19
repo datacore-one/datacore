@@ -66,6 +66,10 @@ from pathlib import Path
 
 DATACORE_ROOT = Path(os.environ.get("DATACORE_ROOT", Path.home() / "Data"))
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
+ANTIGRAVITY_BRAIN_DIRS = tuple(
+    Path.home() / ".gemini" / product / "brain"
+    for product in ("antigravity-cli", "antigravity", "antigravity-ide")
+)
 ARCHIVE_DIR = DATACORE_ROOT / ".datacore" / "state" / "sessions" / "archive"
 STATE_DIR = DATACORE_ROOT / ".datacore" / "state" / "sessions"
 
@@ -83,23 +87,72 @@ WRAPUP_MARKERS = ("<command-name>/wrap-up", "<command-name>wrap-up")
 # --------------------------------------------------------------------------
 
 def find_transcript(session_id: str) -> Path | None:
-    """Find a session's transcript across every project directory.
+    """Find a session's transcript across Claude Code and Antigravity stores.
 
     Deriving the project slug from cwd would be faster, but wrong the moment a
     session starts in a subdirectory (`.datacore/dips` becomes
     `-Users-alice-Data--datacore-dips`, with dots collapsed to dashes too).
     A glob is cheap and cannot be wrong.
     """
-    if not PROJECTS_DIR.is_dir():
+    if not session_id:
         return None
-    direct = list(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))
-    return direct[0] if direct else None
+    if PROJECTS_DIR.is_dir():
+        direct = list(PROJECTS_DIR.glob(f"*/{session_id}.jsonl"))
+        if direct:
+            return direct[0]
+    brain_dirs: list[Path] = []
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if app_data:
+        brain_dirs.append(Path(app_data) / "brain")
+    brain_dirs.extend(ANTIGRAVITY_BRAIN_DIRS)
+    for brain_dir in brain_dirs:
+        cand = brain_dir / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def is_antigravity_transcript(transcript: Path) -> bool:
+    return transcript.name == "transcript.jsonl" and ".system_generated" in transcript.parts
 
 
 def find_subagents(transcript: Path) -> list[Path]:
     """Subagent transcripts live in <session_id>/subagents/ beside the parent."""
+    if is_antigravity_transcript(transcript):
+        return []
     d = transcript.parent / transcript.stem / "subagents"
     return sorted(d.glob("*.jsonl")) if d.is_dir() else []
+
+
+_AG_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+_AG_META_RE = re.compile(r"<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE)>.*?</(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE)>", re.DOTALL)
+_AG_WRITE_TOOLS = {
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+}
+
+
+def _unquote_ag_arg(val):
+    """Antigravity logs tool-call argument values as JSON-encoded strings."""
+    if isinstance(val, str) and len(val) >= 2 and val[0] in ('"', "{", "["):
+        try:
+            return json.loads(val)
+        except ValueError:
+            return val
+    return val
+
+
+def _clean_ag_user_content(raw: str) -> str:
+    if not raw or "<CONTEXT_SUMMARY>" in raw:
+        return ""
+    m = _AG_USER_REQ_RE.search(raw)
+    if m:
+        return m.group(1).strip()
+    cleaned = _AG_META_RE.sub("", raw).strip()
+    return "" if cleaned.startswith("<") else cleaned
 
 
 # --------------------------------------------------------------------------
@@ -162,7 +215,7 @@ def summarize(transcript: Path, subagents: list[Path]) -> dict:
     compactions = 0
 
     for rec in _iter_records(transcript):
-        ts = rec.get("timestamp")
+        ts = rec.get("timestamp") or rec.get("created_at")
         if ts:
             stamps.append(ts)
         rtype = rec.get("type")
@@ -206,6 +259,53 @@ def summarize(transcript: Path, subagents: list[Path]) -> dict:
                         files.add(fp)
                 elif name == "Bash":
                     files |= _bash_write_targets(str(inp.get("command") or ""))
+
+        elif rtype == "USER_INPUT":
+            raw_body = rec.get("content") if isinstance(rec.get("content"), str) else ""
+            body = _clean_ag_user_content(raw_body)
+            if body:
+                user_turns += 1
+                if ts:
+                    owner_days.add(_local_day(ts))
+                if not first_prompt:
+                    first_prompt = body[:500]
+            if any(m in raw_body for m in WRAPUP_MARKERS):
+                wrapped = True
+
+        elif rtype == "CHECKPOINT":
+            compactions += 1
+            tokens["input_tokens"] += int(rec.get("input_tokens") or 0)
+            tokens["cache_read_input_tokens"] += int(rec.get("cache_read_tokens") or 0)
+            tokens["output_tokens"] += int(rec.get("output_tokens") or 0)
+
+        elif rtype == "PLANNER_RESPONSE":
+            turns += 1
+            tokens["input_tokens"] += int(rec.get("input_tokens") or 0)
+            tokens["cache_read_input_tokens"] += int(rec.get("cache_read_tokens") or 0)
+            tokens["output_tokens"] += int(rec.get("output_tokens") or 0)
+            for tc in rec.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                name = tc.get("name")
+                if not name:
+                    continue
+                tools[name] += 1
+                args = tc.get("args") or {}
+                if not isinstance(args, dict):
+                    continue
+                if name == "invoke_subagent":
+                    sub = _unquote_ag_arg(args.get("Role")) or _unquote_ag_arg(args.get("TypeName")) or "unspecified"
+                    agents[str(sub)] += 1
+                elif name in _AG_WRITE_TOOLS:
+                    fp = _unquote_ag_arg(args.get("Path") or args.get("TargetFile") or args.get("file_path") or "")
+                    if isinstance(fp, str) and fp:
+                        files.add(fp)
+                elif name == "run_command":
+                    cmd = _unquote_ag_arg(args.get("CommandLine") or args.get("command") or "")
+                    if isinstance(cmd, str):
+                        files |= _bash_write_targets(cmd)
+                        if "wrap_up_mechanics.py" in cmd:
+                            wrapped = True
 
     sub_tokens = Counter()
     sub_turns = 0
@@ -462,14 +562,23 @@ def backfill(days: int, status: str = "backfilled") -> list[dict]:
     cutoff = time.time() - days * 86400
     out = []
     seen = set()
-    for p in PROJECTS_DIR.glob("*/*.jsonl"):
-        if p.stat().st_mtime < cutoff or p.stem in seen:
+    candidates: list[tuple[str, Path]] = []
+    if PROJECTS_DIR.is_dir():
+        candidates.extend((p.stem, p) for p in PROJECTS_DIR.glob("*/*.jsonl"))
+    for brain_dir in ANTIGRAVITY_BRAIN_DIRS:
+        if brain_dir.is_dir():
+            candidates.extend(
+                (p.parents[2].name, p)
+                for p in brain_dir.glob("*/.system_generated/logs/transcript.jsonl")
+            )
+    for sid, p in candidates:
+        if p.stat().st_mtime < cutoff or sid in seen:
             continue
-        seen.add(p.stem)
+        seen.add(sid)
         try:
-            out.append(archive(p.stem, initial_status=status))
+            out.append(archive(sid, initial_status=status))
         except Exception as e:  # one bad transcript must not stop the sweep
-            out.append({"session_id": p.stem, "status": "error", "error": str(e)})
+            out.append({"session_id": sid, "status": "error", "error": str(e)})
     return out
 
 
@@ -553,16 +662,23 @@ def main() -> int:
                     print(f"  {r['status']}: {r['session_id']}")
         return 0
 
-    sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
-    if not sid:
+    explicit = bool(args.session)
+    claude_sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    other_sid = (
+        os.environ.get("DATACORE_SESSION_ID", "").strip()
+        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    )
+    sid = args.session or claude_sid or other_sid
+    if not sid or (not explicit and not claude_sid and find_transcript(sid) is None):
         # Silent no-op, not an error: the SessionEnd hook fires in contexts
         # that have no session id, and a hook that fails there is a hook that
         # gets disabled.
-        # Outside Claude Code (Codex, Hermes, OpenClaw, ...) there is no Claude
-        # transcript to copy, so this step does not apply — callers (/wrap-up,
-        # /tomorrow, /continue) report it as such, never as a failure.
-        reason = ("no Claude Code session here: this harness keeps no transcript "
-                  "Datacore archives (pass --session to archive a Claude session by id)")
+        # Outside Claude Code / Antigravity (Codex, Hermes, OpenClaw, ...) there
+        # is no transcript Datacore archives, so this step does not apply —
+        # callers (/wrap-up, /tomorrow, /continue) report it as such, never as
+        # a failure.
+        reason = ("no archivable session transcript here: this harness keeps no transcript "
+                  "Datacore archives (pass --session to archive a session by id)")
         print(json.dumps({"status": "not-applicable", "reason": reason}) if args.json
               else f"not applicable — {reason}")
         return 0
