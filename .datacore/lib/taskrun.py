@@ -654,7 +654,7 @@ def check(space, command, timeout):
     return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
 
 
-def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, online=False):
+def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, online=False, lease_authority=None):
     """Verify claimed task eligibility, coordinate remote claim lock, and acquire publication lease."""
     import result_publish
     import taskrun_guards
@@ -671,25 +671,26 @@ def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, 
     if not taskrun_guards.claim_remote_lock(space, tid, now_, writer, online):
         led.release(tid)
         return None, "taken"
-    lease = result_publish.LeaseAuthority(space).acquire(tid, holder=writer, ttl=max(float(timeout), 60.0))
+    auth = lease_authority if lease_authority is not None else result_publish.LeaseAuthority(space)
+    lease = auth.acquire(tid, holder=writer, ttl=max(float(timeout) * 2.0, 120.0))
     if lease is None:
         led.release(tid)
         return None, "taken"
     return lease, None
 
 
-def _publish_result(space, task, lease, output):
+def _publish_result(space, task, lease, output, lease_authority=None):
     """Publish saved task result at the storage boundary under the worker's fencing token."""
     import result_publish
 
-    auth = result_publish.LeaseAuthority(space)
+    auth = lease_authority if lease_authority is not None else result_publish.LeaseAuthority(space)
     dest = prop(task, "result_path") or auth.default_result_path(task["id"])
     return auth.publish_text(
         task["id"], dest, str(output), holder=lease.holder, fencing_token=lease.fencing_token
     )
 
 
-def _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files):
+def _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files, lease_authority=None):
     """Run acceptance check, publish result under fencing lease, commit deliverables, and update ledger."""
     import result_publish
     import taskrun_guards
@@ -697,7 +698,7 @@ def _finish_task(space, task, led, tid, lease, output, timeout, out, hold, befor
     passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")
     if passed:
         try:
-            out["result_path"] = str(_publish_result(space, task, lease, output))
+            out["result_path"] = str(_publish_result(space, task, lease, output, lease_authority=lease_authority))
         except result_publish.FencedPublishError as err:
             return hold(f"publication lease fenced: {err.reason}"), False
         taskrun_guards.record_and_commit_artifacts(space, task, before_files, out, prop)
@@ -725,7 +726,7 @@ def _classify_nonfinish(outcome, output, led, tid, out, hold, run_id=""):
 
 
 def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today,
-        overnight=True, online=False):
+        overnight=True, online=False, lease_authority=None):
     """Run one task. Returns (what happened, stop the run?). Ownership and the cap-table refusal are read again
     after the claim: the sync pulls changes in while earlier tasks run (independent review, 13 December)."""
     tid, led, agent = task["id"], L.Ledger(space, writer), L.actor(writer)
@@ -733,7 +734,9 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if before_claim:
         before_claim(space)
     led.claim(tid)
-    lease, rejected = _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout, online=online)
+    lease, rejected = _claim_and_lease(
+        space, led, tid, writer, agent, today, overnight, timeout, online=online, lease_authority=lease_authority,
+    )
     if rejected is not None:
         return {**out, "outcome": rejected}, False
     out["fencing_token"] = lease.fencing_token
@@ -775,7 +778,9 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
                                if task.get("series") else ""))
         led.release(tid)
         return {**out, "outcome": "plan"}, False
-    return _finish_task(space, task, led, tid, lease, output, timeout, out, hold, before_files)
+    return _finish_task(
+        space, task, led, tid, lease, output, timeout, out, hold, before_files, lease_authority=lease_authority,
+    )
 
 
 def _release_quota_holds(space, writer, agent, overnight):
@@ -865,7 +870,7 @@ def one_locked(space, *args, **kwargs):
 
 
 def _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, is_person, timeout,
-               guard, escaped, before_claim, today, overnight, online):
+               guard, escaped, before_claim, today, overnight, online, lease_authority_factory=None):
     import taskrun_guards
 
     gate = taskrun_guards.ResilienceGate()
@@ -881,8 +886,10 @@ def _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, i
             rec.setdefault("deferred", []).append(task["id"])
             continue
         try:
+            auth = lease_authority_factory(space) if lease_authority_factory else None
             result, stop = one_locked(space, task, writer, rec["run"], execute, is_person, timeout,
-                                      guard, escaped, before_claim, today, overnight, online=online)
+                                      guard, escaped, before_claim, today, overnight, online=online,
+                                      lease_authority=auth)
         except Exception as err:
             result, stop = {"task": task["id"], "space": str(space), "title": task["title"],
                             "outcome": "error", "why": f"{type(err).__name__}: {err}"}, False
@@ -896,7 +903,7 @@ def _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, i
 
 def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800,
         sync=None, guard=guard, escaped=escaped, before_claim=None, online=True, paused=None, overnight=True,
-        require_controls=False, morning=None):
+        require_controls=False, morning=None, lease_authority_factory=None):
     """One run over `spaces`. Returns the whole run; each space's log gets the record of its own tasks.
     `overnight`: this is the overnight agent, which also takes on unassigned work and the old runner's tasks.
     `paused(agent)` says why nothing may start ('' when it may); asked before the run and before every task.
@@ -1007,7 +1014,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
                     where.update({t["id"]: str(sp) for sp, t in batch})
                     _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
-                               timeout, guard, escaped, before_claim, today, overnight, online)
+                               timeout, guard, escaped, before_claim, today, overnight, online,
+                               lease_authority_factory=lease_authority_factory)
                 for space in live:
                     here = str(space)
                     if (space / "org" / "nightshift.org").exists() or _space_has_activity(rec, where, here, set(), []):

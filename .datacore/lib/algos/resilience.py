@@ -1,6 +1,7 @@
 """Pure resilience primitives: Token Bucket, AWS Full-Jitter Backoff, and 3-State Circuit Breaker."""
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass
 from enum import Enum
@@ -22,6 +23,8 @@ class TokenBucket:
     updated_at: float
 
     def allow(self, cost: float = 1.0, *, now: float) -> bool:
+        if not math.isfinite(cost) or cost < 0:
+            raise ValueError(f"cost must be finite and non-negative, got {cost}")
         elapsed = max(0.0, now - self.updated_at)
         self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)
         self.updated_at = max(self.updated_at, now)

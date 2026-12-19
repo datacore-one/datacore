@@ -48,6 +48,7 @@ protected_repos:
   # skipped") and nothing read it. Four of these were published on 2026-09-21
   # precisely because they had been audited clean; the audit was a snapshot, and
   # this list is what keeps it true.
+  - datacore-one/datacore-chief-of-staff
   - datacore-one/datacore-comms
   - datacore-one/datacore-crm
   - datacore-one/datacore-gigs
@@ -55,6 +56,7 @@ protected_repos:
   - datacore-one/datacore-image-generation
   - datacore-one/datacore-mail
   - datacore-one/datacore-news
+  - datacore-one/datacore-roadmap
   - datacore-one/datacore-slides
   - datacore-one/datacore-tutor
   # meetings was renamed module-meetings -> datacore-meetings; GitHub

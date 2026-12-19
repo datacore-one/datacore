@@ -263,6 +263,31 @@ class LeaseAuthority:
             os.fsync(fh.fileno())
         return staged
 
+    def commit_fenced(
+        self,
+        task_id: str,
+        *,
+        holder: str,
+        fencing_token: int,
+        commit,
+        now: float | None = None,
+    ) -> bool:
+        """Atomically validate lease authority and invoke ``commit()`` under the lease lock."""
+        ts = _resolve_now(now)
+        if self._lease_store is not None:
+            try:
+                return self._lease_store.commit_fenced(
+                    task_id, holder=holder, fencing_token=fencing_token, commit=commit, now=ts
+                ) is True
+            except Exception:
+                return False
+        with self._locked():
+            table = self._load_table()
+            if not table.validate_write(task_id, holder=holder, fencing_token=fencing_token, now=ts):
+                return False
+            commit()
+            return True
+
     def _commit_with_external_store(
         self,
         store: LeaseStore,
@@ -274,13 +299,26 @@ class LeaseAuthority:
         now: float | None,
     ) -> None:
         ts = _resolve_now(now)
+        fn = getattr(store, "commit_fenced", None)
+        if not callable(fn):
+            raise FencedPublishError(
+                task_id, holder, fencing_token, "external lease store lacks atomic commit_fenced"
+            )
+        committed = False
+
+        def _do_replace() -> None:
+            nonlocal committed
+            os.replace(staged, dest)
+            committed = True
+
         try:
-            ok = store.validate(task_id, holder=holder, fencing_token=fencing_token, now=ts)
+            ok = fn(task_id, holder=holder, fencing_token=fencing_token, commit=_do_replace, now=ts)
+        except FencedPublishError:
+            raise
         except Exception as exc:
             raise FencedPublishError(task_id, holder, fencing_token, f"lease store error: {exc}") from exc
-        if ok is not True:
+        if ok is not True or not committed:
             raise FencedPublishError(task_id, holder, fencing_token, "external lease validation failed")
-        os.replace(staged, dest)
 
     def _commit_local(
         self, staged: Path, dest: Path, task_id: str, holder: str, fencing_token: int, now: float | None

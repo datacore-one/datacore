@@ -89,7 +89,7 @@ agents:
     storage: 20Gi
     crontab: |
       */15 * * * * ...
-    # home: /home/gregor       # only for an imported agent that keeps its old home path
+    # home: /home/user         # only for an imported agent that keeps its old home path
 ```
 
 Image, gateway command, runtime environment, PATH and the list of state that git
