@@ -7,7 +7,7 @@ Kind: deterministic. The guards as they are wired:
     (exit 2 / deny). Covered forms: the org stamp "<2026-09-26 Mon>", the
     journal heading "2026-09-26 Monday", "Monday, 2026-09-26" and
     "Mon 2026-09-26" in a .md file. A correct weekday passes.
-  * messages: the shared Telegram sender (winston_send.send_chunked) must not
+  * messages: the shared Telegram sender (cos.send.text) must not
     post a message whose date carries the wrong weekday (Telegram stubbed).
 
 2026-09-26 is a Saturday.
@@ -30,9 +30,8 @@ TESTS = Path(__file__).resolve().parent
 LIB = TESTS.parent
 ROOT = TESTS.parents[2]
 sys.path.insert(0, str(LIB))
-# Winston's scripts live in the chief-of-staff module (server/lib), the copy git holds;
-# the box's setup installs them into .datacore/lib. Judge the source, not an install.
-sys.path.insert(0, str(LIB.parent / "modules" / "chief-of-staff" / "server" / "lib"))
+# Judge the rebuilt sender in the chief-of-staff module.
+sys.path.insert(0, str(LIB.parent / "modules" / "chief-of-staff"))
 
 
 def _hooks(tool: str) -> list[str]:
@@ -74,12 +73,17 @@ def test_the_right_weekday_passes():
     assert not _refused(J, "# 2026-09-26 Saturday\nSCHEDULED: <2026-09-26 Sat>\n")
 
 
-def test_a_message_with_the_wrong_weekday_is_not_sent(monkeypatch):
-    import winston_send as W
+def test_a_message_with_the_wrong_weekday_is_not_sent(monkeypatch, tmp_path):
+    from cos import send as W
     sent = []
-    monkeypatch.setattr(W, "_post", lambda text: sent.append(text) or 200)
+    monkeypatch.setenv("DATACORE_ROOT", str(ROOT))
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("WINSTON_CHAT_ID", "fixture-owner")
+    monkeypatch.setattr(W, "telegram", lambda method, payload: sent.append(payload) or {"ok": True})
     try:
-        W.send_chunked("Good morning. Your plan for Monday 2026-09-26:\n- call the bank")
-    except Exception:
+        W.text("Good morning. Your plan for Monday 2026-09-26:\n- call the bank")
+    except RuntimeError:
         pass   # a refusal may raise
-    assert not sent, f"a message with a wrong weekday was sent: {sent[0][:80]!r}"
+    assert not sent, f"a message with a wrong weekday was sent: {sent!r}"
+    assert W.text("Good morning. Your plan for Saturday 2026-09-26:\n- call the bank") == 1
+    assert len(sent) == 1, "correct weekday control was not delivered"
