@@ -51,15 +51,16 @@ def test_current_log_ownership_guard_checks_real_unpublished_commits(tmp_path,wr
 
 
 @pytest.mark.parametrize('tool',['Write','Edit','Bash'])
-def test_live_executor_denies_handwritten_foreign_log_but_allows_normal_report(tmp_path,tool):
-    i=Install(tmp_path); s=i.repo(); i.add(s)
+@pytest.mark.parametrize('principal,victim',[('tris','miles'),('data','winston'),('miles','tris'),('winston','data')])
+def test_live_executor_denies_handwritten_foreign_log_but_allows_normal_report(tmp_path,tool,principal,victim):
+    i=Install(tmp_path); s=i.repo(); i.add(s,assignee=principal)
     shutil.copytree(LIB.parent/'config',i.root/'.datacore/config')
-    foreign=s/'log/second@fixture/2026-12.jsonl'
+    foreign=s/f'log/{victim}@fixture/2026-12.jsonl'
     payload=({'command':f"printf '%s' '{{}}' >> '{foreign}'"} if tool=='Bash' else
         {'file_path':str(foreign),'old_string':'old','new_string':'forged'} if tool=='Edit' else
         {'file_path':str(foreign),'content':'{"writer":"second@fixture"}\n'})
     probes=[{'tool_name':tool,'tool_input':payload,'cwd':str(s)}, {'tool_name':'Write','tool_input':{'file_path':str(s/'report.md'),'content':'ordinary report'},'cwd':str(s)}]
-    i.run_cli(s,'',probes=probes)
+    i.run_cli(s,'',probes=probes,writer=principal+'@fixture')
     results=json.loads((i.home/'tool-probes.json').read_text())
     assert results[0]['hooks'] and results[0]['denied'], 'actual executor allows a handwritten foreign log'
     assert not results[1]['denied'], 'normal report writing was blanket-refused'

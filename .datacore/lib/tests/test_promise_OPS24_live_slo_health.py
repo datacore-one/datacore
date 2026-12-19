@@ -27,7 +27,7 @@ def test_live_health_output_depends_on_actual_detector_decisions(tmp_path,detect
     target.write_text(target.read_text()+wrapper)
     i.env['PYTHONPATH']=str(copy)
     mutated=json.loads(i.py(query,i.root).stdout)
-    assert mutated!=normal, f'live health ignores {detector} decisions: output unchanged'
+    assert len(mutated)==1 and mutated[0]['ok'] is False, f'live health ignores {detector} alarm: owner health stayed green'
 
 
 def test_live_health_recovers_and_aged_observations_become_unknown(tmp_path):
