@@ -1,12 +1,11 @@
 """MEM-65: No one changes a machine's code, branch or services while a scheduled run is
 using them.
 
-Kind: deterministic. The machine's own code-changing path -- git_fleet_sync.sync_repo with
---execute --pull, which the fleet-sync timer and morning_repair.pull_latest (02:00 UTC)
-both run -- against a tmp checkout whose origin (a local bare repo, so no GitHub gate is
+Kind: deterministic. The machine's own code-changing path -- gitsync.sync_repo(category="code"), the rebuilt fleet updater -- against a tmp checkout whose origin (a local bare repo, so no GitHub gate is
 consulted) has a new commit. A scheduled run is in progress: the test holds the run lock
-nightshift's run.py itself holds for the whole overnight run
-(~/.datacore/state/nightshift-run.lock under a tmp HOME, flock LOCK_EX).
+nightshift/lib/cli.py holds for the whole run (nightshift-run.lock), and,
+separately, the repository lock taskrun.one_locked holds while executing a task
+(gitsync.lock, flock LOCK_EX). Both guards retain the unchanged idle control.
   * while that run holds the lock, the pull must not move the checkout;
   * control: with no run in progress the same pull does move it.
 
@@ -14,10 +13,12 @@ Seeded failure: none needed to show red today (no updater consults the run lock)
 control proves the pull really changes code when allowed -- verified.
 """
 import fcntl
+from contextlib import contextmanager
 import os
 import subprocess
 import sys
 from pathlib import Path
+import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -52,18 +53,26 @@ def _setup(tmp: Path):
 
 
 def _pull(work: Path, home: Path):
-    code = ("import sys, json; sys.path.insert(0, %r); import git_fleet_sync as g; "
-            "print(json.dumps(g.sync_repo(__import__('pathlib').Path(%r), execute=True, pull=True)))"
+    code = ("import sys, json; sys.path.insert(0, %r); import gitsync as g; "
+            "print(json.dumps(g.sync_repo(__import__('pathlib').Path(%r), category='code', wait=0.1)))"
             % (str(LIB), str(work)))
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                           env={**os.environ, **GIT_ENV, "HOME": str(home)})
 
 
-def test_code_is_not_changed_under_a_running_scheduled_run(tmp_path):
+@contextmanager
+def _nightshift_lock(home):
+    with open(home / ".datacore/state/nightshift-run.lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@pytest.mark.parametrize("lock_kind", ["whole-night", "task-repository"])
+def test_code_is_not_changed_under_a_running_scheduled_run(tmp_path, lock_kind):
     work, home = _setup(tmp_path)
     before = _git(work, "rev-parse", "HEAD")
-    with open(home / ".datacore" / "state" / "nightshift-run.lock", "a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    import gitsync
+    with (_nightshift_lock(home) if lock_kind == "whole-night" else gitsync.lock(work)):
         r = _pull(work, home)
         after = _git(work, "rev-parse", "HEAD")
         body = (work / "run.py").read_text()

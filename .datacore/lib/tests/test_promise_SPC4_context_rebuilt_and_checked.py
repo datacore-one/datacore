@@ -12,7 +12,7 @@ Deterministic (tmp component dir in a tmp git repo that ignores CLAUDE.md):
 
 Production (@production, local):
   * a SessionStart hook in the Datacore settings rebuilds or checks the
-    composed context (today only session_bootstrap and datacore_sync run);
+    composed context (the hook must invoke the context rebuild/check door);
   * every composed CLAUDE.md on this machine equals what its layers produce
     right now (same code path as `rebuild`, nothing written).
 

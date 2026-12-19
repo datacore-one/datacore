@@ -1,7 +1,7 @@
 """SYN-5: Work an agent did on any machine reaches the shared copy within a day,
 or I am told which machine and branch it is stuck on.
 
-Kind: deterministic. The agent-host lander `git_fleet_sync.py --execute --pull`
+Kind: deterministic. The agent-host lander `gitsync.py run`
 (datacore-fleet-sync.timer on nightshift, hermes, plur-claw, winston) run by
 `main()` against a tmp data root holding one space clone and a local bare
 origin. Its exit status is what fires `fleet_sync_alert.sh` (OnFailure).
@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-import git_fleet_sync
+import gitsync
 
 TWO_DAYS_AGO = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - 2 * 86400))
 
@@ -57,6 +57,9 @@ def host(tmp_path):
     _git(space, "commit", "-qm", "seed")
     assert _git(space, "push", "-q", "-u", "origin", "main").returncode == 0
     _git(space, "remote", "set-head", "origin", "main")
+    registry = root / ".datacore/registry"
+    registry.mkdir(parents=True)
+    (registry / "repositories.yaml").write_text("repositories:\n  9-fixture: {category: knowledge}\n")
     return root, space, origin
 
 
@@ -68,9 +71,15 @@ def _old_commit(space: Path, path: str, text: str) -> None:
 
 
 def _run(root: Path, monkeypatch, capsys) -> tuple[int, str]:
-    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(root), "--execute", "--pull"])
-    code = git_fleet_sync.main()
-    return code, capsys.readouterr().out
+    monkeypatch.setenv("DATACORE_STATE", str(root.parent / "state"))
+    alert = root.parent / "alert.txt"
+    sender = root.parent / "alert-sender"
+    sender.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                      f"Path({str(alert)!r}).write_text(sys.stdin.read())\n")
+    sender.chmod(0o755)
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", str(sender))
+    code = gitsync.main(["run", "--root", str(root)])
+    return code, capsys.readouterr().out + (alert.read_text() if alert.exists() else "")
 
 
 def _on_origin(origin: Path, text: str) -> bool:

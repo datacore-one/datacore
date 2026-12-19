@@ -8,11 +8,7 @@ that must be sent; then one of three causes blocks the sync:
   * denied  -- the same stub answers "Permission denied (publickey)";
   * conflict -- a real bare origin that changed the same line.
 
-Entry points, each asked what happened:
-  * converge  -- `ledger_transport.sync_repo` (the operator word it prints)
-  * fleet     -- `git_fleet_sync.main --execute --pull` (output + exit code:
-                 exit 0 is how the timer reports success)
-  * cos_sync  -- the box's chief-of-staff `cos_sync.sh` (its per-space line)
+Entry points: gitsync.sync_repo, gitsync.main and the gitsync subprocess CLI.
 
 Promise: the words say the cause (offline / denied|access|auth / conflict),
 and nothing says success (clean, synced, PUSHED, exit 0).
@@ -31,7 +27,6 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parents[1]
-COS_SYNC = LIB.parent / "modules" / "chief-of-staff" / "server" / "lib" / "cos_sync.sh"
 STDERR = {
     "offline": "ssh: connect to host example.invalid port 22: Operation timed out",
     "denied": "git@example.invalid: Permission denied (publickey).",
@@ -48,6 +43,8 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 def space(tmp_path, monkeypatch, request):
     cause = request.param
     monkeypatch.setenv("DATACORE_ACTOR", "tester")
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("DATACORE_ALERT_COMMAND", "true")
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     origin = tmp_path / "origin.git"
@@ -74,11 +71,19 @@ def space(tmp_path, monkeypatch, request):
         _git(other, "commit", "-qam", "elsewhere")
         assert _git(other, "push", "-q", "origin", "main").returncode == 0
         (sp / "note.md").write_text("one\nTWO here\nthree\n")
+        # A committed code conflict is genuinely unresolved; knowledge sync
+        # can preserve both versions of a note and legitimately succeed.
+        assert _git(sp, "commit", "-qam", "local conflicting code").returncode == 0
+        (root / ".datacore/registry/repositories.yaml").write_text(
+            "repositories:\n  9-fixture: {category: code}\n")
     else:
-        stub = tmp_path / "ssh-stub"
-        stub.write_text(f"#!/bin/sh\necho '{STDERR[cause]}' >&2\nexit 255\n")
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        stub = bindir / "ssh"
+        stub.write_text(f"#!/bin/sh\necho called >> '{tmp_path / 'ssh-called'}'\n"
+                        f"echo '{STDERR[cause]}' >&2\nexit 255\n")
         stub.chmod(0o755)
-        monkeypatch.setenv("GIT_SSH_COMMAND", str(stub))
+        monkeypatch.setenv("PATH", str(bindir) + ":" + os.environ["PATH"])
         _git(sp, "remote", "set-url", "origin", "git@example.invalid:owner/9-fixture.git")
         (sp / "work.md").write_text("local work to send\n")
     return cause, root, sp, tmp_path
@@ -94,37 +99,34 @@ def _check(entry: str, cause: str, words: str, failed: bool) -> None:
 
 
 @pytest.mark.parametrize("space", CAUSES, indirect=True)
-def test_converge_names_the_cause(space, capsys):
-    import ledger_transport as lt
+def test_repository_sync_names_the_cause(space):
+    import gitsync
     cause, root, sp, _ = space
-    outcome = lt.sync_repo(sp, root=root)
-    printed = capsys.readouterr().out
-    _check("converge", cause, printed, outcome != "clean")
+    outcome = gitsync.sync_repo(sp, "code" if cause == "conflict" else "knowledge")
+    if cause != "conflict":
+        assert (root.parent / "ssh-called").is_file(), "network refusal fixture was not exercised"
+    words = outcome["state"] + ": " + outcome["why"]
+    _check("repository", cause, words, outcome["state"] not in gitsync.CALM)
 
 
 @pytest.mark.parametrize("space", CAUSES, indirect=True)
-def test_fleet_sync_names_the_cause(space, monkeypatch, capsys):
-    import git_fleet_sync
+def test_fleet_sync_names_the_cause(space, capsys):
+    import gitsync
     cause, root, sp, _ = space
-    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(root), "--execute", "--pull"])
-    code = git_fleet_sync.main()
-    out = capsys.readouterr().out
-    _check("git_fleet_sync", cause, out, code != 0)
+    code = gitsync.main(["run", "--root", str(root)])
+    if cause != "conflict":
+        assert (root.parent / "ssh-called").is_file(), "network refusal fixture was not exercised"
+    _check("fleet", cause, capsys.readouterr().out, code != 0)
 
 
 @pytest.mark.parametrize("space", CAUSES, indirect=True)
-def test_cos_sync_names_the_cause(space):
+def test_sync_cli_names_the_cause(space):
     cause, root, sp, tmp = space
-    lib = root / ".datacore" / "lib"
-    lib.mkdir(parents=True, exist_ok=True)
-    os.symlink(LIB / "ledger_transport.py", lib / "ledger_transport.py")
-    (lib / "cos_alert.sh").write_text("#!/bin/sh\necho \"ALERT $*\"\n")
-    (lib / "cos_alert.sh").chmod(0o755)
-    home = tmp / "home"
-    (home / ".datacore" / "cos").mkdir(parents=True)
-    env = {**os.environ, "HOME": str(home), "DATACORE_HOME": str(root), "DATACORE_ROOT": str(root),
-           "PATH": f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}",
-           "GIT_CONFIG_GLOBAL": "/dev/null"}
-    r = subprocess.run(["bash", str(COS_SYNC)], env=env, capture_output=True, text=True, timeout=60)
-    line = next((l for l in r.stdout.splitlines() if "9-fixture" in l), "")
-    _check("cos_sync", cause, line, bool(line) and "synced clean" not in line)
+    env = {**os.environ, "DATACORE_STATE": str(tmp / "state"),
+           "DATACORE_ALERT_COMMAND": "true", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    r = subprocess.run([sys.executable, str(LIB / "gitsync.py"), "run", "--root", str(root)],
+                       env=env, capture_output=True, text=True, timeout=60)
+    if cause != "conflict":
+        assert (tmp / "ssh-called").is_file(), "network refusal fixture was not exercised"
+    line = next((line for line in r.stdout.splitlines() if "9-fixture" in line), "")
+    _check("cli", cause, line, bool(line) and r.returncode != 0)

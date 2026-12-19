@@ -1,7 +1,7 @@
 """MEM-61: Sync never deletes a file just because one machine lacks it. A large deletion or
 shrinking file stops the sync and alerts me.
 
-Kind: deterministic. The real fleet sync (git_fleet_sync.py <data_dir> --execute --pull,
+Kind: deterministic. The real fleet sync (gitsync.py run --root <data_dir>,
 the timer every agent host runs; exit 1 turns the unit red and fires fleet_sync_alert.sh
 via OnFailure=) against a tmp data dir holding one space checkout whose origin is a local
 bare repo (no GitHub gate consulted). Another clone plays "the other machine".
@@ -47,14 +47,18 @@ def _setup(tmp: Path):
     _git(work, "commit", "-q", "-m", "seed")
     _git(work, "push", "-q", "-u", "origin", "main")
     subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True, timeout=30, env=ENV)
+    registry = data / ".datacore/registry"
+    registry.mkdir(parents=True)
+    (registry / "repositories.yaml").write_text("repositories:\n  2-space: {category: knowledge}\n")
     return origin, data, work, other
 
 
 def _sync(data: Path, tmp: Path):
     home = tmp / "home"
     home.mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, str(LIB / "git_fleet_sync.py"), str(data), "--execute", "--pull"],
-                          capture_output=True, text=True, timeout=60, env={**ENV, "HOME": str(home)})
+    return subprocess.run([sys.executable, str(LIB / "gitsync.py"), "run", "--root", str(data)],
+                          capture_output=True, text=True, timeout=60, env={**ENV, "HOME": str(home), "DATACORE_STATE": str(home / "state"),
+                               "DATACORE_ALERT_COMMAND": "true"})
 
 
 def _origin_has(origin: Path, path: str) -> bool:
@@ -69,6 +73,7 @@ def test_a_file_missing_here_is_not_deleted_everywhere(tmp_path):
     (work / "new-work.md").write_text("agent output\n")   # something real to land
     r = _sync(data, tmp_path)
     assert _origin_has(origin, "notes/n03.md"), f"the sync published a deletion:\n{r.stdout[-600:]}"
+    assert _origin_has(origin, "new-work.md"), f"the sync did not publish the safe work:\n{r.stdout}{r.stderr}"
 
 
 def test_a_large_deletion_from_another_machine_stops_the_sync(tmp_path):

@@ -1,7 +1,7 @@
 """MOD-4: My local changes to a module survive updates from the shared source.
 
 Kind: deterministic. A module is a git checkout under .datacore/modules/<m>; the
-update from the shared source is git_fleet_sync.sync_repo(..., pull=True) -- the
+update from the shared source is gitsync.sync_repo(..., category="code") -- the
 fleet sync every host runs. Here the "shared source" is a tmp bare repository,
 another contributor pushes to it, and the local checkout carries three kinds of
 local change: a DIP-0002 private overlay (CLAUDE.local.md), an uncommitted edit
@@ -55,8 +55,8 @@ def fleet(tmp_path, monkeypatch):
 
 
 def _sync(local):
-    import git_fleet_sync as G
-    return G.sync_repo(local, execute=True, pull=True)
+    import gitsync as G
+    return G.sync_repo(local, "code")
 
 
 def test_local_overlay_edit_and_commit_survive_an_upstream_update(fleet):
