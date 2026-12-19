@@ -16,6 +16,21 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
+from .storage import NonceStore
+
+__all__ = [
+    "CapabilityClaims",
+    "CapabilityError",
+    "NonceRegistry",
+    "NonceStore",
+    "generate_ed25519_keypair",
+    "hash_action",
+    "sign_ed25519",
+    "sign_hmac",
+    "verify_ed25519",
+    "verify_hmac",
+]
+
 
 class CapabilityError(ValueError):
     """Raised whenever a capability token is malformed, expired, replayed, or forged."""
@@ -46,6 +61,7 @@ class NonceRegistry:
     """Durable single-use nonce registry preventing token replay across restarts."""
 
     db_path: Path | str | None = None
+    store: NonceStore | None = None
     _seen: set[str] = field(default_factory=set)
 
     def _consume_durable(self, path: Path, nonce: str) -> None:
@@ -68,6 +84,14 @@ class NonceRegistry:
             raise CapabilityError(f"durable nonce store error: {exc}") from exc
 
     def consume(self, nonce: str) -> None:
+        if self.store is not None:
+            try:
+                self.store.consume(nonce)
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                raise CapabilityError(f"nonce store error: {exc}") from exc
+            return
         if self.db_path is not None and str(self.db_path) == ":memory:":
             if nonce in self._seen:
                 raise CapabilityError(f"capability nonce already consumed: {nonce}")
@@ -135,7 +159,7 @@ def _check_claims(
     expected_action: str,
     expected_scope: str,
     now: float | None,
-    nonces: NonceRegistry | None,
+    nonces: NonceStore | None,
 ) -> CapabilityClaims:
     claims = _decode_claims(payload)
     ts = time.time() if now is None else now
@@ -146,7 +170,12 @@ def _check_claims(
     if not hmac.compare_digest(claims.action_hash, hash_action(expected_action)):
         raise CapabilityError("action hash mismatch (TOCTOU)")
     if nonces is not None:
-        nonces.consume(claims.nonce)
+        try:
+            nonces.consume(claims.nonce)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError(f"nonce store error: {exc}") from exc
     return claims
 
 
@@ -170,7 +199,7 @@ def verify_ed25519(
     expected_action: str,
     expected_scope: str,
     now: float | None = None,
-    nonces: NonceRegistry | None = None,
+    nonces: NonceStore | None = None,
 ) -> CapabilityClaims:
     payload, sig = _unpack(token, "ed25519")
     try:
@@ -201,7 +230,7 @@ def verify_hmac(
     expected_action: str,
     expected_scope: str,
     now: float | None = None,
-    nonces: NonceRegistry | None = None,
+    nonces: NonceStore | None = None,
 ) -> CapabilityClaims:
     payload, sig = _unpack(token, "hs256")
     expected_sig = hmac.new(key, payload, hashlib.sha256).digest()

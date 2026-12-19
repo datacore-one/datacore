@@ -1,0 +1,112 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datacore-core"
+version = "3.0.0"
+description = "Datacore 3.0 core primitives: event-sourced ledger, policy engine, capability tokens, fenced publication, sync, and algorithms"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML>=6.0",
+    "cryptography>=42.0",
+    "python-dateutil>=2.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+datacore-ledger = "taskledger:main"
+datacore-taskrun = "taskrun:main"
+datacore-publish = "result_publish:main"
+datacore-sync = "gitsync:main"
+datacore-jobcheck = "jobcheck:main"
+
+[tool.setuptools]
+package-dir = { "" = ".datacore/lib" }
+py-modules = [
+    "actor_identity",
+    "approvals_policy",
+    "cadence_liveness",
+    "claim_backoff",
+    "config_plane",
+    "credential_access",
+    "credential_store",
+    "creds",
+    "cross_model_audit",
+    "date_utils",
+    "delegation",
+    "delegation_guards",
+    "delegation_requirements",
+    "egress_scan",
+    "env_utils",
+    "execution_controls",
+    "file_utils",
+    "gitsync",
+    "intent_sources",
+    "intent_tasks",
+    "job_attestations",
+    "job_verify",
+    "job_verify_alert_filter",
+    "jobcheck",
+    "jobcheck_compare",
+    "journal_store",
+    "ledger_project_org",
+    "ledger_recover",
+    "module_manifest",
+    "ops_markers",
+    "org_literal",
+    "org_readonly",
+    "org_space",
+    "org_transaction",
+    "org_union_merge",
+    "org_view_reconcile",
+    "org_workspace_adapter",
+    "owner_controls",
+    "preserved_yaml",
+    "principals_check",
+    "priority_score",
+    "promise_evals",
+    "promise_gate",
+    "relay_client",
+    "reliability_scoreboard",
+    "result_publish",
+    "roster",
+    "safe_move",
+    "secret_http",
+    "space_catalog",
+    "spaces",
+    "tag_utils",
+    "taskledger",
+    "taskrun",
+    "taskrun_agent",
+    "taskrun_guards",
+    "tg_format",
+    "tool_containment",
+    "tool_policy",
+    "yaml_safety",
+]
+
+[tool.setuptools.packages.find]
+where = [".datacore/lib"]
+include = [
+    "algos*",
+    "briefing*",
+    "datacore*",
+    "detectors*",
+    "executors*",
+    "harness*",
+    "jobs*",
+    "policy*",
+    "sync*",
+]
+exclude = [
+    "tests*",
+    "hermes_runtime*",
+]
