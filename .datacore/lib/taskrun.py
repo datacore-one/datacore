@@ -653,6 +653,59 @@ def check(space, command, timeout):
     return p.returncode == 0, lines[-1][:300] if lines else f"exit {p.returncode}"
 
 
+def _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout):
+    """Verify claimed task eligibility and acquire a time-bounded publication lease."""
+    import result_publish
+
+    now_ = L.state_of(space)[0][tid]
+    if now_["holder"] != writer:
+        return None, "taken"
+    if not (is_mine(now_, agent, overnight) and free({**now_, "holder": None}, today)):
+        led.release(tid)
+        return None, "taken"
+    if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")) or fixes_itself(now_, agent):
+        led.release(tid)
+        return None, "refused"
+    lease = result_publish.LeaseAuthority(space).acquire(tid, holder=writer, ttl=max(float(timeout), 60.0))
+    if lease is None:
+        led.release(tid)
+        return None, "taken"
+    return lease, None
+
+
+def _publish_result(space, task, lease, output):
+    """Publish saved task result at the storage boundary under the worker's fencing token."""
+    import result_publish
+
+    auth = result_publish.LeaseAuthority(space)
+    dest = prop(task, "result_path") or auth.default_result_path(task["id"])
+    return auth.publish_text(
+        task["id"], dest, str(output), holder=lease.holder, fencing_token=lease.fencing_token
+    )
+
+
+def _finish_task(space, task, led, tid, lease, output, timeout, out, hold):
+    """Run acceptance check, publish result under fencing lease, and update ledger."""
+    import result_publish
+
+    passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")
+    if passed:
+        try:
+            out["result_path"] = str(_publish_result(space, task, lease, output))
+        except result_publish.FencedPublishError as err:
+            return hold(f"publication lease fenced: {err.reason}"), False
+        led.set(tid, state="REVIEW", attempt=None)
+        led.release(tid)
+        return {**out, "outcome": "review"}, False
+    failures = int(task.get("failures") or 0) + 1
+    fields = {"attempt": None, "failures": failures}
+    if failures >= MAX_FAILURES:
+        fields.update(state="WAITING", waiting_for=f"a person: the check failed {failures} times ({why})")
+    led.set(tid, **fields)
+    led.release(tid)
+    return {**out, "outcome": "failed", "why": why}, False
+
+
 def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped, before_claim, today,
         overnight=True):
     """Run one task. Returns (what happened, stop the run?). Ownership and the cap-table refusal are read again
@@ -662,26 +715,22 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if before_claim:
         before_claim(space)
     led.claim(tid)
-    now_ = L.state_of(space)[0][tid]
-    if now_["holder"] != writer:
-        return {**out, "outcome": "taken"}, False
-    if not (is_mine(now_, agent, overnight) and free({**now_, "holder": None}, today)):  # changed since the query
-        led.release(tid)
-        return {**out, "outcome": "taken"}, False
-    if human_only_reason(str(now_.get("title")), str(now_.get("body") or "")):  # renamed into cap-table work
-        led.release(tid)
-        return {**out, "outcome": "refused"}, False
-    if fixes_itself(now_, agent):  # reassigned or re-keyed since the query: an agent does not fix itself
-        led.release(tid)
-        return {**out, "outcome": "refused"}, False
+    lease, rejected = _claim_and_lease(space, led, tid, writer, agent, today, overnight, timeout)
+    if rejected is not None:
+        return {**out, "outcome": rejected}, False
+    out["fencing_token"] = lease.fencing_token
     plan_only = not approved(L.load(space)[0], tid, is_person, agent, writer)
     token = guard(space)
     if token:
         token.update(writer=writer, is_person=is_person, same_agent=same_agent)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
+    lease_ctx = {"holder": lease.holder, "fencing_token": lease.fencing_token, "expires_at": lease.expires_at}
     try:
         with marked(f"{run_id}/{tid}") as left:
-            outcome, output = execute({**L.state_of(space)[0][tid], "space": str(space)}, plan_only, timeout)
+            outcome, output = execute(
+                {**L.state_of(space)[0][tid], "space": str(space), "publication_lease": lease_ctx},
+                plan_only, timeout,
+            )
     except Exception as err:  # the process died, the executor raised: effects may have happened
         outcome, output = "unknown", f"{type(err).__name__}: {err}"
     if left:
@@ -707,18 +756,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
                                if task.get("series") else ""))
         led.release(tid)
         return {**out, "outcome": "plan"}, False
-    passed, why = check(space, task["check"], timeout) if task.get("check") else (True, "")  # none: a person confirms
-    if passed:
-        led.set(tid, state="REVIEW", attempt=None)
-        led.release(tid)
-        return {**out, "outcome": "review"}, False
-    failures = int(task.get("failures") or 0) + 1
-    fields = {"attempt": None, "failures": failures}
-    if failures >= MAX_FAILURES:
-        fields.update(state="WAITING", waiting_for=f"a person: the check failed {failures} times ({why})")
-    led.set(tid, **fields)
-    led.release(tid)
-    return {**out, "outcome": "failed", "why": why}, False
+    return _finish_task(space, task, led, tid, lease, output, timeout, out, hold)
 
 
 def release_left_over(space, writer, rec):
