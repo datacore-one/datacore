@@ -57,8 +57,11 @@ fi
 # host of ours written here (INS-3). Empty: relay delivery reports undelivered.
 [ -n "$RELAY_HOST" ] || RELAY_HOST="$("$PY_BIN" "$RUNNER/.datacore/lib/jobs/manifest.py" role-ssh always_on 2>/dev/null | head -1)"
 
+PENDING="$(mktemp -t jobcheck-pending.XXXXXX)"
+trap 'rm -f "$PENDING"' EXIT
+
 OUT="$(DATACORE_V2=1 DATACORE_ROOT="${DATACORE_ROOT:-$HOME/Data}" \
-  "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" run "${ARGS[@]}" --alert log 2>&1)"
+  "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" run "${ARGS[@]}" --alert log --pending-alerts "$PENDING" 2>&1)"
 RC=$?
 
 { printf '=== %s ===\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; printf '%s\n' "$OUT"; } >> "$LOG"
@@ -133,6 +136,9 @@ if [ "$RC" -ne 0 ] && [ -n "$OUT" ]; then
       --more "$LOG on $(hostname -s)" 2>/dev/null)"
     [ -n "$FMT" ] && MSG="$FMT"
     if _deliver "$MSG"; then
+      if [ -s "$PENDING" ]; then
+        "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" ack-alerts "$PENDING" >/dev/null 2>&1 || true
+      fi
       printf '%s\n' "$MSG" | "$PY_BIN" "$RUNNER/.datacore/lib/tg_format.py" --sent job_verify_notify \
         >/dev/null 2>&1 || true
     fi

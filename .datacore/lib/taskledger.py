@@ -42,15 +42,24 @@ ENVELOPE_FIELDS = frozenset({"writer", "instance_id", "n", "prev", "lc", "at", "
 _SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
 
 
-def _validated_extra(extra) -> dict:
+def _check_principal_match(out: dict, writer: str | None) -> None:
+    if "principal_id" in out and writer:
+        actor = writer.split("@", 1)[0]
+        if out["principal_id"] != actor:
+            raise ValueError(f"principal_id {out['principal_id']!r} must match writer actor {actor!r}")
+
+
+def _validated_extra(extra, writer=None) -> dict:
     if extra is None:
         return {}
     if not isinstance(extra, dict):
         raise ValueError(f"event extra must be a mapping, not {type(extra).__name__}")
-    bad = sorted(repr(k) if not isinstance(k, str) else k for k in extra if not isinstance(k, str) or k not in EXTRA_COMMAND_FIELDS)
+    bad = sorted(str(k) for k in extra if not isinstance(k, str) or k not in EXTRA_COMMAND_FIELDS)
     if bad:
         raise ValueError(f"event extra contains forbidden keys: {', '.join(bad)}")
-    return {k: v for k, v in extra.items() if v is not None}
+    out = {k: v for k, v in extra.items() if v is not None}
+    _check_principal_match(out, writer)
+    return out
 
 
 def _resolve_principal_id(event: dict) -> str | None:
@@ -160,6 +169,9 @@ def _validate_event(e, writer, need, prev, i):
         return f"{writer} line {i}: missing fields", False
     if e["writer"] != writer:
         return f"{writer} line {i}: written by {e['writer']}", False
+    raw_pid = e.get("principal_id")
+    if raw_pid is not None and raw_pid != writer.split("@", 1)[0]:
+        return f"{writer} line {i}: principal_id {raw_pid!r} disagrees with writer {writer!r}", False
     if not isinstance(e.get("data") or {}, dict):
         return f"{writer} line {i}: data is not a mapping", False
     if e["prev"] != prev:
@@ -657,7 +669,7 @@ class Ledger:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
-        extra_fields = _validated_extra(extra)
+        extra_fields = _validated_extra(extra, writer=self.writer)
         _check_ledger_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         text = self._clean_text()
@@ -792,13 +804,14 @@ def reappend(repo, writer, base, mine):
     """Write `base` as the writer's file, then re-append the events of `mine`
     that are not in it, with new n, prev and lc. Nothing the writer wrote is lost."""
     led = Ledger(repo, writer)
-    led.path.parent.mkdir(parents=True, exist_ok=True)
-    led.path.write_text(base or "")
-    known = {e["id"] for e in parse(base or "", writer)[0]}
-    lost = [e for e in parse(mine or "", writer)[0] if e["id"] not in known]
-    for e in lost:
-        led.append(e["type"], e["task"], e["data"], event_id=e["id"], extra=_command_extra(e) or None)
-    return len(lost)
+    led._prepare_write()
+    with _locked(led.repo / DIR):
+        led.path.write_text(base or "")
+        known = {e["id"] for e in parse(base or "", writer)[0]}
+        lost = [e for e in parse(mine or "", writer)[0] if e["id"] not in known]
+        for e in lost:
+            led._append_unlocked(e["type"], e["task"], e["data"], event_id=e["id"], extra=_command_extra(e) or None)
+        return len(lost)
 
 
 OUTSIDE_MAIN_OK_PREFIXES = (DIR + "/", "log/")

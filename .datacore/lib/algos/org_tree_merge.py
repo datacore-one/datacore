@@ -286,33 +286,6 @@ def _parent_map(nodes: dict[str, OrgNode]) -> dict[str, str | None]:
     return parents
 
 
-def _subtree_end(order: list[str], start: int, stars_of: dict[str, int]) -> int:
-    level = stars_of.get(order[start], 1)
-    end = start + 1
-    while end < len(order) and stars_of.get(order[end], 1) > level:
-        end += 1
-    return end
-
-
-def _relocate_node(order: list[str], nid: str, target_parent: str | None, stars_of: dict[str, int]) -> None:
-    if nid not in order:
-        return
-    start = order.index(nid)
-    end = _subtree_end(order, start, stars_of)
-    subtree = order[start:end]
-    if target_parent in subtree:
-        return
-    del order[start:end]
-    if target_parent is None:
-        order.extend(subtree)
-        return
-    if target_parent in order:
-        p_end = _subtree_end(order, order.index(target_parent), stars_of)
-        order[p_end:p_end] = subtree
-    else:
-        order[start:start] = subtree
-
-
 def _resolve_parent(
     nid: str, bp: str | None, op: str | None, tp: str | None, conflicts: list[MergeConflict]
 ) -> tuple[bool, str | None]:
@@ -337,29 +310,101 @@ def _has_parent_cycle(nid: str, parents: dict[str, str | None]) -> bool:
     return False
 
 
-def _collect_parent_moves(
+def _nearest_surviving(pid: str | None, fallback: dict[str, str | None], surviving: set[str]) -> str | None:
+    seen: set[str] = set()
+    cur = pid
+    while cur is not None and cur not in surviving:
+        if cur in seen:
+            return None
+        seen.add(cur)
+        cur = fallback.get(cur)
+    return cur
+
+
+def _resolve_node_parent(
+    nid: str,
+    common: set[str],
+    b_par: dict[str, str | None],
+    o_par: dict[str, str | None],
+    t_par: dict[str, str | None],
+    surviving: set[str],
+    conflicts: list[MergeConflict],
+) -> tuple[str | None, bool]:
+    if nid not in common:
+        raw_p = o_par.get(nid, t_par.get(nid))
+        return (raw_p if raw_p in surviving else None), False
+    moved, target = _resolve_parent(nid, b_par[nid], o_par[nid], t_par[nid], conflicts)
+    if not moved:
+        return _nearest_surviving(b_par[nid], b_par, surviving), False
+    if target is not None and target not in surviving:
+        conflicts.append(MergeConflict(nid, "parent", b_par[nid] or "", o_par[nid] or "", t_par[nid] or ""))
+        return _nearest_surviving(b_par[nid], b_par, surviving), False
+    return target, True
+
+
+def _resolve_forest(
     order: list[str],
     b_par: dict[str, str | None],
     o_par: dict[str, str | None],
     t_par: dict[str, str | None],
     conflicts: list[MergeConflict],
-) -> tuple[dict[str, str | None], list[tuple[str, str | None]]]:
+) -> tuple[dict[str, str | None], set[str]]:
     surviving = set(order)
     common = set(b_par) & set(o_par) & set(t_par)
-    desired: dict[str, str | None] = {nid: b_par.get(nid) for nid in order}
-    moves: list[tuple[str, str | None]] = []
+    desired: dict[str, str | None] = {}
+    moves: list[str] = []
     for nid in order:
-        if nid not in common:
-            continue
-        moved, target = _resolve_parent(nid, b_par[nid], o_par[nid], t_par[nid], conflicts)
-        if not moved:
-            continue
-        if target is not None and target not in surviving:
+        parent, moved = _resolve_node_parent(nid, common, b_par, o_par, t_par, surviving, conflicts)
+        desired[nid] = parent
+        if moved:
+            moves.append(nid)
+    moved_ids: set[str] = set()
+    for nid in moves:
+        if _has_parent_cycle(nid, desired):
             conflicts.append(MergeConflict(nid, "parent", b_par[nid] or "", o_par[nid] or "", t_par[nid] or ""))
-            continue
-        desired[nid] = target
-        moves.append((nid, target))
-    return desired, moves
+            desired[nid] = _nearest_surviving(b_par[nid], b_par, surviving)
+        else:
+            moved_ids.add(nid)
+    return desired, moved_ids
+
+
+def _reconstruct_order(
+    order: list[str],
+    desired: dict[str, str | None],
+    moved_ids: set[str],
+    stars_of: dict[str, int],
+) -> list[str]:
+    """Preorder DFS over the resolved parent forest, preserving sibling order."""
+    children: dict[str | None, list[str]] = {None: []}
+    for nid in order:
+        children[nid] = []
+    for nid in order:
+        if nid not in moved_ids:
+            children[desired.get(nid)].append(nid)
+    for nid in order:
+        if nid in moved_ids:
+            children[desired.get(nid)].append(nid)
+    # Roots with higher star counts must precede lower-level roots so Org parsing
+    # does not nest a higher-level root under a preceding lower-level root.
+    if len(children[None]) > 1:
+        children[None].sort(key=lambda nid: -stars_of.get(nid, 1))
+    out: list[str] = []
+    visited: set[str] = set()
+
+    def _visit(parent: str | None) -> None:
+        for child in children[parent]:
+            if child in visited:
+                continue
+            visited.add(child)
+            out.append(child)
+            _visit(child)
+
+    _visit(None)
+    for nid in order:
+        if nid not in visited:
+            visited.add(nid)
+            out.append(nid)
+    return out
 
 
 def _apply_parent_moves(
@@ -370,14 +415,9 @@ def _apply_parent_moves(
     stars_of: dict[str, int],
     conflicts: list[MergeConflict],
 ) -> None:
-    """Honor one-sided parent moves; report conflicting, cyclic, or deleted-parent moves."""
-    desired, moves = _collect_parent_moves(order, b_par, o_par, t_par, conflicts)
-    for nid, target in moves:
-        if _has_parent_cycle(nid, desired):
-            conflicts.append(MergeConflict(nid, "parent", b_par[nid] or "", o_par[nid] or "", t_par[nid] or ""))
-            desired[nid] = b_par[nid]
-            continue
-        _relocate_node(order, nid, target, stars_of)
+    """Reconstruct linear Org order from the resolved 3-way parent forest."""
+    desired, moved_ids = _resolve_forest(order, b_par, o_par, t_par, conflicts)
+    order[:] = _reconstruct_order(order, desired, moved_ids, stars_of)
 
 
 def _merge_order(base_ids: list[str], ours_ids: list[str], theirs_ids: list[str]) -> list[str]:
