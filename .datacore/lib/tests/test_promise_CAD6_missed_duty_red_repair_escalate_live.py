@@ -19,7 +19,8 @@ def test_red_duty_is_repaired_before_owner_is_paged(tmp_path, escalation):
         "name: venture\nstage: growth\nnightshift: {enabled: true}\nroles:\n  cio:\n    agent: miles\n    cadences: {daily: [geo-research]}\n"
     )
     i.py(
-        """import sys
+        """import sys,os
+os.environ['DATACORE_ACTOR']='miles'
 from datetime import datetime,timedelta,timezone
 import taskledger as L
 L.Log(sys.argv[1],'miles@fixture',clock=lambda:(datetime.now(timezone.utc)-timedelta(days=3)).isoformat()).write(
@@ -36,7 +37,10 @@ L.Log(sys.argv[1],'miles@fixture',clock=lambda:(datetime.now(timezone.utc)-timed
     i.command("recheck")
     assert not i.alerts(), i.alerts()
     if escalation == "24-hours":
-        i.prior_night()
+        old = i.sweep_state()
+        old["swept_at"] = time.time() - 24.01 * 3600
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        (i.home / ".datacore/state/morning-repair" / f"{yesterday}.json").write_text(json.dumps(old))
     else:
         i.ledger(
             i.space,
@@ -63,7 +67,9 @@ def test_owner_escalation_uses_elapsed_hours_not_only_yesterdays_filename(tmp_pa
 @pytest.mark.parametrize('hours,expected',[(29.99,'green'),(30.01,'red')])
 def test_scheduled_cadence_window_boundary_uses_actual_registration(tmp_path,hours,expected):
     i=RepairInstall(tmp_path); space=i.repo('5-venture')
-    result=i.py("""from pathlib import Path
+    result=i.py("""import os
+os.environ['DATACORE_ACTOR']='miles'
+from pathlib import Path
 from datetime import datetime,timedelta,timezone
 import sys,json,taskledger as L,cadence_liveness as C
 s=Path(sys.argv[1]); at=(datetime.now(timezone.utc)-timedelta(hours=float(sys.argv[2]))).isoformat()
