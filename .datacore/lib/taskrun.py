@@ -43,7 +43,6 @@ from delegation_requirements import human_only_reason
 OPEN = ("TODO", "NEXT")
 PRIORITY = {"A": 0, "B": 1, "C": 2}
 MAX_FAILURES = 3
-OUTSIDE_MAIN_OK = (L.DIR + "/", "log/")
 # What the work is. A change to any of these by someone who is not a person voids an earlier approval.
 CONTENT = {"title", "body", "check", "properties", "tags", "priority", "scheduled", "deadline", "parent",
            "repeat", "surface", "done_when", "boundary", "context", "key_files"}
@@ -799,10 +798,48 @@ def print_view(space, agent, today, overnight=True):
     text = L.render({t["id"]: t for t in query(state, agent, today)},
                     header=f"# The overnight queue for {agent}: open AI tasks assigned to it. Not edited by hand.")
     path = Path(space) / "org" / "nightshift.org"
+    if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".nightshift.org.{os.getpid()}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
+
+
+def _space_bucket_activity(rec, where, here, ids) -> bool:
+    if any(t.get("space") == here for t in rec["tasks"]):
+        return True
+    for bucket in ("adopted", "plan_only", "refused", "deferred"):
+        if any(where.get(i) == here for i in rec[bucket]):
+            return True
+    return any(i in ids or where.get(i) == here for i in rec["released"])
+
+
+def _space_has_activity(rec, where, here, ids, problems) -> bool:
+    flags = (rec["stopped"], here in rec["sat_out"], here in rec["not_synced"], problems)
+    return any(flags) or _space_bucket_activity(rec, where, here, ids)
+
+
+def _space_run_payload(rec, where, here, ids, problems) -> dict:
+    buckets = {k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused", "deferred")}
+    return {
+        "run": rec["run"], "started": rec["started"], "finished": rec["finished"], "stopped": rec["stopped"],
+        "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
+        "not_synced": here in rec["not_synced"], "problems": problems,
+        "tasks": [t for t in rec["tasks"] if t.get("space") == here],
+        **buckets,
+        "released": [i for i in rec["released"] if i in ids or where.get(i) == here],
+    }
+
+
+def _write_space_record(space, writer, rec, where) -> None:
+    here = str(space)
+    try:
+        problems, ids = (L.state_of(space)[1], set(L.state_of(space)[0])) if space.exists() else ([], set())
+    except Exception as err:
+        problems, ids = [f"{type(err).__name__}: {err}"], set()
+    if _space_has_activity(rec, where, here, ids, problems):
+        L.Log(space, writer).write("run", _space_run_payload(rec, where, here, ids, problems))
 
 
 def one_locked(space, *args, **kwargs):
@@ -882,20 +919,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
         if (str(rec["stopped"] or "").startswith(("paused by the owner", MORNING_BUSY)) and not rec["tasks"]
                 and not rec["adopted"] and not rec["released"]):
             return  # a paused pod's run did nothing: no record to commit every 15 minutes (review of PR 508)
-        for space in spaces:  # one record per space, for its own tasks (owner, 3 December); written even on a crash
-            here, exists = str(space), space.exists()
-            try:
-                problems, ids = (L.state_of(space)[1], set(L.state_of(space)[0])) if exists else ([], set())
-            except Exception as err:
-                problems, ids = [f"{type(err).__name__}: {err}"], set()
-            L.Log(space, writer).write("run", {
-                **{k: rec[k] for k in ("run", "started", "finished", "stopped")},
-                "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
-                "not_synced": here in rec["not_synced"], "problems": problems,
-                "tasks": [t for t in rec["tasks"] if t.get("space") == here],
-                "deferred": list(rec["deferred"]),
-                **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
-                "released": [i for i in rec["released"] if i in ids]})
+        for space in spaces:  # one record per active space (SYN-12); no empty bookkeeping on idle spaces
+            _write_space_record(space, writer, rec, where)
 
     why = paused(agent)
     if not why:
@@ -935,7 +960,9 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 if why:
                     rec["stopped"] = why
                 for space in live:
+                    before_rel = len(rec["released"])
                     release_left_over(space, writer, rec)
+                    where.update({tid: str(space) for tid in rec["released"][before_rel:]})
                     if not rec["stopped"]:
                         refused = []
                         taskrun_guards.bounce_missing_acceptance(
@@ -964,10 +991,13 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
                     picked = taskrun_guards.filter_by_lanes(picked, agent, writer, tags_of, rec, where)
                     batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
+                    where.update({t["id"]: str(sp) for sp, t in batch})
                     _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
                                timeout, guard, escaped, before_claim, today, overnight, online)
                 for space in live:
-                    print_view(space, agent, today, overnight)
+                    here = str(space)
+                    if (space / "org" / "nightshift.org").exists() or _space_has_activity(rec, where, here, set(), []):
+                        print_view(space, agent, today, overnight)
             finally:
                 for space in live:
                     why = "held for a person" if space in dirty else safe_to_sync(space, online)

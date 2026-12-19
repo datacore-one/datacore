@@ -273,22 +273,21 @@ def test_escaped_finds_every_commit_made_during_a_task(tmp_path):
 
 
 def test_every_run_writes_one_record_per_space_even_an_empty_one(tmp_path):
-    """Owner, 3 December: each space's log holds the run record for its own tasks."""
+    """SYN-12: idle spaces write no empty bookkeeping record; active spaces get one summary record."""
     a, b = tmp_path / "a", tmp_path / "b"
     go([a, b], Stand())
     work(b, "Something in b")
     go([a, b], Stand())
     ra, rb = records(a), records(b)
-    assert len(ra) == 2 and len(rb) == 2
-    assert ra[1]["data"]["tasks"] == [] and [t["title"] for t in rb[1]["data"]["tasks"]] == ["Something in b"]
-    assert ra[1]["data"]["run"] == rb[1]["data"]["run"]  # one run, one id, a record in each space
-    assert ra[0]["writer"] == AGENT
+    assert len(ra) == 0 and len(rb) == 1
+    assert [t["title"] for t in rb[0]["data"]["tasks"]] == ["Something in b"]
+    assert rb[0]["writer"] == AGENT
 
 
 def test_a_space_that_sat_out_still_gets_its_record(tmp_path):
     good, bad = tmp_path / "good", tmp_path / "bad"
     go([good, bad], Stand(), sync=lambda space: space != bad)
-    assert records(bad)[0]["data"]["sat_out"] is True and records(good)[0]["data"]["sat_out"] is False
+    assert records(bad)[0]["data"]["sat_out"] is True and records(good) == []
 
 
 def test_each_task_gets_the_time_limit_and_no_host_switch_changes_the_rules(tmp_path, monkeypatch):
@@ -520,6 +519,7 @@ def test_a_repeating_task_comes_back_without_the_runs_bookkeeping(tmp_path):
 def test_the_run_record_is_committed_with_the_ledger(tmp_path):
     g = repo(tmp_path)
     work(tmp_path, "Logged")
+    L.commit_own(tmp_path, OWNER)
     go([tmp_path], Stand(), sync=lambda s: L.sync(s, AGENT, online=False)["problems"] == [])
     tracked = g("ls-files").stdout
     assert f"log/{AGENT}/" in tracked

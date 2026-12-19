@@ -27,6 +27,8 @@ NETWORK = ("could not resolve", "timed out", "connection refused", "network is",
            "hung up", "early eof", "rpc failed", "undefined error")
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
+if str(LIB) not in sys.path:
+    sys.path.append(str(LIB))
 MARKER = Path(".datacore") / "sync-phase"  # `gitsync` in a space (or the root, for code repositories); `manual`: by hand
 _HELD = threading.local()
 
@@ -268,6 +270,161 @@ def blob(repo, spec):
     return git(repo, "show", spec, data=b"").stdout
 
 
+def _last_tree_path(repo):
+    gd = out(repo, "rev-parse", "--path-format=absolute", "--git-dir")
+    return Path(gd) / "datacore-last-synced-tree" if gd else None
+
+
+def _read_last_tree(repo):
+    p = _last_tree_path(repo)
+    try:
+        return p.read_text(encoding="utf-8").strip() if p and p.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _save_last_tree(repo):
+    p = _last_tree_path(repo)
+    oid = tree_oid(repo)
+    if p is not None and oid:
+        with suppress(OSError):
+            p.write_text(oid + "\n", encoding="utf-8")
+
+
+def _conflict_side_text(val):
+    cleaned = " ".join(str(val or "").splitlines()).strip()
+    return cleaned[:80] if cleaned else "deleted"
+
+
+def _has_duplicate_ids(text: str) -> bool:
+    seen: set[str] = set()
+    in_props = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == ":PROPERTIES:":
+            in_props = True
+        elif s == ":END:":
+            in_props = False
+        elif in_props and s.startswith(":ID:"):
+            val = s[4:].strip()
+            if val in seen:
+                return True
+            if val:
+                seen.add(val)
+    return False
+
+
+def _org_entry(repo, rev, path) -> tuple[str | None, str | None, bytes | None]:
+    """Return (mode, oid, content) for a git tree entry, or (None, None, None) if absent."""
+    p = git(repo, "ls-tree", rev, "--", path)
+    if p.returncode != 0 or not p.stdout.strip():
+        return None, None, None
+    header = p.stdout.splitlines()[0].split("\t", 1)[0].split()
+    if len(header) < 3 or header[1] != "blob":
+        return None, None, None
+    return header[0], header[2], blob(repo, header[2])
+
+
+def _write_tree_updates(repo, tree, updates) -> str | None:
+    with tempfile.TemporaryDirectory() as tmp:
+        idx = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        if git(repo, "read-tree", tree, env=idx).returncode != 0:
+            return None
+        if git(repo, "update-index", "-z", "--index-info", data="".join(updates).encode(), env=idx).returncode != 0:
+            return None
+        wt = git(repo, "write-tree", env=idx)
+        return wt.stdout.strip() if wt.returncode == 0 and wt.stdout.strip() else None
+
+
+def _co_modified_org_files(repo, base, theirs):
+    if not base:
+        return []
+    ours_org = {p for p in names(repo, "diff", "--name-only", base, "HEAD") if p.endswith(".org") and Path(p).name != "inbox.org"}
+    theirs_org = {p for p in names(repo, "diff", "--name-only", base, theirs) if p.endswith(".org") and Path(p).name != "inbox.org"}
+    return sorted(ours_org & theirs_org)
+
+
+def _record_org_conflict(repo, path, how, o_oid, t_oid, theirs, file_task) -> str:
+    if how.startswith("kept this host's copy"):
+        short_t = out(repo, "rev-parse", "--short", theirs)
+        how = (f"the other side was dropped, this machine's copy kept; theirs is in history at "
+               f"{short_t}: check it and file a follow-up")
+    key = hashlib.sha256(f"{path}{o_oid}{t_oid}".encode()).hexdigest()[:12]
+    file_task(repo, f"Check the sync conflict settled in {Path(repo).name}/{path} ({how})", key)
+    return f"{path}: conflict settled ({how})"
+
+
+def _load_regular_org_blobs(repo, base, theirs, path):
+    _, _, b_blob = _org_entry(repo, base, path)
+    o_mode, o_oid, o_blob = _org_entry(repo, "HEAD", path)
+    t_mode, t_oid, t_blob = _org_entry(repo, theirs, path)
+    regular = ("100644", "100755")
+    if o_blob is None or t_blob is None or o_mode not in regular or t_mode not in regular:
+        return None
+    b_bytes = b_blob if b_blob is not None else b""
+    if any(b"\0" in x for x in (b_bytes, o_blob, t_blob)):
+        return None
+    return o_mode, o_oid, t_oid, b_bytes, o_blob, t_blob
+
+
+def _merge_one_org_blob(repo, base, theirs, path, file_task):
+    loaded = _load_regular_org_blobs(repo, base, theirs, path)
+    if loaded is None:
+        return "", "", "", False
+    o_mode, o_oid, t_oid, b_bytes, o_blob, t_blob = loaded
+    with suppress(ImportError, UnicodeDecodeError):
+        merged, how, person = _settle_org(repo, b_bytes, o_blob, t_blob, theirs_ref=theirs)
+        if person and file_task is None:
+            return "", "", "", True
+        ho = git(repo, "hash-object", "-w", "--stdin", data=merged)
+        sha = ho.stdout.decode().strip() if ho.returncode == 0 else ""
+        if not sha:
+            return "", "", "", False
+        note = _record_org_conflict(repo, path, how, o_oid, t_oid, theirs, file_task) if person else ""
+        return o_mode, sha, note, False
+    return "", "", "", False
+
+
+def _merge_org_into_tree(repo, base, theirs, tree, org_paths, file_task):
+    """Apply semantic Org AST merges for co-modified .org files even when line-based git merge succeeded (SYN-14)."""
+    notes, updates = [], []
+    for path in org_paths:
+        mode, sha, note, refused = _merge_one_org_blob(repo, base, theirs, path, file_task)
+        if refused:
+            return None, ["the update would conflict with local commits"]
+        if sha:
+            updates.append(f"{mode} {sha}\t{path}\0")
+        if note:
+            notes.append(note)
+    if not updates:
+        return tree, notes
+    new_tree = _write_tree_updates(repo, tree, updates)
+    return (new_tree, notes) if new_tree else (None, ["failed to update merged git tree for org files"])
+
+
+def _settle_org(repo, base, ours, theirs, theirs_ref="MERGE_HEAD"):
+    """3-way semantic Org AST merge via algos.org_tree_merge (SYN-14)."""
+    if str(LIB) not in sys.path:
+        sys.path.append(str(LIB))
+    from algos.org_tree_merge import merge_org_trees
+    o_txt, t_txt = ours.decode(), theirs.decode()
+    if _has_duplicate_ids(t_txt) or _has_duplicate_ids(o_txt):
+        return ours, "kept this host's copy", True
+    merged_text, conflicts = merge_org_trees(base.decode(), o_txt, t_txt)
+    if not conflicts:
+        return merged_text.encode(), "merged org tree by :ID:", False
+    details = "; ".join(
+        f"{c.node_id}.{c.field}: ours={_conflict_side_text(c.ours)!r} vs theirs={_conflict_side_text(c.theirs)!r}"
+        for c in conflicts[:3]
+    )
+    refs = f" [ours={out(repo, 'rev-parse', 'HEAD')} theirs={out(repo, 'rev-parse', theirs_ref)}]"
+    return merged_text.encode(), f"org merge conflict ({details}){refs}", True
+
+
+def _is_semantic_org(path: str, binary: bool) -> bool:
+    return not binary and path.endswith(".org") and Path(path).name != "inbox.org"
+
+
 def settle(repo, path, file_task):
     """Settle one conflicted path in place (owner, 30 September): org by task id, text joined, the
     surviving edit where one side deleted, this machine's copy for a binary. One task when a person is needed."""
@@ -286,14 +443,9 @@ def settle(repo, path, file_task):
                 m = inbox_merge(base.decode(), ours.decode(), theirs.decode())
                 if m is not None:
                     merged, how, person = m.encode(), "the published inbox plus this machine's new entries", False
-        if merged is None and path.endswith(".org") and not binary:
-            try:
-                sys.path.append(str(LIB))  # last, so a copy elsewhere never shadows the live helper
-                from org_sync_merge import merge3
-                m = merge3(base.decode(), ours.decode(), theirs.decode())
-                merged, how, person = m.text.encode(), m.how, m.needs_person
-            except (ImportError, UnicodeDecodeError):
-                merged = None
+        if merged is None and _is_semantic_org(path, binary):
+            with suppress(ImportError, UnicodeDecodeError):
+                merged, how, person = _settle_org(repo, base, ours, theirs)
         if binary or path.endswith(".json"):  # joined, it would not be JSON any more
             merged, how = ours, "kept this host's copy"
         elif merged is None:
@@ -369,7 +521,14 @@ def merged_commit(repo, theirs, file_task=None, resolve_ledger=None, branch="mai
     t = git(repo, "merge-tree", "--write-tree", "HEAD", theirs)
     if t.returncode == 0:
         tree = t.stdout.split()[0]
-        return out(repo, "commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"), []
+        base = out(repo, "merge-base", "HEAD", theirs)
+        both_org = _co_modified_org_files(repo, base, theirs)
+        notes = []
+        if both_org:
+            tree, notes = _merge_org_into_tree(repo, base, theirs, tree, both_org, file_task)
+            if tree is None:
+                return None, notes
+        return out(repo, "commit-tree", tree, "-p", "HEAD", "-p", theirs, "-m", f"Merge {theirs}"), notes
     if file_task is None:
         return None, ["the update would conflict with local commits"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -539,6 +698,10 @@ res = result
 
 
 def _preflight_space(repo, branch, online):
+    from algos.sync_fsm import SyncAction
+    decision = plan_sync(repo, branch)
+    if decision.action is SyncAction.HOLD_FOR_HUMAN:
+        return "blocked", decision.reason, []
     why = unsafe(repo, branch)
     if why:
         return "blocked", why, []
@@ -551,6 +714,41 @@ def _preflight_space(repo, branch, online):
     if fork_notes:
         return "blocked", fork_notes[0], fork_notes
     return None, "", []
+
+
+def _plan_after_fetch(repo, branch):
+    from algos.sync_fsm import SyncAction
+    decision = plan_sync(repo, branch, last_synced_tree_oid=_read_last_tree(repo))
+    if decision.action is SyncAction.HOLD_FOR_HUMAN:
+        return "blocked", decision.reason
+    if decision.action is SyncAction.NOOP:
+        _save_last_tree(repo)
+        return "noop", decision.reason
+    return None, decision.reason
+
+
+def _push_empty_remote(repo, branch, notes):
+    p = push(repo, branch) if has_head(repo) else None  # an empty remote: the first push
+    if p is None or p.returncode == 0:
+        _save_last_tree(repo)
+        return ("synced" if p else "current", "first push" if p else "", notes)
+    r = network_result(repo, branch, p.stderr, notes)
+    return (r["state"], r["why"], r["notes"])
+
+
+def _fetch_and_plan(repo, branch, moved, notes):
+    f = git(repo, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+    if f.returncode and "couldn't find remote ref" in f.stderr.lower():
+        return _push_empty_remote(repo, branch, notes)
+    if f.returncode:
+        r = network_result(repo, branch, f.stderr, notes)
+        return (r["state"], r["why"], r["notes"])
+    plan_state, plan_why = _plan_after_fetch(repo, branch)
+    if plan_state == "blocked":
+        return ("blocked", plan_why, notes)
+    if plan_state == "noop":
+        return ("synced" if moved else "current", "", notes)
+    return None
 
 
 def sync_space(repo, file_task, resolve_ledger, online=True):
@@ -567,14 +765,9 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
     if not online:
         return result(repo, "offline", "not online", notes)
     for _ in range(ATTEMPTS):
-        f = git(repo, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
-        if f.returncode and "couldn't find remote ref" in f.stderr.lower():
-            p = push(repo, branch) if has_head(repo) else None  # an empty remote: the first push
-            if p is None or p.returncode == 0:
-                return result(repo, "synced" if p else "current", "first push" if p else "", notes)
-            return network_result(repo, branch, p.stderr, notes)
-        if f.returncode:
-            return network_result(repo, branch, f.stderr, notes)
+        early = _fetch_and_plan(repo, branch, moved, notes)
+        if early is not None:
+            return result(repo, *early)
         loss = incoming_loss(repo, branch)
         if loss:  # requirement 5: the hold says which command clears it
             return result(repo, "blocked", f"incoming loss held for a person: {loss}; after checking, take it with: "
@@ -588,9 +781,11 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
             notes += adopt(repo, out(repo, "rev-parse", "HEAD"), new)
             moved = True
         if not ahead(repo, branch):
+            _save_last_tree(repo)
             return result(repo, "synced" if moved else "current", "", notes)
         p = push(repo, branch)
         if p.returncode == 0:
+            _save_last_tree(repo)
             return result(repo, "synced", "", notes)
         if not rejected(p.stderr):
             return network_result(repo, branch, p.stderr, notes)

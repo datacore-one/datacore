@@ -518,6 +518,15 @@ def _check_ledger_writer_identity(repo, writer):
         raise PermissionError(f"actor {env_actor!r} cannot write ledger for {writer!r}")
 
 
+MAX_LEDGER_BYTES = 50 * 1024 * 1024  # matches gitsync.MAX_BYTES so written ledgers are never held back (SYN-10)
+
+
+def _check_ledger_size(existing_text: str, line: str) -> None:
+    total = len(existing_text.encode("utf-8")) + len(line.encode("utf-8"))
+    if total >= MAX_LEDGER_BYTES:
+        raise ValueError(f"ledger write exceeds size limit of {MAX_LEDGER_BYTES} bytes ({total} bytes)")
+
+
 class Ledger:
     """The four commands. Every writer (owner, app, agent) uses these."""
 
@@ -594,8 +603,10 @@ class Ledger:
                      "at": self.now(), "type": kind, "task": task, "data": data}
             if event["task"] is None:  # a new task is named after its create event
                 event["task"] = task_id(event)
-            with self.path.open("a") as h:
-                h.write(dump(event) + "\n")
+            line = dump(event) + "\n"
+            _check_ledger_size(text, line)
+            with self.path.open("a", encoding="utf-8") as h:
+                h.write(line)
                 h.flush()
                 os.fsync(h.fileno())
         return event
@@ -665,8 +676,10 @@ class Log:
             entry = {"id": uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "at": at, "type": kind,
                      "task": task, "ref": ref, "data": data}
-            with path.open("a") as h:
-                h.write(dump(entry) + "\n")
+            payload = dump(entry) + "\n"
+            _check_ledger_size(complete(text), payload)
+            with path.open("a", encoding="utf-8") as h:
+                h.write(payload)
                 h.flush()
                 os.fsync(h.fileno())
         return entry
@@ -721,7 +734,13 @@ def reappend(repo, writer, base, mine):
     return len(lost)
 
 
-OUTSIDE_MAIN_OK = (DIR + "/", "log/")  # what a sync may publish beside a person's work: the ledger and the log
+OUTSIDE_MAIN_OK_PREFIXES = (DIR + "/", "log/")
+OUTSIDE_MAIN_OK_FILES = frozenset({"org/nightshift.org"})
+OUTSIDE_MAIN_OK = OUTSIDE_MAIN_OK_PREFIXES
+
+
+def _outside_main_ok(path: str) -> bool:
+    return path in OUTSIDE_MAIN_OK_FILES or path.startswith(OUTSIDE_MAIN_OK_PREFIXES)
 
 
 def _out(repo, *args):
@@ -760,7 +779,7 @@ def _unverified_commits(repo) -> list[str]:
 
 def _unpushed_non_artifact_files(repo, diff: str) -> list[str]:
     """Return unpushed paths outside ledger/log touched by commits other than verified runner artifact commits."""
-    other_set = {p for p in diff.splitlines() if p and not p.startswith(OUTSIDE_MAIN_OK)}
+    other_set = {p for p in diff.splitlines() if p and not _outside_main_ok(p)}
     if not other_set:
         return []
     bad: dict[str, None] = {}
@@ -899,6 +918,16 @@ def _git_commit_paths(repo, writer, paths, result):
         result["refused"].append(f"commit refused for {writer}: {err}")
 
 
+def _own_commit_paths(repo: Path, own: str, writer: str) -> list[str]:
+    paths = [p for p in (own, f"log/{writer}") if (repo / p).exists()]
+    view = repo / "org" / "nightshift.org"
+    if not view.is_symlink() and view.is_file():
+        with view.open("r", encoding="utf-8", errors="replace") as fh:
+            if fh.read(64).startswith("# Generated from the ledger"):
+                paths.append("org/nightshift.org")
+    return paths
+
+
 def commit_own(repo, writer, result=None):
     """The commit step of one writer: its own ledger file (rebuilt on its committed copy if a committed line
     changed; never half a line) and its own log folder. Nothing else is touched."""
@@ -912,9 +941,8 @@ def commit_own(repo, writer, result=None):
     path = repo / own
     if path.exists() and path.read_text() != complete(path.read_text()):
         path.write_text(complete(path.read_text()))  # never commit half a line
-    own_log = f"log/{writer}"
-    paths = [p for p in (own, own_log) if (repo / p).exists()]
-    if paths:  # a writer commits its own ledger file and its own log folder, nothing else
+    paths = _own_commit_paths(repo, own, writer)
+    if paths:  # a writer commits its own ledger file, log folder, and generated queue view
         _git_commit_paths(repo, writer, paths, result)
     return result
 

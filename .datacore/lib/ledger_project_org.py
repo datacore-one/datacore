@@ -121,6 +121,20 @@ def project_space(space: Path) -> str:
     return "printed by taskledger (switched to the task ledger)"
 
 
+def _project_one(space: Path, root: Path, as_json: bool) -> tuple[dict, bool]:
+    relative = space.relative_to(root).as_posix()
+    try:
+        line = project_space(space)
+    except Exception as exc:  # noqa: BLE001 -- isolate per-space projection failures (SYN-7)
+        if not as_json:
+            print(f"  {relative:14} FAILED: {exc}", file=sys.stderr)
+        return {"space": relative, "status": "error", "error": type(exc).__name__}, False
+    status = "generated" if line.startswith("generated ") else "authored"
+    if not as_json:
+        print(f"  {relative:14} {line}")
+    return {"space": relative, "status": status}, True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", type=Path, default=Path(os.environ.get("DATACORE_ROOT", Path.home() / "Data")))
@@ -143,17 +157,16 @@ def main(argv: list[str] | None = None) -> int:
         spaces = [space.path for space in discover_spaces(root, reject_aliases=True, reject_invalid=True)
                   if (space.path / '.datacore/events').is_dir()]
     results = []
+    failed = False
     for s in spaces:
-        line = project_space(s)
-        status = 'generated' if line.startswith('generated ') else 'authored'
-        relative = s.relative_to(root).as_posix()
-        results.append({'space': relative, 'status': status})
-        if not a.json:
-            print(f"  {relative:14} {line}")
+        entry, ok = _project_one(s, root, a.json)
+        results.append(entry)
+        if not ok:
+            failed = True
     if a.json:
         # No task titles or source content in automation output.
         print(json.dumps({'version': 1, 'spaces': results}))
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
