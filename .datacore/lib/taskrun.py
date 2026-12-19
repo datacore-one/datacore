@@ -991,6 +991,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                     picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
                     picked = taskrun_guards.filter_by_lanes(picked, agent, writer, tags_of, rec, where)
                     batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
+                    where.update({t["id"]: str(sp) for sp, t in batch})
                     _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
                                timeout, guard, escaped, before_claim, today, overnight, online)
                 for space in live:

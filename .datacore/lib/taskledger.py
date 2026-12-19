@@ -605,7 +605,7 @@ class Ledger:
                 event["task"] = task_id(event)
             line = dump(event) + "\n"
             _check_ledger_size(text, line)
-            with self.path.open("a") as h:
+            with self.path.open("a", encoding="utf-8") as h:
                 h.write(line)
                 h.flush()
                 os.fsync(h.fileno())

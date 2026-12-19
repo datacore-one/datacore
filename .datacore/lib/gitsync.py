@@ -28,7 +28,7 @@ NETWORK = ("could not resolve", "timed out", "connection refused", "network is",
 ALERT_AGAIN = timedelta(hours=24)   # a refusal that lasts is alerted again once a day (owner, 13 December)
 LIB = Path(os.path.abspath(__file__)).parent  # the core library this file lives in
 if str(LIB) not in sys.path:
-    sys.path.insert(0, str(LIB))
+    sys.path.append(str(LIB))
 MARKER = Path(".datacore") / "sync-phase"  # `gitsync` in a space (or the root, for code repositories); `manual`: by hand
 _HELD = threading.local()
 
