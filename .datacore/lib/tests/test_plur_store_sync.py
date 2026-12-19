@@ -336,6 +336,58 @@ def test_a_writer_that_writes_during_every_merge_is_folded_in_not_dropped(fleet,
     assert len(work) == len(_read(host / "engrams.yaml")), "an id appears twice"
 
 
+# Every recall rewrites `activation` and `associations` on the engrams it
+# returns, so on a busy host the writer touches the very engrams the remote
+# also changed. Refusing to fold those restarted every attempt until the run
+# failed (nightshift-plur-sync, 2026-11-16: 3 retries, 729 s). They fold field
+# by field, by the merge's own rule -- what a restart would have produced.
+def test_a_writer_touching_an_engram_the_remote_changed_is_folded_field_by_field(fleet, tmp_path, monkeypatch):
+    remote, mac, host = fleet
+    m = _read(mac / "engrams.yaml")
+    m[2]["status"] = "retired"          # the remote edits the engram the writer touches
+    m[3]["activation"] = {"retrieval_strength": 0.9}
+    _write(mac, "engrams.yaml", m)
+    _git(mac, "commit", "-am", "mac")
+    _git(mac, "push")
+    real = pss._strip_local
+    n = {"i": 0}
+
+    def writer(*a, **kw):
+        out = real(*a, **kw)
+        n["i"] += 1
+        h = _read(host / "engrams.yaml")
+        h[2]["activation"] = {"retrieval_strength": round(0.1 + 0.01 * n["i"], 2)}
+        h[3]["activation"] = {"retrieval_strength": 0.2}   # both sides changed this field
+        if n["i"] == 1:
+            h[4]["status"] = "retired"
+        _write(host, "engrams.yaml", h)
+        return out
+    monkeypatch.setattr(pss, "_strip_local", writer)
+
+    rc, state = _run(host, tmp_path)
+    assert rc == 0, state
+    assert state["retries"] == 0, "a field-disjoint local write restarted the merge"
+    work = {e["id"]: e for e in _read(host / "engrams.yaml")}
+    e3 = work["ENG-2026-09-01-003"]
+    assert e3["status"] == "retired", "the remote's change was lost"
+    assert e3["activation"]["retrieval_strength"] == 0.11, "the writer's change was lost"
+    assert work["ENG-2026-09-01-004"]["activation"]["retrieval_strength"] == 0.9, \
+        "a field both sides changed must take the remote, as the merge does"
+    assert work["ENG-2026-09-01-005"]["status"] == "retired"
+
+
+def test_fold_keeps_a_record_one_side_deleted_and_the_other_changed():
+    read = [_eng(1), _eng(2)]
+    merged = [_eng(1, status="retired"), _eng(2)]
+    # the writer deleted 1, which the merge changed: kept, as merge_records does
+    assert pss.fold_local_change(read, [_eng(2)], merged) == merged
+    # the merge deleted 2, which the writer changed: kept
+    now = [_eng(1), _eng(2, status="retired")]
+    assert pss.fold_local_change(read, now, [_eng(1)]) == [_eng(1), _eng(2, status="retired")]
+    # an id the writer minted that the merge also holds for another record still refuses
+    assert pss.fold_local_change(read, read + [_eng(3)], read + [_eng(3, statement="x")]) is None
+
+
 @pytest.mark.parametrize("at", ["_strip_local", "find_collisions"])
 def test_a_concurrently_minted_id_the_remote_also_holds_is_renamed_not_blended(fleet, tmp_path, monkeypatch, at):
     remote, mac, host = fleet
