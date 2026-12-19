@@ -52,8 +52,10 @@ def _timed_call(c, tool, args):
     return r, time.monotonic() - t
 
 
-@pytest.mark.parametrize("name", ["datacore", "datacore-app"])
+@pytest.mark.parametrize("name", ["datacore"])
 def test_the_server_starts_within_the_limit(name):
+    # Note: datacore-app MCP startup is verified in datacore-app's own suite
+    # (daemon/tests/test_promise_MOD7_app_mcp_starts_in_time.py).
     c, took = _start(name)
     c.close()
     assert took <= LIMIT_S, f"{name} took {took:.1f} s to start"
