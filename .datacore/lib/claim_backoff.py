@@ -80,24 +80,39 @@ def _path(actor: str) -> Path:
     return root / f"claim-access-block-{actor}.json"
 
 
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _read_block(path: Path) -> tuple[dict, datetime, datetime | None] | None:
+    try:
+        block = json.loads(path.read_text())
+        last = _parse_iso(block.get("last_failure"))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return None
+    if last is None:
+        return None
+    detail = block.get("detail")
+    reset = _parse_iso(block.get("reset_at")) or _parse_reset_at(detail if isinstance(detail, str) else "")
+    return block, last, reset
+
+
 def status(actor: str, now: datetime | None = None) -> tuple[bool, str | None]:
     """(paused, reason). A present but unreadable block keeps the host paused."""
     path = _path(actor)
     if not path.exists():
         return False, None
-    now = now or datetime.now(timezone.utc)
-    try:
-        block = json.loads(path.read_text())
-        last = datetime.fromisoformat(block["last_failure"])
-    except (ValueError, KeyError, TypeError, OSError):
+    now = _utc(now) if now is not None else datetime.now(timezone.utc)
+    parsed = _read_block(path)
+    if parsed is None:
         return True, f"access block file {path} is unreadable; delete it to resume"
-    reset = _parse_iso(block.get("reset_at")) or _parse_reset_at(str(block.get("detail") or ""))
-    if reset is not None:
+    block, last, reset = parsed
+    if reset is not None and reset > last:
         if now < reset:
             return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "
                           f"-- waiting for reset at {reset.isoformat(timespec='minutes')}; "
                           f"delete {path} to resume now")
-        return False, None  # known reset has passed
+        return False, None  # known future reset has now passed
     if now - last >= PROBE_AFTER:
         return False, None  # due for one probe
     return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "

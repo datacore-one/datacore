@@ -257,9 +257,19 @@ def r6_rebuildable(cos: Path, day: str) -> tuple[bool, str]:
 
 
 
+def _ewma_flagged(samples: list) -> bool:
+    from algos.slo import EWMA
+
+    ewma = EWMA()
+    last = None
+    for s in samples:
+        last = ewma.update(0.0 if s.ok else 1.0)
+    return bool(last is not None and last.is_anomaly and not (samples[-1].ok and last.mean > 0.5))
+
+
 def _slo_health(samples: list) -> tuple[bool, str]:
     """Evaluate multi-window burn rate and EWMA anomaly over in-window job.verify observations."""
-    from algos.slo import AlertSeverity, EWMA, evaluate_burn_rate
+    from algos.slo import AlertSeverity, evaluate_burn_rate
 
     total = len(samples)
     long_errors = sum(1 for s in samples if not s.ok)
@@ -269,14 +279,10 @@ def _slo_health(samples: list) -> tuple[bool, str]:
         short_errors=short_errors, short_total=short_n,
         long_errors=long_errors, long_total=total,
     )
-    ewma = EWMA()
-    last_ewma = None
-    for s in samples:
-        last_ewma = ewma.update(0.0 if s.ok else 1.0)
     notes: list[str] = []
     if burn.severity != AlertSeverity.OK:
         notes.append(f"burn={burn.severity.value}")
-    if last_ewma is not None and last_ewma.is_anomaly:
+    if _ewma_flagged(samples):
         notes.append("ewma=anomaly")
     return not notes, "; ".join(notes)
 

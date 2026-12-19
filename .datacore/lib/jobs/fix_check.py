@@ -49,8 +49,6 @@ def contract_sha(job_name: str, manifest: Path) -> str | None:
     any change to a value is. The point is to catch the check being weakened,
     not to freeze the file.
     """
-    import yaml
-
     try:
         from jobs.manifest import effective_doc
         data = effective_doc(manifest) or {}
@@ -173,7 +171,7 @@ def _job_failed(job_name: str, manifest: Path, proc: subprocess.CompletedProcess
     if failing or proc.returncode == 0:
         return failing
     import jobcheck
-    jobs, _ = jobcheck.load_list(manifest)
+    jobs, _ = jobcheck.load(manifest, manifest.with_name("manifest.local.yaml"))
     target = next((j for j in jobs if j.get("name") == job_name), None)
     if target is None:
         return [f"job '{job_name}' missing from {manifest}"]

@@ -660,7 +660,7 @@ def _dead_lettered(iid: str) -> bool:
 def _elapsed_24h(doc: dict, now: float | None = None) -> bool:
     """True once at least 24 hours have passed since `swept_at` (or when `swept_at` is absent/0)."""
     swept_at = doc.get("swept_at")
-    if isinstance(swept_at, (int, float)) and swept_at > 0:
+    if isinstance(swept_at, (int, float)) and not isinstance(swept_at, bool) and swept_at > 0:
         return (time.time() if now is None else now) - float(swept_at) >= 24 * 3600
     return True
 
@@ -684,17 +684,16 @@ def nights_red(fid: str, day: str) -> int:
     the sweep itself has seen, so >= 1 means red for more than 24 hours."""
     from datetime import timedelta
     n, d = 0, date.fromisoformat(day)
-    while n < 400:
+    for offset in range(1, 401):
         try:
-            doc = json.loads((STATE / f"{(d - timedelta(days=n + 1)).isoformat()}.json").read_text())
+            doc = json.loads((STATE / f"{(d - timedelta(days=offset)).isoformat()}.json").read_text())
             old = doc["findings"]
         except (OSError, ValueError, KeyError, TypeError):
             break
-        if n == 0 and not _elapsed_24h(doc):
-            break
         if not any(isinstance(o, dict) and o.get("id") == fid and not o.get("cleared_by_sweep") for o in old):
             break
-        n += 1
+        if _elapsed_24h(doc):
+            n += 1
     return n
 
 

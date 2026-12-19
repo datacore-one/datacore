@@ -61,7 +61,7 @@ git -C ~/Data/<space> status -sb
 ```bash
 git -C ~/Data/<space> status
 ls -la ~/Data/<space>/ledger-refused/ 2>/dev/null || true
-python3 ~/Data/.datacore/lib/gitsync.py status ~/Data/<space>
+python3 ~/Data/.datacore/lib/gitsync.py check
 ```
 
 ## Forked log
@@ -83,7 +83,7 @@ python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
 **Procedure.** Never rewrite or delete lines in `ledger/*.jsonl`. Append a compensating update with `taskledger.py set` (or cancel the bad task) and re-check:
 
 ```bash
-python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> set <task-id> state=CANCELLED
+python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> --writer <actor>@<machine> set <task-id> state=CANCELLED
 python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
 ```
 
