@@ -30,8 +30,10 @@ ORDER = ["NEXT", "TODO", "WAITING", "REVIEW", "DEFERRED", "DONE", "CANCELLED"]
 FIXED = {"id", "holder", "created_by", "author", "worker", "created", "closed"}  # never changed by `set`
 LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
+ALLOWED_KINDS = frozenset({"create", "set", "claim", "release"})
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
 RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
+_SNAPSHOT_CACHE: dict[tuple[str, str], str] = {}
 
 
 def sha(line):
@@ -82,6 +84,37 @@ def writer_of(path):
 
 # --- the one check -------------------------------------------------------------
 
+def _clock_problem(at_val, writer, line_no):
+    """Flag malformed or far-future (>24h) timestamps without stopping healthy records (LED-7)."""
+    if at_val is None:
+        return None
+    if not isinstance(at_val, str) or not at_val.strip():
+        return f"{writer} line {line_no}: invalid clock {at_val!r}"
+    try:
+        parsed = datetime.datetime.fromisoformat(at_val.replace("Z", "+00:00"))
+    except ValueError:
+        return f"{writer} line {line_no}: invalid clock {at_val!r}"
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    if parsed > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24):
+        return f"{writer} line {line_no}: future clock {at_val}"
+    return None
+
+
+def _validate_event(e, writer, need, prev, i):
+    if not isinstance(e, dict) or not need <= set(e):
+        return f"{writer} line {i}: missing fields", False
+    if e["writer"] != writer:
+        return f"{writer} line {i}: written by {e['writer']}", False
+    if not isinstance(e.get("data") or {}, dict):
+        return f"{writer} line {i}: data is not a mapping", False
+    if e["prev"] != prev:
+        return f"{writer} line {i}: chain broken (line {i - 1} or {i} was changed)", True
+    if e["n"] != i:
+        return f"{writer} line {i}: numbered {e['n']}", False
+    return None, False
+
+
 def parse(text, writer, need=LEDGER_FIELDS):
     """Events of one file, up to its first bad line, and what was wrong.
 
@@ -89,30 +122,27 @@ def parse(text, writer, need=LEDGER_FIELDS):
     both are left out. An unterminated last line is a write in progress (or a
     crash) and is not read at all.
     """
-    events, prev = [], ""
+    events, problems, prev = [], [], ""
     for i, line in enumerate(complete(text).splitlines(), 1):
         try:
             e = json.loads(line)
         except ValueError:
-            return events, [f"{writer} line {i}: not JSON"]
-        if not isinstance(e, dict) or not need <= set(e):
-            return events, [f"{writer} line {i}: missing fields"]
-        if e["writer"] != writer:
-            return events, [f"{writer} line {i}: written by {e['writer']}"]
-        if not isinstance(e.get("data") or {}, dict):
-            return events, [f"{writer} line {i}: data is not a mapping"]
-        if e["prev"] != prev:
-            return events[:-1], [f"{writer} line {i}: chain broken (line {i - 1} or {i} was changed)"]
-        if e["n"] != i:
-            return events, [f"{writer} line {i}: numbered {e['n']}"]
+            return events, problems + [f"{writer} line {i}: not JSON"]
+        err, drop_prev = _validate_event(e, writer, need, prev, i)
+        if err:
+            return (events[:-1] if drop_prev else events), problems + [err]
+        cprob = _clock_problem(e.get("at"), writer, i)
+        if cprob:
+            problems.append(cprob)
         events.append(e)
         prev = sha(line)
-    return events, []
+    return events, problems
 
 
 def load(repo):
     """Every readable event in the space, and every problem found reading."""
-    events, problems = [], []
+    import ledger_recover
+    events, problems = [], ledger_recover.check_committed_history(repo)
     for path in sorted((Path(repo) / DIR).glob("*.jsonl")):
         evs, probs = parse(path.read_text(), writer_of(path))
         events += evs
@@ -135,19 +165,45 @@ def log_entries(repo):
         yield from parse(path.read_text(), path.parent.name, LOG_FIELDS)[0]
 
 
+def _path_owner_and_fields(name):
+    if name.startswith(DIR + "/") and name.endswith(".jsonl"):
+        return writer_of(name), LEDGER_FIELDS
+    parts = Path(name).parts
+    if len(parts) == 3 and parts[0] == "log" and parts[2].endswith(".jsonl"):
+        return parts[1], LOG_FIELDS
+    return None, None
+
+
+def _check_changed_content(name, text, owner, need):
+    if need is LOG_FIELDS:
+        return [f"{name}: {p}" for p in parse(text, owner, LOG_FIELDS)[1]]
+    probs = []
+    for i, line in enumerate(complete(text).splitlines(), 1):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("writer") and rec.get("writer") != owner:
+            probs.append(f"{name}: {owner} line {i}: written by {rec['writer']}")
+    return probs
+
+
 def check_change(old, new, writer):
-    """Files only grow, and only your own. `old`/`new` map path -> text."""
+    """Files only grow, and only your own (both ledger/ and log/). `old`/`new` map path -> text."""
     problems = []
     for name in sorted(set(old) | set(new)):
-        if not name.startswith(DIR + "/") or old.get(name) == new.get(name):
+        owner, need = _path_owner_and_fields(name)
+        if owner is None or old.get(name) == new.get(name):
             continue
         o, n = old.get(name), new.get(name)
-        if writer_of(name) != writer:
+        if owner != writer:
             problems.append(f"{name}: another writer's file")
         elif n is None:
             problems.append(f"{name}: own file deleted")
         elif o is not None and not n.startswith(complete(o)):
             problems.append(f"{name}: an existing line was changed")
+        else:
+            problems.extend(_check_changed_content(name, n, owner, need))
     return problems
 
 
@@ -250,10 +306,15 @@ def fold(events):
     return state, problems
 
 
-def state_of(repo):
+def _compute_state(repo):
     events, problems = load(repo)
     state, more = fold(events)
     return state, problems + more
+
+
+def state_of(repo):
+    state, problems, _snap = state_with_snapshot(repo)
+    return state, problems
 
 
 def tip_fingerprint(repo):
@@ -271,15 +332,20 @@ def tip_fingerprint(repo):
 
 
 def state_with_snapshot(repo, snapshot=None):
-    """Return `(state, problems, snapshot)` reusing `snapshot` in O(1) when log tips match."""
+    """Return `(state, problems, snapshot)` reusing immutable cached JSON when log tips match."""
     import copy
     from algos.hlc import Snapshot
 
+    key = str(Path(repo).resolve())
     digest = tip_fingerprint(repo)
-    if snapshot is not None and snapshot.digest == digest:
-        return copy.deepcopy(snapshot.state), [], snapshot
-    state, problems = state_of(repo)
-    snap = None if problems else Snapshot(digest=digest, offset=len(state), state=copy.deepcopy(state))
+    cached = _SNAPSHOT_CACHE.get((key, digest))
+    if snapshot is not None and snapshot.digest == digest and cached is not None:
+        return json.loads(cached), [], snapshot
+    state, problems = _compute_state(repo)
+    if problems:
+        return state, problems, None
+    _SNAPSHOT_CACHE[(key, digest)] = json.dumps(state, sort_keys=True)
+    snap = Snapshot(digest=digest, offset=len(state), state=copy.deepcopy(state))
     return state, problems, snap
 
 
@@ -288,7 +354,11 @@ SHOWN_AS = {"title", "state", "priority", "tags", "scheduled", "deadline", "body
 
 
 def stamp(iso, active=False, time=True):
-    d = datetime.datetime.fromisoformat(iso) if "T" in iso else datetime.datetime.fromisoformat(iso + "T00:00")
+    try:
+        raw = str(iso).replace("Z", "+00:00")
+        d = datetime.datetime.fromisoformat(raw) if "T" in raw else datetime.datetime.fromisoformat(raw + "T00:00")
+    except ValueError:
+        return f"<{iso}>" if active else f"[{iso}]"
     text = d.strftime("%Y-%m-%d %a" + (" %H:%M" if time else ""))
     return f"<{text}>" if active else f"[{text}]"
 
@@ -419,16 +489,33 @@ class Ledger:
     def release(self, task):
         return self.append("release", task, {})
 
+    def _existing_event(self, text, event_id):
+        if not event_id or not text:
+            return None
+        for ev in parse(text, self.writer)[0]:
+            if ev.get("id") == event_id:
+                return ev
+        return None
+
+    def _clean_text(self):
+        text = self.path.read_text() if self.path.exists() else ""
+        clean = complete(text)
+        if text != clean:  # a crash left half a line: drop it
+            self.path.write_text(clean)
+        return clean
+
     def append(self, kind, task, data, event_id=None):
+        if kind not in ALLOWED_KINDS:
+            raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
             raise ValueError(f"event data must be a mapping, not {type(data).__name__}")
         _fenced(self.repo)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with _locked(self.path):
-            text = self.path.read_text() if self.path.exists() else ""
-            if text != complete(text):  # a crash left half a line: drop it
-                text = complete(text)
-                self.path.write_text(text)
+            text = self._clean_text()
+            prior = self._existing_event(text, event_id)
+            if prior is not None:
+                return prior
             rows = text.splitlines()
             event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
                      "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
@@ -457,6 +544,40 @@ def next_date(scheduled, rule, today):
     return d.isoformat()
 
 
+def _principals_file(repo):
+    env_root = (os.environ.get("DATACORE_ROOT") or "").strip()
+    if env_root:
+        p = Path(env_root) / ".datacore" / "registry" / "principals.yaml"
+        return p if p.is_file() else None
+    here = Path(repo).resolve()
+    for cand in (here, *here.parents):
+        p = cand / ".datacore" / "registry" / "principals.yaml"
+        if p.is_file():
+            return p
+    return None
+
+
+def _is_declared_agent(pfile, env_actor):
+    import yaml
+    doc = yaml.safe_load(pfile.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        return False
+    principals = doc.get("principals")
+    entry = principals.get(env_actor) if isinstance(principals, dict) else None
+    return isinstance(entry, dict) and str(entry.get("kind", "")).lower() == "agent"
+
+
+def _check_log_writer_identity(repo, writer):
+    """Prevent a declared agent principal from appending to another agent's log (AGT-10)."""
+    env_actor = os.environ.get("DATACORE_ACTOR", "").strip().lower()
+    target = (actor(writer) or "").strip().lower()
+    if not env_actor or target == env_actor:
+        return
+    pfile = _principals_file(repo)
+    if pfile is not None and _is_declared_agent(pfile, env_actor):
+        raise PermissionError(f"actor {env_actor!r} cannot write log for {writer!r}")
+
+
 class Log:
     """The log beside the ledger: log/<writer>/<YYYY-MM>.jsonl, same line format, never replayed."""
 
@@ -467,6 +588,7 @@ class Log:
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     def write(self, kind, data, task=None, ref=None):
+        _check_log_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
@@ -616,8 +738,9 @@ def cycle(repo, online=True, writer=None, wait=120.0):
         return {"synced": [], "refused": why, "problems": [], "warnings": stale}
     try:
         with _repo_lock(repo, wait):  # the cycle, the watcher's refresh and the fleet sync never run at once (review S2)
+            import ledger_recover
+            _rec, problems = ledger_recover.recover_history(repo, online=online)
             writers = changed_writers(repo)
-            problems = []
             for w in writers:  # every writer that changed here commits its own files first
                 problems += commit_own(repo, w)["refused"]
             # Then one merge and push, without setting anything aside: a writer that appended after the list was
@@ -814,6 +937,18 @@ def refused(repo, event):
     return [p for p in state_of(repo)[1] if p.startswith(where)]
 
 
+def _cmd_state(repo, task):
+    import sys
+    state, problems = state_of(repo)
+    for p in problems:
+        print(p, file=sys.stderr)
+    if task and task not in state:
+        print(f"no task {task}", file=sys.stderr)
+        return 1
+    print(json.dumps(state[task] if task else state, indent=1, sort_keys=True))
+    return 0
+
+
 def main(argv=None):
     import argparse
     import sys
@@ -845,12 +980,7 @@ def main(argv=None):
         print("\n".join(problems) if problems else "ok")
         return 1 if problems else 0
     if args.cmd == "state":
-        state = state_of(repo)[0]
-        if args.task and args.task not in state:
-            print(f"no task {args.task}", file=sys.stderr)
-            return 1
-        print(json.dumps(state[args.task] if args.task else state, indent=1, sort_keys=True))
-        return 0
+        return _cmd_state(repo, args.task)
     if args.cmd == "cycle":
         out = cycle(repo, writer=args.writer)
         print(json.dumps(out, indent=1))

@@ -42,7 +42,13 @@ from pathlib import Path
 # A writer's ledger log and, since telemetry got its own log per space (owner
 # decision 3, 2026-09-26), its telemetry log: both are that writer's alone
 # (AGT-10). Watching events/ only let a forged metric.attest through.
-ACTOR_LOG = re.compile(r"^(?:.*/)?\.datacore/(?:events|telemetry)/([A-Za-z0-9_-]+)\.jsonl$")
+ACTOR_LOG = re.compile(
+    r"^(?:.*/)?(?:"
+    r"\.datacore/(?:events|telemetry)/([A-Za-z0-9_-]+)\.jsonl"
+    r"|ledger/([A-Za-z0-9._-]+)@[A-Za-z0-9._-]+\.jsonl"
+    r"|log/([A-Za-z0-9._-]+)@[A-Za-z0-9._-]+/[^/]+\.jsonl"
+    r")$"
+)
 
 # `genesis` is a ROLE, not a machine: it is the import actor, and
 # `ledger_ingest_org.py` appends to it from whichever machine runs the sweep.
@@ -228,6 +234,19 @@ def members(root: Path) -> list[str]:
     return out
 
 
+def _foreign_owners(rng: str, files: list[str], mine: list[str]) -> set[str]:
+    foreign: set[str] = set()
+    for f in files:
+        m = ACTOR_LOG.match(f)
+        if not m:
+            continue
+        owner = next((g for g in m.groups() if g), "")
+        who = base_writer(owner)
+        if who not in mine and who not in SHARED_ROLE_LOGS and not never_leaves(rng, f):
+            foreign.add(owner)
+    return foreign
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         return 0
@@ -247,18 +266,7 @@ def main(argv: list[str]) -> int:
                   "If you are deliberately pushing anyway:\n"
                   "  SKIP_PRE_PUSH=1 git push ...   (or --no-verify)\n", file=sys.stderr)
             return 1
-        for f in files:
-            m = ACTOR_LOG.match(f)
-            if not m:
-                continue
-            # A branch-scoped log (`<actor>-run-<date>.jsonl`, datacore#148) is
-            # the SAME writer on a run branch, not a stranger. The filename is
-            # the file, not the identity — the third place that conflated them,
-            # after principal_of() and the seq high-water mark. Resolve through
-            # base_writer() so the guard keeps catching a genuine foreign log.
-            who = base_writer(m.group(1))
-            if who not in mine and who not in SHARED_ROLE_LOGS and not never_leaves(rng, f):
-                foreign.add(m.group(1))
+        foreign |= _foreign_owners(rng, files, mine)
 
     if not foreign:
         return 0

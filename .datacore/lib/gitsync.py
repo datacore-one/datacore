@@ -549,7 +549,11 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
         return result(repo, "blocked", why)
     if not out(repo, "remote", "get-url", "origin"):
         return result(repo, "current", "single host: no remote, nothing to do")
+    sys.path.append(str(LIB))
+    import ledger_recover
+    _rec, fork_notes = ledger_recover.recover_history(repo, online=online)
     moved, notes = commit_work(repo)
+    notes = fork_notes + notes
     n = moved
     if not online:
         return result(repo, "offline", "not online", notes)

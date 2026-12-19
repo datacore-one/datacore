@@ -270,6 +270,9 @@ effects:
       # no shell redirect, in anyone's name
       - '"(file_path|path)":\s*"(?:[^"\\]|\\.)*\.datacore/(events|telemetry)/[^"/]+\.jsonl"'
       - '"command":\s*"(?:[^"\\]|\\.)*(>>?|\btee\b(\s+-a)?|\bsed\s+-i\b|\btruncate\b)(?:[^"\\]|\\.)*\.datacore/(events|telemetry)/[\w.-]+\.jsonl'
+      - '"(file_path|path)":\s*"(?:[^"\\]|\\.)*(^|/)ledger/[^"/]+@[^"/]+\.jsonl"'
+      - '"(file_path|path)":\s*"(?:[^"\\]|\\.)*(^|/)log/[^"/]+@[^"/]+/[^"/]+\.jsonl"'
+      - '"command":\s*"(?:[^"\\]|\\.)*(>>?|\btee\b(\s+-a)?|\bsed\s+-i\b|\btruncate\b)(?:[^"\\]|\\.)*(ledger/[^/\s"'']+@[A-Za-z0-9._-]+\.jsonl|log/[^/\s"'']+@[A-Za-z0-9._-]+/[^/\s"'']+\.jsonl)'
       # nobody goes past the ledger (owner decision): no override
       # flag (there is none left to honour, and setting one is the intent),
       # and no delete, move or rewrite of a sequence witness or stop record.
