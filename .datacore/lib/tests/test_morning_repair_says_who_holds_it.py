@@ -79,7 +79,7 @@ def test_the_task_is_read_from_the_task_ledger(monkeypatch, tmp_path):
     import taskledger
     space = tmp_path / "space"
     space.mkdir()
-    monkeypatch.setattr("jobs.autofix._space", lambda root: space)
+    monkeypatch.setattr(M, "_repair_space", lambda root: space)
     monkeypatch.setattr(taskledger, "switched", lambda sp: True)
     monkeypatch.setattr(taskledger, "state_of",
                         lambda sp: ({"T-1": {"id": "T-1", "holder": None, "worker": None, "state": "TODO"}}, []))

@@ -352,14 +352,26 @@ def _repairer() -> str | None:
 OPEN_STATES = ("created", "claimed")
 
 
+def _repair_space(root: Path) -> Path:
+    """System space (or first task-ledger space, else 0-personal) without jobs.autofix."""
+    import taskledger
+    from spaces import space_for
+    declared = space_for("system", root)
+    if declared:
+        return root / declared
+    for cand in sorted(root.glob("[0-9]*-*")):
+        if taskledger.switched(cand):
+            return cand
+    return root / "0-personal"
+
+
 def _repair_items() -> dict:
     """{fault: [(task id, status), ...]} for the sweep's own tasks in the repair space: the task ledger keys
     them repair:<fault>. Unreadable ledger, or a space not on the task ledger -> {}: the sweep then files as
     before, never crashes."""
     try:
-        from jobs.autofix import _space
         import taskledger
-        space = _space(ROOT)
+        space = _repair_space(ROOT)
         if not taskledger.switched(space):
             return {}
         out: dict = {}
@@ -396,7 +408,6 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     duty it is (CAD-6), everything else to the chief of operations. Returns the item
     id, or ''."""
     from actor_identity import this_actor
-    from jobs.autofix import _space
     existing = _repair_items() if existing is None else existing
     already = _open_items(existing, f["id"])
     if already:
@@ -406,7 +417,7 @@ def delegate(f: dict, day: str, existing: dict | None = None) -> str:
     if not f["assignee"]:
         f["delegation_error"] = "no principal has the role 'chief of operations' in principals.yaml"
         return ""
-    space = _space(ROOT)
+    space = _repair_space(ROOT)
     body = "\n".join(["The morning repair sweep found this failing at 02:00 UTC, and one safe "
                       "remediation did not clear it.", "", f"What: {f['title']}",
                       f"Evidence: {f.get('evidence', '')}", *(["Tried: " + f["tried"]] if f.get("tried") else []),
@@ -598,9 +609,8 @@ def _repair_task(iid: str) -> tuple[str, dict | None]:
     ledger has no such task, ("unreadable", None) when the space is not on the task
     ledger or cannot be read."""
     try:
-        from jobs.autofix import _space
         import taskledger
-        space = _space(ROOT)
+        space = _repair_space(ROOT)
         if not taskledger.switched(space):
             return "unreadable", None
         task = taskledger.state_of(space)[0].get(iid)
@@ -646,9 +656,8 @@ def _task_line(iid: str, who: str) -> str:
 def _dead_lettered(iid: str) -> bool:
     """The repair task was given up on: the runner hands a task to a person after three failed checks."""
     try:
-        from jobs.autofix import _space
         import taskledger
-        space = _space(ROOT)
+        space = _repair_space(ROOT)
         if not taskledger.switched(space):
             return False
         t = taskledger.state_of(space)[0].get(iid) or {}
@@ -837,12 +846,11 @@ def close_cleared(repaired: list[dict]) -> list[str]:
         return []
     existing = _repair_items()
     import taskledger
-    from jobs.autofix import _space
     closed = []
     for fid in sorted(ids):
         for iid in _open_items(existing, fid):
             try:
-                space = _space(ROOT)
+                space = _repair_space(ROOT)
                 taskledger.Ledger(space, taskledger.writer_here()).set(
                     iid, state="DONE", closed_reason="cleared: the 03:30 re-check no longer finds this fault")
                 if taskledger.state_of(space)[0].get(iid, {}).get("state") != "DONE":

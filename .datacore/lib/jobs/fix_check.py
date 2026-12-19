@@ -63,7 +63,15 @@ def contract_sha(job_name: str, manifest: Path) -> str | None:
 
 #: The judge of a repair: the contracts, and the code that reads them (AGT-6).
 #: A PR that edits any of these changed the check, not the producer.
-MANIFEST_PATHS = ("jobs/manifest.yaml", "jobs/fix_check.py", "lib/job_verify.py")
+MANIFEST_PATHS = (
+    "jobs/manifest.yaml",
+    "jobs/manifest.local.yaml",
+    "jobs/manifest.py",
+    "jobs/fix_check.py",
+    "lib/job_verify.py",
+    "lib/jobcheck.py",
+    "lib/taskrun.py",
+)
 
 #: Exit status of stage "merged" when the repairer's part is done -- a pull
 #: request names the item and is OPEN -- and only the owner's merge is missing.
@@ -157,12 +165,49 @@ def merged_pr(item_id: str, repo: str, *, gh=("gh",)) -> tuple[dict | None, list
 
 
 def _hlc_ms(iso: str | None) -> str | None:
-    """A GitHub timestamp as the HLC-shaped string recovered_since compares against."""
+    """A GitHub timestamp as the HLC-shaped string _recovered_since compares against."""
     from datetime import datetime
     try:
         return f"{int(datetime.fromisoformat(str(iso).replace('Z', '+00:00')).timestamp() * 1000)}.0000.gh"
     except (TypeError, ValueError):
-        return None  # undateable: recovered_since answers "not recovered"
+        return None  # undateable: _recovered_since answers "not recovered"
+
+
+def _attest_after(entry: dict, job_name: str, closed_ms: float) -> bool:
+    from datetime import datetime
+    data = entry.get("data") or {}
+    if data.get("metric") != "job.verify" or data.get("job") != job_name or not data.get("ok"):
+        return False
+    try:
+        at_ms = datetime.fromisoformat(str(entry["at"]).replace("Z", "+00:00")).timestamp() * 1000
+    except (KeyError, TypeError, ValueError):
+        return False
+    return at_ms > closed_ms
+
+
+def _repair_space(root: Path) -> Path:
+    import taskledger as L
+    from spaces import space_for
+    declared = space_for("system", root)
+    if declared:
+        return root / declared
+    for cand in sorted(root.glob("[0-9]*-*")):
+        if L.switched(cand):
+            return cand
+    return root / "0-personal"
+
+
+def _recovered_since(root: Path, job_name: str, merged_hlc: str | None) -> bool:
+    """True when `job_name` has a passing job.verify attestation newer than `merged_hlc`."""
+    try:
+        closed_ms = float(str(merged_hlc).split(".")[0])
+    except (ValueError, TypeError):
+        return False
+    import taskledger as L
+    space = _repair_space(root)
+    if not L.switched(space):
+        return False
+    return any(_attest_after(entry, job_name, closed_ms) for entry in L.log_entries(space))
 
 
 def _job_failed(job_name: str, manifest: Path, proc: subprocess.CompletedProcess, out: str) -> list[str]:
@@ -220,9 +265,8 @@ def main() -> int:
             print(f"waiting for you: {pr['url']} names {a.item}; the owner merges. Not fixed until "
                   f"{a.job} verifies again on {a.machine}.", file=sys.stderr)
             return WAITING_ON_OWNER
-        from jobs.autofix import recovered_since
         root = Path(os.environ.get("DATACORE_ROOT") or Path.home() / "Data")
-        if not recovered_since(root, a.job, _hlc_ms(pr.get("mergedAt"))):
+        if not _recovered_since(root, a.job, _hlc_ms(pr.get("mergedAt"))):
             print(f"not yet: {pr['url']} is merged, but {a.job} has not verified on {a.machine} since. "
                   f"A merged pull request alone is not a repair.", file=sys.stderr)
             return 1

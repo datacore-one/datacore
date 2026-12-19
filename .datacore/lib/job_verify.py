@@ -264,8 +264,8 @@ def _note_pass(job_name: str) -> None:
     _rec = _recurrence()
     rec = _rec.record(job_name, failed=False)
     try:
-        from jobs.autofix import clear_escalation
-        clear_escalation(job_name)      # a later, different failure is news again
+        import job_alerts
+        job_alerts.clear_escalation(None, job_name)      # a later, different failure is news again
     except Exception:  # noqa: BLE001 -- bookkeeping must not stop verification
         pass
     # Decision N7 (2026-09-23): a reset that could not be locked or saved is
@@ -367,37 +367,100 @@ TASK_FILE = os.environ.get("JOB_VERIFY_TASK_FILE") or str(
     DATACORE_ROOT / space_for("system", DATACORE_ROOT, "0-personal") / "org" / "next_actions.org")
 
 
+def _existing_repair_status(tasks: dict, key: str, job_name: str) -> tuple[str, str] | None:
+    for t in tasks.values():
+        if t.get("key") != key:
+            continue
+        state = t.get("state")
+        if state == "CANCELLED":
+            return "refused", f"repair for {job_name} was cancelled"
+        if state != "DONE":
+            return "exists", f"open repair already exists for {job_name}"
+    return None
+
+
+_ACTIVE_MANIFEST: Path | None = None
+
+
+def _set_active_manifest(args) -> Path:
+    global _ACTIVE_MANIFEST
+    _ACTIVE_MANIFEST = Path(args.manifest) if args.manifest else None
+    return _ACTIVE_MANIFEST if _ACTIVE_MANIFEST is not None else _default_manifest_path()
+
+
+def _manifest_job_spec(job, manifest_path: Path | None, jobcheck) -> tuple[dict, Path | None]:
+    """Resolve the raw manifest dict so contract(job_spec) matches `jobcheck.py check`."""
+    machine = jobcheck._resolve_machine(job.machine)
+    if manifest_path is not None:
+        raw_jobs, _ = jobcheck.load_list(Path(manifest_path))
+        found = next((j for j in raw_jobs if j.get("name") == job.name and j.get("machine") == machine), None)
+        if found is not None:
+            return found, Path(manifest_path)
+    else:
+        _, raw_jobs, _ = jobcheck._load_default_jobs()
+        found = next((j for j in raw_jobs if j.get("name") == job.name and j.get("machine") == machine), None)
+        if found is not None:
+            return found, None
+    return {
+        "name": job.name, "machine": job.machine,
+        "repair": getattr(job, "repair", "agent"),
+        "delegate": getattr(job, "delegate", True),
+    }, None
+
+
 def _delegate_repair(job, failures: list[str], rec: dict) -> tuple[str, str]:
-    """Hand a recurring failure to an agent. Never raises; a delegation that
-    cannot happen is reported as one, and the operator is told instead."""
+    """Hand a recurring failure to the repair path without legacy jobs.autofix."""
     try:
-        from jobs.autofix import delegate
-    except ImportError:  # pragma: no cover - path layouts differ per host
-        import importlib.util as _ilu
-        _spec = _ilu.spec_from_file_location(
-            "autofix", Path(__file__).parent / "jobs" / "autofix.py")
-        _mod = _ilu.module_from_spec(_spec)
-        try:
-            _spec.loader.exec_module(_mod)
-        except Exception as exc:  # noqa: BLE001
-            return "refused", f"autofix unavailable: {type(exc).__name__}: {exc}"
-        delegate = _mod.delegate
-    try:
-        return delegate(job, failures, rec, root=DATACORE_ROOT)
+        import shlex
+        import jobcheck
+        import taskledger as L
+        space = jobcheck.home_space(DATACORE_ROOT, space_for("system", DATACORE_ROOT))
+        if not space or not L.switched(space):
+            return "refused", "no task-ledger space available for repair delegation"
+        key = f"repair:{job.name}"
+        existing = _existing_repair_status(L.state_of(space)[0], key, job.name)
+        if existing:
+            return existing
+        job_spec, check_manifest = _manifest_job_spec(job, _ACTIVE_MANIFEST, jobcheck)
+        who, person = jobcheck.assignee(job_spec, jobcheck.LiveRoster())
+        if person:
+            return "owner", f"{job.name} on {job.machine} belongs to a person"
+        if not who:
+            return "refused", f"no repairer available for {job.name} on {job.machine}"
+        return _file_delegated_repair(
+            space, job, job_spec, check_manifest, failures, key, who, jobcheck, L, shlex)
     except Exception as exc:  # noqa: BLE001 -- verification must not break on this
         return "refused", f"{type(exc).__name__}: {exc}"
+
+
+def _file_delegated_repair(space, job, job_spec, check_manifest, failures, key, who, jobcheck, L, shlex):
+    writer = L.writer_here(_default_actor())
+    sha = jobcheck.contract(job_spec)
+    led = L.Ledger(space, writer)
+    tid, added = led.ensure(
+        f"Repair {job.name}: failing on {job.machine}",
+        key=key, state="TODO", tags=["AI"], assignee=who, job=job.name, machine=job.machine,
+        contract=sha, body="\n".join(failures[:6]), requested_by=writer, route="dev",
+    )
+    if not added:
+        return "exists", f"open repair {tid} already exists for {job.name}"
+    q = shlex.quote
+    mflag = f" --manifest {q(str(check_manifest))}" if check_manifest is not None else ""
+    led.set(tid, check=f"python3 {q(str(jobcheck.SELF))} check --job {q(job.name)} "
+                       f"--machine {q(job.machine)} --contract {sha} --task {q(tid)}{mflag}")
+    return "delegated", f"repair item {tid} filed for {job.name}"
 
 
 def _escalate_once(job_name: str, detail: str) -> bool:
     """True the first time this job's current escalation reaches the owner."""
     try:
-        from jobs.autofix import escalate_once
+        import job_alerts
     except Exception:  # noqa: BLE001 -- cannot tell: say it rather than lose it
         return True
     # Keyed by the reason minus its numbers' noise: the class and fingerprint.
     import re as _re
     key = _re.sub(r"\d+ repair attempts", "N repair attempts", detail)
-    return escalate_once(job_name, key)
+    return job_alerts.should_escalate_once(None, job_name, key)
 
 
 def _file_task(job, rec: dict, failures: list[str]) -> str | None:
@@ -839,7 +902,7 @@ def _jobcheck_space(args):
 
 def _daily_compare(machine: str, manifest: Path, space: Path) -> str | None:
     """Once a day per machine, the old and the new verdicts on this machine's real files. An unexplained
-    difference, or a comparison that cannot run, removes the marker (owner, 13 December 2026)."""
+    difference, or a comparison that cannot run, switches this machine back (owner, 13 December 2026)."""
     import json
     import re
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", machine).lstrip(".")
@@ -891,7 +954,7 @@ def main(argv: list[str] | None = None) -> None:
     # MSG-11: collect escalations during the job loop; flush grouped at the end.
     _pending_escalations = {}
 
-    manifest_path = Path(args.manifest) if args.manifest else _default_manifest_path()
+    manifest_path = _set_active_manifest(args)
 
     if args.doctor:
         _run_doctor(args.machine, manifest_path)

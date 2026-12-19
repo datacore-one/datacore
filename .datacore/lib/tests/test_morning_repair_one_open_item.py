@@ -34,8 +34,7 @@ def run_sweep(tmp_path, monkeypatch, findings=(V2,)):
     monkeypatch.setattr(M, "_repairer", lambda: "miles")   # CI has no private principals registry
     import actor_identity
     monkeypatch.setattr(actor_identity, "this_actor", lambda: "winston")
-    import jobs.autofix
-    monkeypatch.setattr(jobs.autofix, "_space", lambda root: space)
+    monkeypatch.setattr(M, "_repair_space", lambda root: space)
     return space
 
 

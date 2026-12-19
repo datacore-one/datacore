@@ -28,14 +28,13 @@ def test_delegate_item_carries_a_check(monkeypatch, tmp_path):
     """The repair task delegate() files carries a 'check' naming the finding id, so the runner can close it on
     evidence instead of leaving it waiting for a review for ever."""
     import actor_identity
-    import jobs.autofix as _af
     import taskledger
 
     (tmp_path / ".datacore").mkdir()
     (tmp_path / ".datacore" / "ledger-phase").write_text("taskledger\n")
     monkeypatch.setenv("DATACORE_LEDGER_WRITER", "miles@dayshift")
     monkeypatch.setattr(M, "_repairer", lambda: "miles")
-    monkeypatch.setattr(_af, "_space", lambda root: tmp_path)
+    monkeypatch.setattr(M, "_repair_space", lambda root: tmp_path)
     monkeypatch.setattr(actor_identity, "this_actor", lambda strict=False: "miles")
 
     finding = {"id": "v2-egress-declared", "kind": "v2",
