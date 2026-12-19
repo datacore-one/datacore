@@ -123,7 +123,7 @@ def test_nothing_of_ours_is_a_default():
 def test_a_fresh_install_verifies_no_job_of_ours(tmp_path):
     inst = F.follow_guide(tmp_path)
     for machine in ("mac", "box", "nightshift"):
-        p = inst.run(f"python3 .datacore/lib/job_verify.py --machine {machine} --no-emit")
+        p = inst.run(f"python3 .datacore/lib/jobcheck.py run --machine {machine} --dry")
         out = p.stdout + p.stderr
         names = sorted(set(re.findall(r"job '([^']+)'", out)))
         checked = re.search(r"^OK (\d+) jobs", p.stdout, re.M)

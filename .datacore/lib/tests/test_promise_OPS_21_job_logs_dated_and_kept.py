@@ -45,7 +45,7 @@ def _install_hermes(tmp_path):
     # The real lib, so whatever the installed cron line calls exists -- except the
     # verifier itself (a stub that prints plain lines) and the roster lookup.
     for entry in LIB.iterdir():
-        if entry.name in {"actor_identity.py", "job_verify.py", "tests", "__pycache__"}:
+        if entry.name in {"actor_identity.py", "job_verify.py", "jobcheck.py", "tests", "__pycache__"}:
             continue
         (lib / entry.name).symlink_to(entry)
     registry.joinpath("infrastructure.yaml").write_text(
@@ -60,6 +60,7 @@ def _install_hermes(tmp_path):
         "print('hermes-heartbeat OK')\n"
         "print('tris-research FAIL artifact stale')\n"
         "print('summary: 1 failing', file=sys.stderr)\n")
+    lib.joinpath("jobcheck.py").write_text(lib.joinpath("job_verify.py").read_text())
     bindir = tmp_path / "bin"
     bindir.mkdir()
     # A wrapper, not a symlink: a symlinked venv interpreter loses its venv (and PyYAML).
@@ -83,11 +84,11 @@ def _install_hermes(tmp_path):
 
 def test_every_line_the_agent_host_verifier_logs_is_dated(tmp_path):
     store, env, state, setup = _install_hermes(tmp_path)
-    lines = [l for l in store.read_text().splitlines() if "job_verify" in l]
+    lines = [l for l in store.read_text().splitlines() if re.search(r"job_verify|jobcheck", l)]
     assert len(lines) == 1, f"no job-verify cron installed:\n{setup.stdout[-1500:]}{setup.stderr[-800:]}"
     command = lines[0].split(None, 5)[5]
     subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=120)
-    logs = [p for p in state.rglob("*") if p.is_file() and "job_verify" in p.name]
+    logs = [p for p in state.rglob("*") if p.is_file() and re.search(r"job_verify|jobcheck", p.name)]
     assert logs, f"the cron line wrote no log: {command}"
     written = [l for p in logs for l in p.read_text().splitlines() if l.strip()]
     assert any("hermes-heartbeat OK" in l for l in written), written
