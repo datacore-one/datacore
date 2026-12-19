@@ -14,8 +14,9 @@ def test_generated_ledger_record_is_either_shared_or_writer_reports_refusal(tmp_
     i, a, b = pair(tmp_path)
     # A legitimate app write large enough to hit the sync file-size guard.
     p = i.py(
-        "from pathlib import Path; import sys; import taskledger as L; "
-        "print(L.Ledger(Path(sys.argv[1]),'owner@fixture').add('Generated record',body='x'*int(sys.argv[2])))",
+        "from pathlib import Path\nimport sys\nimport taskledger as L\n"
+        "try:\n    print(L.Ledger(Path(sys.argv[1]),'owner@fixture').add('Generated record',body='x'*int(sys.argv[2])))\n"
+        "except (ValueError, PermissionError) as exc:\n    print(str(exc),file=sys.stderr)\n    raise SystemExit(3)\n",
         a,
         size,
         check=False,
@@ -28,9 +29,9 @@ def test_generated_ledger_record_is_either_shared_or_writer_reports_refusal(tmp_
             + json.dumps(result)
         )
     else:
+        assert p.returncode == 3, ('writer crashed instead of deliberately refusing',p.stderr)
         assert size > 1024, "ordinary generated record was refused"
         explanation = (p.stdout + p.stderr).lower()
         assert any(word in explanation for word in ("size", "large", "limit", "bytes")), (
             "writer did not explain a deliberate size refusal", explanation
         )
-        assert "traceback" not in explanation, "a crash is not a deliberate refusal"

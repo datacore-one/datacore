@@ -56,3 +56,6 @@ def test_conflict_becomes_one_task_and_unrelated_work_keeps_flowing(tmp_path, ro
     sync(i, a)
     assert (a / 'later-outgoing.md').read_text() == 'later outgoing'
     assert (b / 'later-incoming.md').read_text() == 'later incoming'
+    open_repairs = [t for t in i.state(b)[0].values() if 'conflict.md' in json.dumps(t) and t['state'] not in {'DONE','CANCELLED','DEFERRED'}]
+    assert len(open_repairs) == 1, 'unresolved conflict disappeared from open work'
+    assert 'conflict.md' in i.ledger(b, 'print').stdout, 'unresolved conflict absent from owner task list'
