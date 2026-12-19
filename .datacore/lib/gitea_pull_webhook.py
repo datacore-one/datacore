@@ -28,7 +28,9 @@ def _sync_space(space_dir: Path) -> str:
     """Sync one space through gitsync and return its state string."""
     import gitsync
     try:
-        cat = gitsync.category(space_dir, DATA_DIR, gitsync.registry(DATA_DIR)) or "knowledge"
+        cat = gitsync.category(space_dir, DATA_DIR, gitsync.registry(DATA_DIR))
+        if cat is None:
+            return "refused"
         return gitsync.sync_repo(space_dir, cat).get("state") or "error"
     except Exception:  # transport errors must not expose local paths or credentials
         return "error"

@@ -518,10 +518,9 @@ jobs:
     # demonstrated (cos_sync logged it 1,326 times). This contract is what
     # turns the artifact into an alert.
     #
-    # Asserts the SUMMARY line rather than the absence of the word "FAIL":
-    # unreachable repos are reported in the body by design and must not read
-    # as failure, or the check goes permanently red on a credential gap and
-    # stops being read.
+    # Asserts the gitsync status line (`^OK sync `) written on every run to
+    # ~/.datacore/state/sync-status.txt; blocked, refused, or unreachable repos
+    # write `FAIL sync` and surface as a real check failure.
     schedule: "10 6,18 * * *"
     cmd: "python3 ~/Data/.datacore/lib/gitsync.py run --root ~/Data"
     on_fail: telegram

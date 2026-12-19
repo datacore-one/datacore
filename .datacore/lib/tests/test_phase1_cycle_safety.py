@@ -38,7 +38,7 @@ if name == 'gitsync':
     reason = os.environ['AUDIT_REASON']
     if 'offline' in reason:
         print(f"OFFLINE 9-test: {reason}")
-        sys.exit(0)
+        sys.exit(1)
     print(f"BLOCKED 9-test: {reason}")
     sys.exit(1)
 print('stage succeeded')
@@ -142,3 +142,30 @@ def test_one_space_failing_its_sync_does_not_stop_the_others(tmp_path):
     assert 'sync 1-bad: FAILED (task ledger): refused: not on main' in proc.stdout
     status = (state / 'phase1-cycle-status.txt').read_text()
     assert proc.returncode == 1 and status.startswith('FAIL') and '1-bad' in status
+
+
+def test_repeat_offline_and_unreachable_read_sync_attention(tmp_path):
+    """Repeat gitsync runs suppress stdout; cycle reads sync-attention.txt for both OFFLINE and UNREACHABLE."""
+    for kind, expect_ok in [('OFFLINE', True), ('UNREACHABLE', False)]:
+        sub = tmp_path / kind.lower()
+        scripts = sub / 'scripts'; scripts.mkdir(parents=True)
+        root = sub / 'data'; space = root / '9-test'
+        (space / '.datacore/events').mkdir(parents=True)
+        (space / '.git').mkdir()
+        (space / '.datacore/ledger-phase').write_text('1\n')
+        state = sub / 'state'; state.mkdir()
+        (state / 'sync-attention.txt').write_text(f'{kind} 9-test: repeated condition\n')
+        shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
+        shutil.copyfile(LIB / 'runtime_shell.sh', scripts / 'runtime_shell.sh')
+        (scripts / 'gitsync.py').write_text(
+            "import sys\nprint('NOTE 9-test: side branch')\nsys.exit(1)\n" if expect_ok else "import sys\nsys.exit(1)\n"
+        )
+        for name in ('ledger_ingest_org', 'ledger_project_org'):
+            (scripts / f'{name}.py').write_text("print('ok')\n")
+        env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state), DATACORE_PYTHON=sys.executable)
+        proc = subprocess.run(['bash', str(scripts / 'cycle.sh')], env=env, capture_output=True, text=True, timeout=30)
+        assert (proc.returncode == 0) is expect_ok, proc.stdout + proc.stderr
+        if expect_ok:
+            assert 'offline' in proc.stdout
+        else:
+            assert 'UNREACHABLE 9-test: repeated condition' in proc.stdout

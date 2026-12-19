@@ -363,3 +363,66 @@ def test_taskledger_add_and_ensure_take_lock_before_key_check(tmp_path: Path) ->
     assert added1 is True and added2 is False and tid1 == tid2
     with pytest.raises(ValueError, match="k:unique"):
         log.add("Conflict task", key="k:unique")
+
+
+def test_taskledger_write_fence_blocks_before_creating_ledger_dir(tmp_path: Path, monkeypatch) -> None:
+    fenced = tmp_path / "fenced"
+    repo = fenced / "5-test"
+    repo.mkdir(parents=True)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITE_FENCE", str(fenced))
+    led = L.Ledger(repo, "alice@host")
+    with pytest.raises(PermissionError):
+        led.add("Blocked write")
+    assert not (repo / "ledger").exists()
+
+
+def test_jobcheck_alert_log_enforces_cooldown_withheld_and_dry_output(tmp_path: Path, monkeypatch) -> None:
+    class _FakeRoster:
+        def __init__(self, people, agents):
+            self._people, self._agents = people, agents
+        def person_on(self, m):
+            return self._people.get(m)
+        def resident_agent(self, m):
+            return None if self.person_on(m) else self._agents.get(m)
+        def repairer(self, m):
+            return next((a for a in self._agents.values() if a != self.resident_agent(m)), None)
+        def owner(self):
+            return "owner"
+        def always_on(self, m):
+            return True
+
+    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
+    space = tmp_path / "space"
+    space.mkdir()
+    person_roster = _FakeRoster({"box": "owner"}, {})
+    missing = tmp_path / "missing.log"
+    jobs = [{"name": "demo-person", "machine": "box", "schedule": "0 * * * *",
+             "artifacts": [{"path": str(missing), "check": "exists", "max_age_hours": 1}]}]
+
+    # Dry run emits diagnostic FAILED lines without alert: and without mutating state.
+    dry = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0, dry=True, alert="log")
+    assert any("job 'demo-person' FAILED:" in line for line in dry["lines"])
+    assert not any(line.startswith("alert:") for line in dry["lines"])
+    assert not (tmp_path / "state" / "job-alert-cooldown.json").exists()
+
+    # Live --alert log emits alert once, then respects 24h MSG-3 cooldown.
+    first = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0, alert="log")
+    assert any(line.startswith("alert:") for line in first["lines"])
+    second = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0 + 1800.0, alert="log")
+    assert not any(line.startswith("alert:") for line in second["lines"])
+
+    # Withheld WAITING repair past 24h alerts once via --alert log and marks alerted_at (MSG-13).
+    agent_roster = _FakeRoster({}, {"box": "winston", "nightshift": "miles"})
+    jobs_a = [{"name": "demo-agent", "machine": "box", "schedule": "0 * * * *",
+               "artifacts": [{"path": str(missing), "check": "exists", "max_age_hours": 1}]}]
+    led = L.Ledger(space, "jobcheck@box")
+    tid = led.add("repair demo-agent", key="repair:demo-agent", state="WAITING", waiting_for="needs creds")
+    assert tid
+    r0 = jobcheck.run(jobs_a, "box", space, agent_roster, now=1_900_000.0, alert="log")
+    assert any("not yet due" in line for line in r0["lines"])
+    r1 = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0, alert="log")
+    assert not any(line.startswith("alert:") for line in r1["lines"])
+    r2 = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0 + 90_000.0, alert="log")
+    assert any("alert: needs creds" in line for line in r2["lines"])
+    r3 = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0 + 91_800.0, alert="log")
+    assert not any(line.startswith("alert:") for line in r3["lines"])

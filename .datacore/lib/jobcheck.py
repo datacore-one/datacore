@@ -462,7 +462,14 @@ def _clear_job_alerts(name, now, dry):
     job_alerts.observe_withheld(None, name, failed=False, withheld=False, now=now)
 
 
-def _emit_log_alert(notes, j, failures, reason):
+def _emit_log_alert(notes, j, failures, reason, *, withheld=False, sig="", now=0.0):
+    import job_alerts
+    if withheld:
+        job_alerts.mark_withheld_alerted(None, j["name"], now=now)
+    else:
+        if not job_alerts.is_alert_due(None, j["name"], now=now):
+            return
+        job_alerts.mark_alert_sent(None, j["name"], artifact_sig=sig, now=now)
     if notes is not None:
         notes.extend([f"job '{j['name']}' FAILED:", *(f"  - {f}" for f in failures),
                       f"alert: {reason}"])
@@ -478,7 +485,9 @@ def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig=""
             return
     if channel == "log":
         if relay_log:
-            _emit_log_alert(notes, j, failures, reason or ("repair stalled" if withheld else "operator action required"))
+            _emit_log_alert(notes, j, failures,
+                            reason or ("repair stalled" if withheld else "operator action required"),
+                            withheld=withheld, sig=sig, now=now)
         return
     item = {"job": j["name"], "channel": channel, "failures": failures, "reason": reason, "sig": sig}
     if withheld:
@@ -511,7 +520,7 @@ def _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, chann
     _, person = assignee(j, roster)
     if person:
         _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now),
-                             dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log)
         return
     waiting = next((t for t in keyed if t.get("state") == "WAITING"), None)
     if waiting is not None:
@@ -527,6 +536,8 @@ def _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, chann
 def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space, manifest, notes,
                         dry, channel, now, alert_items, relay_log=False):
     name = j["name"]
+    if dry:
+        notes.extend([f"job '{name}' FAILED:", *(f"  - {f}" for f in failures)])
     if any(t["state"] != "DONE" for t in keyed):
         _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now,
                                 alert_items, notes=notes, relay_log=relay_log)
@@ -536,13 +547,13 @@ def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
         notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
         _queue_failure_alert(alert_items, j, failures, channel,
                              reason=f"no repairer for {name} on {machine}", sig=_artifact_sig(j, now),
-                             dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log)
         return 0
     if not dry:
         _file_repair(j, machine, failures, keyed, led, writer, who, person, space, manifest, notes)
     if person:
         _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now),
-                             dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log)
     return 1
 
 

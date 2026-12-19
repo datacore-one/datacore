@@ -65,12 +65,18 @@ offline_only() {
   # Check both stdout log and sync-attention.txt (gitsync suppresses repeat stdout lines).
   local log="$1" name="$2"
   grep -qE '^OFFLINE |fetch failed \(offline\?\)' "$log" 2>/dev/null && return 0
-  [ ! -s "$log" ] && grep -qE "^OFFLINE ${name}:" "$STATE/sync-attention.txt" 2>/dev/null
+  # Repeat offline runs suppress stdout (or emit only NOTE lines); match literally in sync-attention.txt.
+  if ! grep -qE '^(BLOCKED|REFUSED|UNREACHABLE|CONFLICT) ' "$log" 2>/dev/null; then
+    [ -f "$STATE/sync-attention.txt" ] && awk -v p="OFFLINE ${name}:" 'index($0, p) == 1 { found=1; exit } END { exit !found }' "$STATE/sync-attention.txt" && return 0
+  fi
+  return 1
 }
 converge_reason() {
   local log="$1" name="$2" r
-  r="$(grep -E '^(BLOCKED|REFUSED|OFFLINE|CONFLICT) ' "$log" 2>/dev/null | head -1)"
-  [ -n "$r" ] || r="$(grep -E "^(BLOCKED|REFUSED|OFFLINE) ${name}:" "$STATE/sync-attention.txt" 2>/dev/null | head -1)"
+  r="$(grep -E '^(BLOCKED|REFUSED|UNREACHABLE|OFFLINE|CONFLICT) ' "$log" 2>/dev/null | head -1)"
+  if [ -z "$r" ] && [ -f "$STATE/sync-attention.txt" ]; then
+    r="$(awk -v n="${name}:" '($1 == "BLOCKED" || $1 == "REFUSED" || $1 == "UNREACHABLE" || $1 == "OFFLINE") && $2 == n { print; exit }' "$STATE/sync-attention.txt" 2>/dev/null)"
+  fi
   [ -n "$r" ] || r="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -1)"
   printf '%s' "${r:-no output}"
 }

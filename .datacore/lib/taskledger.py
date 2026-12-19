@@ -591,10 +591,15 @@ class Ledger:
         self.path = self.repo / DIR / f"{writer}.jsonl"
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
+    def _prepare_write(self):
+        _check_ledger_writer_identity(self.repo, self.writer)
+        _fenced(self.repo)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
     def add(self, title, state="TODO", **fields):
         key = fields.get("key")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(self.path):
+        self._prepare_write()
+        with _locked(self.repo / DIR):
             if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
                 raise ValueError(f"a task with key {key} is open or was cancelled")
             return self._append_unlocked("create", None, {"title": title, "state": state, **dates(fields)})["task"]
@@ -602,8 +607,8 @@ class Ledger:
     def ensure(self, title, key, state="TODO", **fields):
         """(id, added): the task under `key`, added only when none is open or was cancelled. Repairs, cadences
         and every 'file this once' caller use it (phase E: six check-then-create paths became this one)."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(self.path):
+        self._prepare_write()
+        with _locked(self.repo / DIR):
             for t in state_of(self.repo)[0].values():
                 if t.get("key") == key and t["state"] != "DONE":
                     return t["id"], False
@@ -643,8 +648,8 @@ class Ledger:
         return clean
 
     def append(self, kind, task, data, event_id=None, extra=None):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(self.path):
+        self._prepare_write()
+        with _locked(self.repo / DIR):
             return self._append_unlocked(kind, task, data, event_id=event_id, extra=extra)
 
     def _append_unlocked(self, kind, task, data, event_id=None, extra=None):

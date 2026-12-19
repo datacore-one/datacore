@@ -72,7 +72,7 @@ def scenario(name, *, artifact_age_h, max_h, events, content="OK phase1-cycle x 
                         str(d / "manifest.yaml"), "--dry", "--alert", "log"],
                        env=env, capture_output=True, text=True, timeout=120, cwd="/tmp")
     out = (r.stdout + r.stderr).strip()
-    ok = out.splitlines()[0].startswith("OK ") if out else False
+    ok = (r.returncode == 0)
     good = ok == expect_ok and (expect_text is None or expect_text in out)
     print(f"{'ok  ' if good else 'FAIL'} {name:44} verdict={'OK' if ok else 'FAILED'}"
           + ("" if good else f"\n       output: {out[:400]}"))
