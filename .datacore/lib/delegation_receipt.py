@@ -58,8 +58,7 @@ def _commit(path: Path) -> None:
             return                                  # not in a checkout: nothing to commit
         if git('check-ignore', '-q', '--', path.name).returncode == 0:
             return                                  # ignored: a local record, by choice
-        rel = path.resolve().relative_to(Path(top.stdout.strip()).resolve()).as_posix()
-        from ledger_transport import _repo_lock
+        from gitsync import lock as _repo_lock
         with _repo_lock(Path(top.stdout.strip())):
             added = git('add', '--', path.name)
             if added.returncode:

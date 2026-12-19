@@ -1111,34 +1111,6 @@
     "mccabe": 16,
     "span": 38
   },
-  "git_fleet_sync.py::_land": {
-    "mccabe": 48,
-    "span": 196
-  },
-  "git_fleet_sync.py::_pull": {
-    "mccabe": 15,
-    "span": 99
-  },
-  "git_fleet_sync.py::fetch_default": {
-    "mccabe": 11,
-    "span": 22
-  },
-  "git_fleet_sync.py::incoming_losses": {
-    "mccabe": 17,
-    "span": 49
-  },
-  "git_fleet_sync.py::is_junk": {
-    "mccabe": 11,
-    "span": 36
-  },
-  "git_fleet_sync.py::main": {
-    "mccabe": 118,
-    "span": 259
-  },
-  "git_fleet_sync.py::sync_repo": {
-    "mccabe": 16,
-    "span": 86
-  },
   "git_integration.py::integrate": {
     "mccabe": 14,
     "span": 68
@@ -1230,22 +1202,6 @@
   "gitsync.py::take_updates": {
     "mccabe": 18,
     "span": 31
-  },
-  "gitsync_compare.py::classify": {
-    "mccabe": 23,
-    "span": 19
-  },
-  "gitsync_compare.py::code_repos": {
-    "mccabe": 12,
-    "span": 11
-  },
-  "gitsync_compare.py::compare_code": {
-    "mccabe": 41,
-    "span": 78
-  },
-  "gitsync_compare.py::compare_space": {
-    "mccabe": 17,
-    "span": 36
   },
   "gtd_decision_board.py::_ops": {
     "mccabe": 22,
@@ -1647,22 +1603,6 @@
     "mccabe": 19,
     "span": 28
   },
-  "job_verify.py::_dispatch_alert": {
-    "mccabe": 34,
-    "span": 143
-  },
-  "job_verify.py::_file_task": {
-    "mccabe": 12,
-    "span": 44
-  },
-  "job_verify.py::_not_yet_due": {
-    "mccabe": 16,
-    "span": 40
-  },
-  "job_verify.py::main": {
-    "mccabe": 34,
-    "span": 119
-  },
   "job_verify_alert_filter.py::operator_facing": {
     "mccabe": 17,
     "span": 45
@@ -1702,10 +1642,6 @@
   "jobcheck.py::type_error": {
     "mccabe": 30,
     "span": 42
-  },
-  "jobcheck_compare.py::compare": {
-    "mccabe": 15,
-    "span": 22
   },
   "jobs/autofix.py::_repairs_switched": {
     "mccabe": 15,
@@ -1926,66 +1862,6 @@
   "ledger_project_org.py::main": {
     "mccabe": 13,
     "span": 33
-  },
-  "ledger_transport.py::_converge_locked": {
-    "mccabe": 67,
-    "span": 308
-  },
-  "ledger_transport.py::_fetch_reason": {
-    "mccabe": 19,
-    "span": 33
-  },
-  "ledger_transport.py::_follow_origin_untrack": {
-    "mccabe": 15,
-    "span": 38
-  },
-  "ledger_transport.py::_incoming_rewrites": {
-    "mccabe": 11,
-    "span": 43
-  },
-  "ledger_transport.py::_keep_both": {
-    "mccabe": 16,
-    "span": 42
-  },
-  "ledger_transport.py::_push_with_retry": {
-    "mccabe": 11,
-    "span": 55
-  },
-  "ledger_transport.py::_registry": {
-    "mccabe": 21,
-    "span": 51
-  },
-  "ledger_transport.py::_waiting": {
-    "mccabe": 16,
-    "span": 28
-  },
-  "ledger_transport.py::classify": {
-    "mccabe": 16,
-    "span": 47
-  },
-  "ledger_transport.py::file_conflict_tasks": {
-    "mccabe": 14,
-    "span": 49
-  },
-  "ledger_transport.py::load_slots": {
-    "mccabe": 15,
-    "span": 27
-  },
-  "ledger_transport.py::main": {
-    "mccabe": 18,
-    "span": 72
-  },
-  "ledger_transport.py::resolve_in_progress": {
-    "mccabe": 25,
-    "span": 50
-  },
-  "ledger_transport.py::sync_outcomes": {
-    "mccabe": 17,
-    "span": 32
-  },
-  "ledger_transport.py::sync_repo": {
-    "mccabe": 18,
-    "span": 42
   },
   "link_verifier.py::LinkVerifier._proxied_verdict": {
     "mccabe": 11,

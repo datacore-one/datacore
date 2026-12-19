@@ -6,6 +6,7 @@
 # this repository are listed; its lifecycle model is checked in that repo.
 # Models of the old ledger (deleted 2026-12-06) still build but cover no code:
 # LedgerSpec/Hlc.lean, LedgerSpec/Item.lean, LedgerSpec/Converge.lean, LedgerSpec/Chain.lean, LedgerSpec/Author.lean, LedgerSpec/HubFinality.lean, DatacoreSpec/LedgerPolicy.lean, DatacoreSpec/LedgerSeal.lean.
+# Legacy ledger_transport.py and git_fleet_sync.py deleted in v3.0.0 Step-13 (2026-12-19); replaced by gitsync.py.
 libraries: [LedgerSpec, DatacoreSpec]
 allowed_axioms: [propext, Classical.choice, Quot.sound]
 models:
@@ -28,9 +29,9 @@ models:
   - model: DatacoreSpec/Guards.lean
     covers: [.datacore/lib/hooks/restricted_hosts_guard.py, .datacore/lib/hooks/injection_integrity_guard.py, .datacore/lib/hooks/log_ownership_guard.py, .datacore/lib/tool_policy.py, .datacore/lib/egress_runtime_check.py, .datacore/lib/egress_scan.py, .datacore/lib/hooks.py, .datacore/lib/pre_push_scan.py, .datacore/lib/commit_gate.py]
   - model: DatacoreSpec/Publication.lean
-    covers: [.datacore/lib/publication_workspace_gc.py, .datacore/lib/publication_state.py, .datacore/lib/writeback_store.py, .datacore/lib/worktree_lifecycle.py, .datacore/lib/ledger_transport.py]
+    covers: [.datacore/lib/publication_workspace_gc.py, .datacore/lib/publication_state.py, .datacore/lib/writeback_store.py, .datacore/lib/worktree_lifecycle.py]
   - model: DatacoreSpec/GitFleet.lean
-    covers: [.datacore/lib/git_relay.py, .datacore/lib/git_fleet_sync.py, .datacore/lib/git_branch_hygiene.py, .datacore/lib/cron_install.py, .datacore/lib/visitor_join.py, .datacore/lib/actor_identity.py]
+    covers: [.datacore/lib/git_relay.py, .datacore/lib/git_branch_hygiene.py, .datacore/lib/cron_install.py, .datacore/lib/visitor_join.py, .datacore/lib/actor_identity.py]
   - model: DatacoreSpec/Reconcile.lean
     covers: [.datacore/lib/gh_reconcile.py, .datacore/lib/sync/conflict.py]
   - model: DatacoreSpec/Detectors.lean

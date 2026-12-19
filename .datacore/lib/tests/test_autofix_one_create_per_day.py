@@ -73,20 +73,3 @@ def test_the_first_failure_is_still_delegated(tmp_path, monkeypatch):
     assert state == "delegated", why
     assert len(_lines(space)) == 1
 
-
-def test_an_existing_repair_is_not_escalated_to_the_operator(tmp_path, monkeypatch):
-    """`exists` means the repair is already in hand: the operator is not paged
-    for it, exactly as when it was delegated a run earlier."""
-    monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
-    import job_verify as jv
-    monkeypatch.setattr(jv, "_NO_EMIT", False)
-    monkeypatch.setattr(jv, "_delegate_repair", lambda job, failures, rec: ("exists", "autofix-x already filed"))
-    monkeypatch.setattr(jv, "_file_task", lambda job, rec, failures: None)
-    sent = []
-    monkeypatch.setattr(jv, "_send_telegram", lambda message: sent.append(message) or True)
-    out = tmp_path / "out.log"
-    out.write_text("bad\n")
-
-    jv._dispatch_alert("telegram", "nightshift-x", ["bad"], job=_job(artifact=out))
-
-    assert sent == [], "an already-filed repair paged the operator"

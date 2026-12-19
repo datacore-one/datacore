@@ -117,10 +117,9 @@ def _try_transport_lock(repo, timeout):
     probe = textwrap.dedent(f"""
         import sys; sys.path.insert(0, {str(LIB)!r})
         from pathlib import Path
-        import ledger_transport
-        ledger_transport._REPO_LOCK_TIMEOUT = {timeout}
+        import gitsync
         try:
-            with ledger_transport._repo_lock(Path({str(repo)!r})):
+            with gitsync.lock(Path({str(repo)!r}), wait={timeout}):
                 pass
             print('ACQUIRED')
         except Exception as exc:
@@ -136,19 +135,17 @@ def test_a_publication_from_a_linked_worktree_excludes_the_main_checkouts_autosa
     repository must take the same lock. `worktree-7` and `1-fixture` did not."""
     linked = tmp_path / "worktree-7"
     git(repo, "worktree", "add", "-q", "--detach", str(linked), "main")
-    from ledger_transport import _repo_lock
-    with _repo_lock(linked):
+    import gitsync
+    with gitsync.lock(linked):
         assert _try_transport_lock(repo, 0.5).startswith("BLOCKED")
     assert _try_transport_lock(repo, 5) == "ACQUIRED"
 
 
 def test_main_checkout_keeps_its_existing_lock_name(repo):
-    import ledger_transport
-    assert ledger_transport._lock_name(repo) == "1-fixture"
+    import gitsync
     linked = repo.parent / "elsewhere"
     git(repo, "worktree", "add", "-q", "--detach", str(linked), "main")
-    assert ledger_transport._lock_name(linked) == "1-fixture"
-    assert ledger_transport._lock_name(repo.parent / "not-a-repo") == "not-a-repo"
+    assert gitsync.lock_file(linked) == gitsync.lock_file(repo)
 
 
 # --- Finding 3: a second write queued before the first was processed ----------

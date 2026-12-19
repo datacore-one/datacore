@@ -197,10 +197,6 @@ tests:
     only: [test_the_effective_mail_pull_on_this_install_reads_the_pod]
     needs: [file:.datacore/lib/jobs/manifest.local.yaml]
     why: a local override replaces the tracked job by name
-  - test: .datacore/lib/tests/test_job_verify.py
-    only: [test_it_falls_back_to_the_manifest_beside_the_code]
-    needs: [file:.datacore/registry/infrastructure.yaml]
-    why: the tracked manifest is used only where the roster names a machine it schedules (INS-5)
   - test: .datacore/lib/tests/test_jobs_grounded.py
     only:
       - test_every_job_cmd_resolves
@@ -231,15 +227,15 @@ tests:
     only: [test_this_installation_actually_has_a_visitor]
     needs: [file:.datacore/registry/infrastructure.yaml]
     why: the visitor is a machine in the install's roster
-  - test: .datacore/lib/tests/test_promise_INB8_inbox_processed_nightly.py
+  - test: .datacore/modules/chief-of-staff/tests/test_promise_INB8_inbox_processed_nightly.py
     only: [test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended]
     needs: [module:chief-of-staff]
     why: runs the inbox job's real script in chief-of-staff's sandbox harness
-  - test: .datacore/lib/tests/test_promise_INB8_inbox_processed_nightly.py
+  - test: .datacore/modules/chief-of-staff/tests/test_promise_INB8_inbox_processed_nightly.py
     only: [test_last_night_every_inbox_was_processed]
     needs: [file:install.yaml, role:system/.datacore/events]
     why: reads this install's spaces, held roles and the system space's ledger
-  - test: .datacore/lib/tests/test_promise_INB8_inbox_processed_nightly.py
+  - test: .datacore/modules/chief-of-staff/tests/test_promise_INB8_inbox_processed_nightly.py
     only: [test_the_processor_routes_each_entry_and_leaves_only_the_undecidable_one_marked]
     needs: [agent]
     why: a real agent session (DATACORE_AGENT_EVALS=1)
@@ -607,22 +603,6 @@ tests:
       - test_winstons_own_host_still_records_its_jobs
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_ledger_event.sh
-  - test: .datacore/lib/tests/test_sim_harsh_sync_fixes.py
-    only: [test_cos_sync_never_says_unknown_when_the_transport_could_not_run]
-    needs: [module:chief-of-staff]
-    why: runs chief-of-staff's cos_sync.sh
-  - test: .datacore/lib/tests/test_sync_conflict_org_and_alerts.py
-    only:
-      - test_cos_sync_alerts_once_for_one_conflict
-      - test_cos_sync_alerts_once_for_a_conflict_another_sync_met_first
-    needs: [module:chief-of-staff]
-    why: runs chief-of-staff's cos_sync.sh
-  - test: .datacore/lib/tests/test_sync_conflict_alert_shared_marker.py
-    only:
-      - test_fleet_sync_alerts_first_then_cos_sync_stays_quiet
-      - test_cos_sync_alerts_first_then_fleet_sync_meeting_it_again_does_not_fail
-    needs: [module:chief-of-staff]
-    why: runs chief-of-staff's cos_sync.sh
   - test: .datacore/lib/tests/test_fleet_probe_in_pod.py
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_fleet_probe.sh in the OPS-14 sandbox

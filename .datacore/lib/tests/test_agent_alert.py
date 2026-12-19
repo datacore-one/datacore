@@ -135,9 +135,9 @@ def test_job_verify_and_the_promise_board_deliver_through_it_as_the_host_command
     monkeypatch.delenv("DATACORE_ALERT_COMMAND", raising=False)
     monkeypatch.setenv("DATACORE_ALERTS_FILE", str(alerts))
     sys.path.insert(0, str(LIB))
-    import job_verify
+    import alert_route
     import promise_nightly
-    assert job_verify._send_command("job 'hermes-creds-sync' FAILED") is True
+    assert alert_route.send_command("job 'hermes-creds-sync' FAILED") is True
     ok, why = promise_nightly.send_to_firm("A promise turned red on Tris's machine")
     assert ok, why
     assert [p["fields"].get("chat_id") for p in H.posts(tmp_path)] == [GROUP, GROUP]

@@ -17,7 +17,7 @@ import v2_verify as V  # noqa: E402
 def _check(tmp_path, monkeypatch, rel: str, text: str):
     lib = tmp_path / ".datacore" / "lib"
     lib.mkdir(parents=True)
-    (lib / "ledger_transport.py").write_text("# merge, never rebase\n")
+    (lib / "gitsync.py").write_text("# merge, never rebase\n")
     f = tmp_path / ".datacore" / rel
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(text)

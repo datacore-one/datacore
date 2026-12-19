@@ -104,11 +104,12 @@ def test_the_cli_prints_the_effective_list(tree, capsys):
 
 # ── every reader sees the local jobs ─────────────────────────────────────────
 
-def test_job_verify_default_sees_the_whole_list(tree, monkeypatch):
-    import job_verify
-    monkeypatch.setattr(job_verify, "DATACORE_ROOT", tree)
-    path = job_verify._default_manifest_path()
-    assert {j.name for j in jm.load_manifest(path)} == {"shared", "tracked-only", "ours-only"}
+def test_jobcheck_default_sees_the_whole_list(tree):
+    import jobcheck
+    tracked = tree / ".datacore/lib/jobs/manifest.yaml"
+    jobs, ignored = jobcheck.load_list(tracked)
+    assert not ignored
+    assert {j["name"] for j in jobs} == {"shared", "tracked-only", "ours-only"}
 
 
 def test_fixtures_grounded_and_dashboard_read_the_effective_list(tree, monkeypatch):

@@ -1,0 +1,1 @@
+{"ok": true, "machine": "nightshift", "checked": "box"}

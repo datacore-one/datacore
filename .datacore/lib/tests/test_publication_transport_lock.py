@@ -29,14 +29,13 @@ def _repo(tmp_path):
 
 
 def _try_transport_lock(repo, timeout):
-    """What converge does, from ANOTHER process: take the repo lock, briefly."""
+    """What sync does, from ANOTHER process: take the repo sync lock, briefly."""
     probe = textwrap.dedent(f"""
         import sys; sys.path.insert(0, {str(LIB)!r})
         from pathlib import Path
-        from file_utils import file_lock, private_state_directory
-        lock = private_state_directory('locks') / {repo.name + '.lock'!r}
+        import gitsync
         try:
-            with file_lock(lock, lock_path=lock, timeout={timeout}):
+            with gitsync.lock(Path({str(repo)!r}), wait={timeout}):
                 print('ACQUIRED')
         except Exception as exc:
             print('BLOCKED', type(exc).__name__)

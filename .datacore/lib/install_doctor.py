@@ -197,7 +197,7 @@ def check_jobs(root: Path) -> dict:
             if infra.is_file() else set()
     except Exception as exc:  # noqa: BLE001
         return _item("jobs", None, f"could not read the job manifest or roster: {type(exc).__name__}",
-                     "python3 .datacore/lib/job_verify.py --help  (the manifest must parse)")
+                     "python3 .datacore/lib/jobcheck.py --help  (the manifest must parse)")
     foreign = [m for m in machines if m not in servers]
     if foreign:
         return _item("jobs", False,

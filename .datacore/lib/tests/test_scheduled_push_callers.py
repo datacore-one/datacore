@@ -94,29 +94,6 @@ def _upstream_commit(other: Path) -> str:
     return git(other, "rev-parse", "HEAD").stdout.strip()
 
 
-# ── 1. the claim tick (ledger_claim_run.sh) ────────────────────────────────
-
-
-def test_scheduled_owner_converge_still_publishes(fleet, monkeypatch):
-    import ledger_transport as lt
-    monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    space = fleet["space"]
-    mine = _local_commit(space)
-    res = lt.converge(space, root=fleet["root"], actor="laptop")
-    assert res.ok, res.reason
-    assert _remote_head(space) == mine
-
-
-def test_converge_without_an_actor_is_unchanged(fleet, monkeypatch):
-    """The slot job and every other caller name no actor: they publish."""
-    import ledger_transport as lt
-    monkeypatch.setenv("DATACORE_PUSH_MODE", "scheduled")
-    space = fleet["space"]
-    mine = _local_commit(space)
-    assert lt.converge(space, root=fleet["root"]).ok
-    assert _remote_head(space) == mine
-
-
 # ── 2. knowledge commits ───────────────────────────────────────────────────
 
 def test_scheduled_agent_knowledge_commit_is_not_pushed(fleet, monkeypatch):
@@ -225,7 +202,7 @@ def test_cli_policy_answers_now_or_deferred(fleet, mode, actor, urgent, expected
     env = {k: v for k, v in os.environ.items() if k != "DATACORE_PUSH_MODE"}
     if mode:
         env["DATACORE_PUSH_MODE"] = mode
-    p = subprocess.run([sys.executable, str(LIB / "ledger_transport.py"), "policy",
+    p = subprocess.run([sys.executable, str(LIB / "push_policy.py"),
                         "--actor", actor, *(["--urgent"] if urgent else [])],
                        capture_output=True, text=True, timeout=30, env=env)
     assert p.returncode == 0, p.stderr

@@ -31,3 +31,12 @@ def push_policy(actor: str, *, urgent: bool = False) -> str:
     except Exception:  # noqa: BLE001 -- a registry problem must not hold events back
         return "now"
     return "deferred" if str(entry.get("kind") or "") == "agent" else "now"
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--actor", required=True)
+    ap.add_argument("--urgent", action="store_true")
+    ns = ap.parse_args()
+    print(push_policy(ns.actor, urgent=ns.urgent))

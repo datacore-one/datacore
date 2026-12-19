@@ -15,16 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def test_the_suite_reads_no_real_alert_settings():
-    import job_verify
+    import alert_route
     assert os.environ.get("DATACORE_ALERTS_FILE"), "the test setup must point the alert settings away"
     assert not Path(os.environ["DATACORE_ALERTS_FILE"]).exists()
-    assert job_verify._alert_command() == os.environ.get("DATACORE_ALERT_COMMAND", "").strip()
+    assert alert_route.alert_command() == os.environ.get("DATACORE_ALERT_COMMAND", "").strip()
 
 
 def test_the_alert_settings_file_is_read_from_where_it_is_pointed(tmp_path, monkeypatch):
-    import job_verify
+    import alert_route
     f = tmp_path / "alerts.yaml"
     f.write_text("command: cat > /dev/null\n")
     monkeypatch.delenv("DATACORE_ALERT_COMMAND", raising=False)
     monkeypatch.setenv("DATACORE_ALERTS_FILE", str(f))
-    assert job_verify._alert_command() == "cat > /dev/null"
+    assert alert_route.alert_command() == "cat > /dev/null"

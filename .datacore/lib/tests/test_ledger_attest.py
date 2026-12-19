@@ -199,13 +199,13 @@ def test_spaces_live_only_under_data(tmp_path, monkeypatch):
         switched_space(home / root / "5-plur")
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
     monkeypatch.delenv("DATACORE_ROOT", raising=False)
-    import importlib, ledger_attest, job_verify
+    import importlib, jobcheck, ledger_attest
     importlib.reload(ledger_attest)
     assert [p.name for p in ledger_attest._roots()] == ["Data"]
-    monkeypatch.setattr(job_verify, "DATACORE_ROOT", home / "Data")
     (home / "Data" / "5-plur" / ".git").mkdir()
     (home / "spaces" / "5-plur" / ".git").mkdir()
-    assert job_verify._attest_space().parent.name == "Data"
+    (home / "Data" / "5-plur" / ".datacore" / "ledger-phase").write_text("taskledger\n")
+    assert jobcheck.home_space(home / "Data", "").parent.name == "Data"
 
 
 def test_an_executor_writes_as_its_member_principal(tmp_path, monkeypatch):
