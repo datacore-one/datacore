@@ -192,22 +192,39 @@ def _script(job: dict) -> Path:
 
 
 def _calls_probe(command):
+    commands = []
     for line in command.replace("\\\n", " ").splitlines():
         try:
             parts = shlex.split(line, comments=True)
         except ValueError:
+            return False
+        if not parts:
             continue
         if parts and parts[0] == "exec":
             parts = parts[1:]
-        if parts and Path(parts[0]).name in ("python", "python3") and parts[1:4] == ["-m", "cos", "host-probe"]:
-            return True
-    return False
+        if not parts:
+            return False
+        commands.append(parts)
+    return (len(commands) == 1 and Path(commands[0][0]).name in ("python", "python3")
+            and commands[0][1:4] == ["-m", "cos", "host-probe"])
 
 
 def test_probe_wiring_recognizes_the_real_door_and_rejects_comments():
     assert _calls_probe("/usr/bin/python3 -m cos host-probe >> probe.log 2>&1")
     assert not _calls_probe("true # python3 -m cos host-probe")
     assert not _calls_probe("python3 -m cos host probe")
+    assert not _calls_probe("if false; then\npython3 -m cos host-probe\nfi")
+    assert not _calls_probe("exec")
+    assert _probe_wrapper("bash ~/.datacore/lib/cos_fleet_probe.sh") == COS_LIB / "cos_fleet_probe.sh"
+    assert _probe_wrapper("true # cos_fleet_probe.sh") is None
+
+
+def _probe_wrapper(command):
+    parts = shlex.split(command, comments=True)
+    if parts and parts[0] in ("exec", "bash", "sh"):
+        parts = parts[1:]
+    name = Path(parts[0]).name if parts else ""
+    return COS_LIB / name if re.fullmatch(r"cos_[\w-]+\.sh", name) else None
 
 
 def test_scheduled_fleet_monitors_invoke_the_rebuilt_probe():
@@ -216,8 +233,7 @@ def test_scheduled_fleet_monitors_invoke_the_rebuilt_probe():
         if _calls_probe(command):
             continue
         # A retained deployed shell wrapper counts only if it actually forwards.
-        match = re.search(r"(cos_[\w-]+\.sh)", command)
-        wrapper = COS_LIB / match.group(1) if match else None
+        wrapper = _probe_wrapper(command)
         source = wrapper.read_text() if wrapper and wrapper.is_file() else ""
         assert _calls_probe(source), f"{job['name']} still schedules a different monitor: {command}"
 
