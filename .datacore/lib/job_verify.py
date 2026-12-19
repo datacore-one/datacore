@@ -175,57 +175,21 @@ def _fleet_member(manifest: Path) -> bool:
 
 
 def _alert_command() -> str:
-    """The command an install routes `on_fail: command` alerts to, or "".
-
-    `$DATACORE_ALERT_COMMAND`, else `command:` in ~/.datacore/alerts.yaml. It
-    reads the alert text on stdin: `mail -s 'datacore' me@example.com`, a
-    `curl` to a webhook, `ntfy publish ...` -- whatever this install uses.
-    """
-    cmd = os.environ.get("DATACORE_ALERT_COMMAND", "").strip()
-    if cmd:
-        return cmd
-    try:
-        import yaml
-        # DATACORE_ALERTS_FILE moves the file (the test suite points it at nothing,
-        # so no test run can send a real alert -- 2026-09-30, CAP-4 posted twice).
-        where = os.environ.get("DATACORE_ALERTS_FILE") or str(Path.home() / ".datacore" / "alerts.yaml")
-        cfg = yaml.safe_load(Path(where).read_text()) or {}
-        return str(cfg.get("command") or "").strip() if isinstance(cfg, dict) else ""
-    except (OSError, ValueError, ImportError):
-        return ""
+    """The command an install routes `on_fail: command` alerts to, or ""."""
+    import alert_route
+    return alert_route.alert_command()
 
 
 def _send_command(message: str) -> bool:
     """Deliver an alert through the install's own command; False when there is none or it failed."""
-    cmd = _alert_command()
-    if not cmd:
-        return False
-    try:
-        result = subprocess.run(["bash", "-c", cmd], input=message, capture_output=True,
-                                text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
+    import alert_route
+    return alert_route.send_command(message)
 
 
 def _send_telegram(message: str) -> bool:
-    """Best-effort Telegram alert via winston_send.py.
-
-    Returns False (never raises) if the helper script isn't present on
-    this machine, or if the subprocess exits nonzero -- callers must treat
-    False as "fall back to logging", not as an error to propagate. Tests
-    monkeypatch this function directly; it must never be exercised for
-    real in the test suite.
-    """
-    if not WINSTON_SEND.exists():
-        return False
-    try:
-        result = subprocess.run(
-            [sys.executable, str(WINSTON_SEND), "--alert"], input=message, capture_output=True, text=True
-        )
-    except OSError:
-        return False
-    return result.returncode == 0
+    """Best-effort Telegram alert via winston_send.py."""
+    import alert_route
+    return alert_route.send_telegram(message, sender=WINSTON_SEND)
 
 
 def _deliver(mode: str, message: str, what: str) -> None:
