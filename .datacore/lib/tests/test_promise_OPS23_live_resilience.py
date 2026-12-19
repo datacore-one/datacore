@@ -50,6 +50,16 @@ def _bounded_init(self, *args, **kwargs):
 def _observed_allow(self, cost=1.0, *, now):
     import json
     from pathlib import Path
+    unit=cost if cost > 0 else 1
+    previous=getattr(self, '_promise_unit', None)
+    if previous is None:
+        self.capacity=self.tokens=self.refill_per_sec=unit
+    elif previous != unit:
+        # Preserve the remaining fraction when a caller's cost units vary.
+        self.capacity*=unit/previous
+        self.tokens*=unit/previous
+        self.refill_per_sec*=unit/previous
+    self._promise_unit=unit
     calls=Path({str(r.calls_file)!r})
     count=len(calls.read_text().splitlines()) if calls.exists() else 0
     clock={refill_elapsed} * min(count, 1)
