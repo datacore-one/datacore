@@ -45,6 +45,8 @@ def _take_hand_edits(space: Path, edited: str, printed: str) -> None:
     writer's newer change is never reverted; a hand-added heading without an id gets one."""
     import uuid
     import org_readonly
+    import org_view_reconcile
+    edited = org_view_reconcile.strip_duplicate_ids(space, edited)
     ws, path = org_readonly._ws_from_text(edited)
     missing = [n for n in ws.all_nodes() if n.todo and not n.get_property("ID")]
     for n in missing:

@@ -218,14 +218,36 @@ def _parse_print(text):
     return out
 
 
+def _merge_props(current: dict, b_props: dict, a_props: dict, taskledger_mod) -> dict:
+    change, props, props_changed = {}, dict(current.get("properties") or {}), False
+    for k in sorted(set(a_props) | set(b_props)):
+        new, old = a_props.get(k), b_props.get(k)
+        if new == old:
+            continue
+        field = k.lower()
+        if field in current and field not in taskledger_mod.SHOWN_AS and k not in props:
+            change[field] = new
+        elif new is None:
+            props.pop(k, None)
+            props_changed = True
+        else:
+            props[k] = new
+            props_changed = True
+    if props_changed:
+        change["properties"] = props or None
+    return change
+
+
 def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
     """A switched space (review B2-B4, B6): the difference between the text the edit started from (`base`) and the
     edited text becomes the task ledger's create and set, and only for the keys that changed. A drawer property
     that mirrors one of the task's top-level fields goes back to that field. Nothing else is written."""
+    import org_view_reconcile as ovr
     import taskledger
     from ledger_project_org import project_space, taskledger_text
-    before = _parse_print(base if base is not None else taskledger_text(space))
-    after = _parse_print(text)
+    base_text = base if base is not None else taskledger_text(space)
+    clean_text = text if dry_run else ovr.strip_duplicate_ids(Path(space), text)
+    before, after = _parse_print(base_text), _parse_print(clean_text)
     state = taskledger.state_of(space)[0]
     led = taskledger.Ledger(space, writer)
     created = updated = 0
@@ -251,29 +273,16 @@ def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
         if b is None:  # in the list only after the edit started: nothing to compare it with, so nothing is changed
             continue
         current = state[tid]
-        change = {k: a[k] for k in ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
-                  if a[k] != b[k]}
-        props = dict(current.get("properties") or {})
-        props_changed = False
-        for k in sorted(set(a["props"]) | set(b["props"])):
-            new, old = a["props"].get(k), b["props"].get(k)
-            if new == old:
-                continue
-            field = k.lower()
-            if field in current and field not in taskledger.SHOWN_AS and k not in props:
-                change[field] = new  # a mirrored top-level field (ASSIGNEE is the assignee)
-            elif new is None:
-                props.pop(k, None)
-                props_changed = True
-            else:
-                props[k] = new
-                props_changed = True
-        if props_changed:
-            change["properties"] = props or None
+        change = ovr.split_field_changes(Path(space), tid, b, a, current, dry_run=dry_run)
+        change.update(_merge_props(current, b["props"], a["props"], taskledger))
         if change:
+            if current.get("state") in taskledger.FINAL:
+                change["reopen"] = True
             if not dry_run:
                 led.set(tid, **change)
             updated += 1
+    if not dry_run:
+        ovr.reconcile_removed_and_reordered(Path(space), ovr.heading_order(base_text), ovr.heading_order(clean_text), before, after)
     result = {"created": created, "updated": updated, "dismissed": 0, "writer": writer}
     if dry_run:
         result["dry_run"] = True
