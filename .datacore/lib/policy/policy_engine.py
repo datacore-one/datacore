@@ -69,17 +69,13 @@ def _resolve_target(path_str: str, base_dir: str) -> Path:
 
 def _space_of(target: Path, data_root_str: str) -> str | None:
     root = Path(data_root_str).resolve() if data_root_str else None
-    if root is None or not target.is_relative_to(root):
-        return None
-    rel = target.relative_to(root).parts
+    rel = target.relative_to(root).parts if (root is not None and target.is_relative_to(root)) else ()
     return rel[0] if (rel and _SPACE_RE.match(rel[0])) else None
 
 
 def _matches_path(action: Action, globs: tuple[str, ...]) -> bool:
-    if not globs:
-        return True
-    if not action.path:
-        return False
+    if not globs or not action.path:
+        return not globs
     norm = _resolve_target(action.path, action.cwd or action.session_root).as_posix()
     return any(_compile_glob(g).match(norm) for g in globs)
 
@@ -99,9 +95,7 @@ def _matches_git(cmds: list[shell_ast.ShellCommand], action: Action, rule: Rule)
     if not rule.git_subcommands:
         return True
     for cmd in cmds:
-        if cmd.executable != "git":
-            continue
-        sub, rest = _git_subcommand(cmd.args)
+        sub, rest = _git_subcommand(cmd.args) if cmd.executable == "git" else ("", ())
         if sub in rule.git_subcommands and (
             not rule.branches or action.git_branch in rule.branches or (sub == "push" and _refspec_targets_branch(rest, rule.branches))
         ):
@@ -117,9 +111,8 @@ def _matches_space_isolation(action: Action, rule: Rule) -> bool:
     root, session_path = Path(action.data_root).resolve(), Path(action.session_root).resolve()
     target = _resolve_target(action.path, action.cwd or action.session_root)
     session_space = _space_of(session_path, action.data_root)
-    if session_space:
-        return _space_of(target, action.data_root) != session_space
-    return not target.is_relative_to(root if session_path == root else session_path)
+    base = root if session_path == root else session_path
+    return (_space_of(target, action.data_root) != session_space) if session_space else not target.is_relative_to(base)
 
 
 def _matches_basics(rule: Rule, action: Action) -> bool:
@@ -137,7 +130,6 @@ def _rule_matches(rule: Rule, action: Action, cmds: list[shell_ast.ShellCommand]
 
 
 def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") -> Decision:
-    """Evaluate action against rules with fail-closed precedence DENY > ASK > ALLOW."""
     cmds, hosts = [], set()
     if action.command:
         try:
@@ -145,9 +137,12 @@ def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") ->
         except shell_ast.ShellParseError as exc:
             return Decision("DENY", "core.shell_parse_error", "engine", "guardrail", str(exc))
         hosts = shell_ast.extract_network_targets(cmds)
-    matched = [r for r in rules if _rule_matches(r, action, cmds, hosts)]
+    try:
+        matched = [r for r in rules if _rule_matches(r, action, cmds, hosts)]
+    except (OSError, RuntimeError) as exc:
+        return Decision("DENY", "core.path_resolve_error", "engine", "guardrail", str(exc))
     if not matched:
         eff = default_effect if default_effect in EFFECT_RANK else "DENY"
         return Decision(eff, f"default.{eff.lower()}", "engine", "guardrail", "No matching rule")
-    winner = max(matched, key=lambda r: EFFECT_RANK.get(r.effect, 3))
-    return Decision(winner.effect, winner.id, winner.source, winner.layer, winner.reason)
+    w = max(matched, key=lambda r: EFFECT_RANK.get(r.effect, 3))
+    return Decision(w.effect, w.id, w.source, w.layer, w.reason)

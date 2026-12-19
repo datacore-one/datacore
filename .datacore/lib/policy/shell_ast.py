@@ -15,15 +15,13 @@ _GIT_ARG_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace
 HOST_FIRST_BINS = frozenset({"ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ping"})
 SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash"})
 WRAPPER_ARG_FLAGS = {
-    "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"}),
-    "env": frozenset({"-u", "-C", "-S"}), "timeout": frozenset({"-k", "-s"}),
-    "exec": frozenset({"-a"}), "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"}), "env": frozenset({"-u", "-C", "-S"}),
+    "timeout": frozenset({"-k", "-s"}), "exec": frozenset({"-a"}), "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E"}),
     "command": frozenset(), "nohup": frozenset(), "time": frozenset(),
 }
-NET_ARG_FLAGS = frozenset(
-    {"-p", "-i", "-l", "-F", "-o", "-J", "-L", "-R", "-D", "-c", "-b", "-w", "-H", "-d", "-X", "-u", "-m", "-A", "-e"}
-)
-_HOST_USER_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?\[?([A-Za-z0-9.:-]+)\]?(?::.*)?$")
+NET_ARG_FLAGS = frozenset("-p -i -l -F -o -J -L -R -D -c -b -w -H -d -X -u -m -A -e".split())
+_HOST_USER_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?(?:\[([A-Za-z0-9:]+)\]|([A-Za-z0-9.-]+))(?::.*)?$")
+_SCP_REMOTE_RE = re.compile(r"^(?:\[[^\]]+\]|[^/:\s.][^/:\s]*\.[^/:\s]+):")
 
 
 class ShellParseError(ValueError):
@@ -46,9 +44,7 @@ def _split_tokens(raw: str) -> list[str]:
 
 
 def _advance_quote(ch: str, quote: str) -> str:
-    if quote:
-        return "" if ch == quote else quote
-    return ch if ch in ("'", '"') else ""
+    return ("" if ch == quote else quote) if quote else (ch if ch in ("'", '"') else "")
 
 
 def _scan_parens(raw: str, start: int) -> tuple[str, int]:
@@ -60,18 +56,11 @@ def _scan_parens(raw: str, start: int) -> tuple[str, int]:
             continue
         prev_q, quote = quote, _advance_quote(ch, quote)
         if not prev_q and not quote:
-            depth += (1 if ch == "(" else -1 if ch == ")" else 0)
+            depth += 1 if ch == "(" else -1 if ch == ")" else 0
         i += 1
     if depth != 0:
         raise ShellParseError("unterminated subshell")
     return raw[start : i - 1], i
-
-
-def _scan_backtick(raw: str, start: int) -> tuple[str, int]:
-    end = raw.find("`", start)
-    if end == -1:
-        raise ShellParseError("unterminated backtick")
-    return raw[start:end], end + 1
 
 
 def _extract_subshells(raw: str) -> list[str]:
@@ -86,11 +75,13 @@ def _extract_subshells(raw: str) -> list[str]:
             out.append(inner)
             continue
         if quote != "'" and ch == "`":
-            inner, i = _scan_backtick(raw, i + 1)
-            out.append(inner)
+            end = raw.find("`", i + 1)
+            if end == -1:
+                raise ShellParseError("unterminated backtick")
+            out.append(raw[i + 1 : end])
+            i = end + 1
             continue
-        quote = _advance_quote(ch, quote)
-        i += 1
+        quote, i = _advance_quote(ch, quote), i + 1
     return out
 
 
@@ -107,26 +98,39 @@ def _skip_wrapper(tokens: list[str], idx: int) -> int:
     return idx
 
 
-def _env_split_string(tokens: list[str], idx: int) -> str | None:
+def _split_flag_val(tokens: list[str], i: int) -> tuple[str, int] | None:
+    tok = tokens[i]
+    if tok.startswith("--split-string="):
+        return tok.split("=", 1)[1], i + 1
+    if tok == "--split-string" and i + 1 < len(tokens):
+        return tokens[i + 1], i + 2
+    if not tok.startswith("--") and "S" in tok[1:]:
+        tail = tok.split("S", 1)[1]
+        return (tail, i + 1) if tail else ((tokens[i + 1], i + 2) if i + 1 < len(tokens) else None)
+    return None
+
+
+def _env_split_string(tokens: list[str], idx: int) -> tuple[str, int] | None:
     i = idx + 1
     while i < len(tokens) and tokens[i].startswith("-"):
-        tok = tokens[i]
-        if tok in ("-S", "--split-string") and i + 1 < len(tokens):
-            return tokens[i + 1]
-        if tok.startswith("--split-string="):
-            return tok.split("=", 1)[1]
-        if tok.startswith("-S") and len(tok) > 2:
-            return tok[2:]
-        i += 2 if (tok in WRAPPER_ARG_FLAGS["env"] and i + 1 < len(tokens)) else 1
+        found = _split_flag_val(tokens, i)
+        if found is not None:
+            return found
+        i += 2 if (tokens[i] in WRAPPER_ARG_FLAGS["env"] and i + 1 < len(tokens)) else 1
     return None
 
 
 def _unwrap_wrappers(tokens: list[str], idx: int) -> tuple[int, list[ShellCommand] | None]:
-    while idx < len(tokens) and tokens[idx].rsplit("/", 1)[-1] in WRAPPER_ARG_FLAGS:
+    while idx < len(tokens) and (tokens[idx] in SHELL_KEYWORDS or tokens[idx].rsplit("/", 1)[-1] in WRAPPER_ARG_FLAGS):
+        if tokens[idx] in SHELL_KEYWORDS:
+            idx += 1
+            continue
         if tokens[idx].rsplit("/", 1)[-1] == "env":
-            split_cmd = _env_split_string(tokens, idx)
-            if split_cmd is not None:
-                return idx, extract_commands(split_cmd)
+            found = _env_split_string(tokens, idx)
+            if found is not None:
+                split_cmd, nxt = found
+                tail = " " + " ".join(shlex.quote(t) for t in tokens[nxt:]) if nxt < len(tokens) else ""
+                return idx, extract_commands(split_cmd + tail)
         idx = _skip_wrapper(tokens, idx)
     return idx, None
 
@@ -154,13 +158,11 @@ def _expand_nested(cmd: ShellCommand) -> list[ShellCommand]:
 
 
 def extract_commands(command: str) -> list[ShellCommand]:
-    """Parse a shell string (pipelines, newlines, wrappers, subshells, sh -c, eval)."""
     out, seg = [], []
     for tok in _split_tokens(command) + [";"]:
         if tok in SEPARATORS:
             for cmd in _unwrap_segment(seg):
-                out.append(cmd)
-                out.extend(_expand_nested(cmd))
+                out.extend([cmd, *_expand_nested(cmd)])
             seg = []
         else:
             seg.append(tok)
@@ -184,48 +186,70 @@ def _host_from_token(raw: str, allow_bare: bool) -> str | None:
     val = raw.split("=", 1)[1] if (raw.startswith("-") and "=" in raw) else raw
     if not val or val.startswith(("-", "/")):
         return None
-    direct = _ip_or_url_host(val)
-    if direct:
+    if (direct := _ip_or_url_host(val)):
         return direct
     m = _HOST_USER_RE.match(val)
-    if m and (allow_bare or any(ch in val for ch in ".@:")):
-        return m.group(1).lower()
-    return None
+    return (m.group(1) or m.group(2)).lower() if (m and (allow_bare or any(ch in val for ch in ".@:"))) else None
 
 
-def _host_from_git_config(pair: str) -> str | None:
-    _, _, val = pair.partition("=")
-    if "://" in val:
-        return _ip_or_url_host(val)
-    if "@" in val:
-        return _host_from_token(val, False)
-    return None
+def _git_remote_host(raw: str) -> str | None:
+    if not raw or raw.startswith("-"):
+        return None
+    return _host_from_token(raw, False) if ("://" in raw or "@" in raw or _SCP_REMOTE_RE.match(raw)) else None
+
+
+def _hosts_from_git_config(pair: str) -> set[str]:
+    key, _, val = pair.partition("=")
+    k_low = key.lower()
+    if k_low == "core.sshcommand" and val.strip():
+        return extract_network_targets(extract_commands(val))
+    cands = [val]
+    if k_low.startswith("url.") and k_low.endswith((".insteadof", ".pushinsteadof")):
+        cands.append(key[4 : key.rfind(".")])
+    return {h for c in cands if (h := _git_remote_host(c))}
 
 
 def _git_config_hosts(args: tuple[str, ...]) -> tuple[set[str], int]:
-    hosts: set[str] = set()
-    i = 0
+    hosts, i = set(), 0
     while i < len(args) and args[i].startswith("-"):
         tok = args[i]
         if tok == "-c" and i + 1 < len(args):
-            host = _host_from_git_config(args[i + 1])
-            if host:
-                hosts.add(host)
+            hosts |= _hosts_from_git_config(args[i + 1])
             i += 2
             continue
+        if tok.startswith("-c") and len(tok) > 2:
+            hosts |= _hosts_from_git_config(tok[2:])
+        elif tok.startswith("--config="):
+            hosts |= _hosts_from_git_config(tok.split("=", 1)[1])
         i += 2 if (tok in _GIT_ARG_FLAGS and i + 1 < len(args)) else 1
     return hosts, i
+
+
+def _git_post_step(rest: tuple[str, ...], j: int, hosts: set[str]) -> int:
+    tok = rest[j]
+    if tok == "-c" and j + 1 < len(rest):
+        hosts |= _hosts_from_git_config(rest[j + 1])
+        return j + 2
+    if tok.startswith("-c") and "=" in tok:
+        hosts |= _hosts_from_git_config(tok[2:])
+        return j + 1
+    if tok == "--repo" and j + 1 < len(rest):
+        if (h := _git_remote_host(rest[j + 1])):
+            hosts.add(h)
+        return j + 2
+    raw = tok.split("=", 1)[1] if tok.startswith("--repo=") else tok
+    if (h := _git_remote_host(raw)):
+        hosts.add(h)
+    return j + 1
 
 
 def _extract_git_hosts(args: tuple[str, ...]) -> set[str]:
     hosts, idx = _git_config_hosts(args)
     if idx >= len(args) or args[idx] not in GIT_NETWORK_SUBS:
         return hosts
-    for tok in args[idx + 1 :]:
-        if not tok.startswith("-") and ("://" in tok or "@" in tok):
-            host = _host_from_token(tok, False)
-            if host:
-                hosts.add(host)
+    rest, j = args[idx + 1 :], 0
+    while j < len(rest):
+        j = _git_post_step(rest, j, hosts)
     return hosts
 
 
@@ -235,15 +259,13 @@ def _hosts_for_net_cmd(cmd: ShellCommand) -> set[str]:
         if skip_next or arg in NET_ARG_FLAGS:
             skip_next = (not skip_next) and (arg in NET_ARG_FLAGS)
             continue
-        host = _host_from_token(arg, bare_ok)
-        if host:
+        if (host := _host_from_token(arg, bare_ok)):
             hosts.add(host)
             bare_ok = False
     return hosts
 
 
 def extract_network_targets(commands: list[ShellCommand]) -> set[str]:
-    """Return hostnames/IPs targeted by actual network executables (never prose)."""
     hosts: set[str] = set()
     for cmd in commands:
         if cmd.executable == "git":

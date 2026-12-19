@@ -33,6 +33,8 @@ class CapabilityClaims:
 def _default_nonce_db() -> Path:
     explicit = os.environ.get("DATACORE_CAPABILITY_NONCE_DB", "").strip()
     if explicit:
+        if explicit == ":memory:" or explicit.startswith("file::memory:"):
+            raise CapabilityError("DATACORE_CAPABILITY_NONCE_DB cannot be in-memory")
         return Path(explicit)
     root = os.environ.get("DATACORE_ROOT", "").strip()
     base = Path(root) / ".datacore" if root else Path.home() / ".datacore"
@@ -66,7 +68,7 @@ class NonceRegistry:
             raise CapabilityError(f"durable nonce store error: {exc}") from exc
 
     def consume(self, nonce: str) -> None:
-        if self.db_path == ":memory:":
+        if self.db_path is not None and str(self.db_path) == ":memory:":
             if nonce in self._seen:
                 raise CapabilityError(f"capability nonce already consumed: {nonce}")
             self._seen.add(nonce)

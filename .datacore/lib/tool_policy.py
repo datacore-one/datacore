@@ -732,12 +732,34 @@ def deny_output(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
-def _unified_policy_dir(live_env, cwd: str | None) -> tuple[Path, Path] | None:
+def _unified_policy_dir(live_env) -> tuple[Path, Path, bool] | None:
     raw_root = (live_env.get("DATACORE_ROOT") or os.environ.get("DATACORE_ROOT") or "").strip()
     data_root = Path(raw_root) if raw_root else ROOT
     dc_dir = data_root / ".datacore"
-    has_policy = (dc_dir / "policy").exists() or any((dc_dir / "modules").glob("*/policy.yaml"))
-    return (data_root, dc_dir) if has_policy else None
+    pol_dir = dc_dir / "policy"
+    has_core = pol_dir.exists() or pol_dir.is_symlink()
+    has_mod = any((dc_dir / "modules").glob("*/policy.yaml"))
+    return (data_root, dc_dir, has_core) if (has_core or has_mod) else None
+
+
+def _git_branch_for(cwd: str | None) -> str:
+    if not cwd:
+        return ""
+    cur = Path(cwd)
+    for d in (cur, *cur.parents):
+        dot = d / ".git"
+        if not dot.exists():
+            continue
+        if dot.is_file():
+            txt = dot.read_text(errors="replace").strip()
+            if txt.startswith("gitdir:"):
+                dot = (d / txt.split(":", 1)[1].strip()).resolve()
+        head = dot / "HEAD"
+        if head.is_file():
+            ref = head.read_text(errors="replace").strip()
+            return ref.removeprefix("ref: refs/heads/") if ref.startswith("ref: refs/heads/") else ""
+        return ""
+    return ""
 
 
 def _unified_action(pe, ctx: dict, norm_name: str, norm_input, env_map: dict[str, str],
@@ -747,23 +769,26 @@ def _unified_action(pe, ctx: dict, norm_name: str, norm_input, env_map: dict[str
         tool=norm_name, actor=ctx["principal"],
         path=str(inp.get("file_path") or inp.get("path") or ""),
         command=str(inp.get("command") or ""),
-        env=env_map, data_root=str(data_root), session_root=session_root, cwd=str(cwd or ""),
+        env=env_map, git_branch=_git_branch_for(cwd),
+        data_root=str(data_root), session_root=session_root, cwd=str(cwd or ""),
     )
 
 
 def _check_unified_policy(ctx: dict, calls: list[tuple[str, dict]], live_env, cwd: str | None, record: bool) -> dict | None:
-    found = _unified_policy_dir(live_env, cwd)
+    found = _unified_policy_dir(live_env)
     if found is None:
         return None
     from policy import loader as policy_loader
     from policy import policy_engine as pe
 
-    data_root, dc_dir = found
+    data_root, dc_dir, has_core = found
     rules = policy_loader.load_all(dc_dir)
     session_root = str(live_env.get("DATACORE_SESSION_ROOT") or cwd or data_root)
     env_map = {str(k): str(v) for k, v in live_env.items()}
+    default_effect = "DENY" if has_core else "ALLOW"
     for norm_name, norm_input in calls:
-        verdict = pe.evaluate(_unified_action(pe, ctx, norm_name, norm_input, env_map, data_root, session_root, cwd), rules)
+        action = _unified_action(pe, ctx, norm_name, norm_input, env_map, data_root, session_root, cwd)
+        verdict = pe.evaluate(action, rules, default_effect=default_effect)
         if verdict.effect != "ALLOW":
             reason = verdict.reason or f"denied by unified policy rule {verdict.rule_id}"
             if record:
