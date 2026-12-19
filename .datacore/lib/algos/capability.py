@@ -85,12 +85,7 @@ class NonceRegistry:
 
     def consume(self, nonce: str) -> None:
         if self.store is not None:
-            try:
-                self.store.consume(nonce)
-            except CapabilityError:
-                raise
-            except Exception as exc:
-                raise CapabilityError(f"nonce store error: {exc}") from exc
+            _consume_with_store(self.store, nonce)
             return
         if self.db_path is not None and str(self.db_path) == ":memory:":
             if nonce in self._seen:
@@ -100,6 +95,17 @@ class NonceRegistry:
         target = _default_nonce_db() if self.db_path is None else Path(self.db_path)
         self._consume_durable(target, nonce)
         self._seen.add(nonce)
+
+
+def _consume_with_store(store: NonceStore, nonce: str) -> None:
+    try:
+        res = store.consume(nonce)
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        raise CapabilityError(f"nonce store error: {exc}") from exc
+    if res is not None:
+        raise CapabilityError("nonce store consume() must return None")
 
 
 def hash_action(action: str) -> str:
@@ -170,12 +176,7 @@ def _check_claims(
     if not hmac.compare_digest(claims.action_hash, hash_action(expected_action)):
         raise CapabilityError("action hash mismatch (TOCTOU)")
     if nonces is not None:
-        try:
-            nonces.consume(claims.nonce)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError(f"nonce store error: {exc}") from exc
+        _consume_with_store(nonces, claims.nonce)
     return claims
 
 

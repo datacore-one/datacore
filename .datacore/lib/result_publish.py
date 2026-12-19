@@ -243,7 +243,12 @@ class LeaseAuthority:
     def validate(self, task_id: str, *, holder: str, fencing_token: int, now: float | None = None) -> bool:
         ts = _resolve_now(now)
         if self._lease_store is not None:
-            return self._lease_store.validate(task_id, holder=holder, fencing_token=fencing_token, now=ts)
+            try:
+                return self._lease_store.validate(
+                    task_id, holder=holder, fencing_token=fencing_token, now=ts
+                ) is True
+            except Exception:
+                return False
         with self._locked():
             return self._load_table().validate_write(
                 task_id, holder=holder, fencing_token=fencing_token, now=ts
@@ -259,15 +264,21 @@ class LeaseAuthority:
         return staged
 
     def _commit_with_external_store(
-        self, staged: Path, dest: Path, task_id: str, holder: str, fencing_token: int, now: float | None
+        self,
+        store: LeaseStore,
+        staged: Path,
+        dest: Path,
+        task_id: str,
+        holder: str,
+        fencing_token: int,
+        now: float | None,
     ) -> None:
-        assert self._lease_store is not None
         ts = _resolve_now(now)
         try:
-            ok = self._lease_store.validate(task_id, holder=holder, fencing_token=fencing_token, now=ts)
+            ok = store.validate(task_id, holder=holder, fencing_token=fencing_token, now=ts)
         except Exception as exc:
             raise FencedPublishError(task_id, holder, fencing_token, f"lease store error: {exc}") from exc
-        if not ok:
+        if ok is not True:
             raise FencedPublishError(task_id, holder, fencing_token, "external lease validation failed")
         os.replace(staged, dest)
 
@@ -299,7 +310,9 @@ class LeaseAuthority:
         staged = self._stage_bytes(dest, content)
         try:
             if self._lease_store is not None:
-                self._commit_with_external_store(staged, dest, task_id, holder, fencing_token, now)
+                self._commit_with_external_store(
+                    self._lease_store, staged, dest, task_id, holder, fencing_token, now
+                )
             else:
                 self._commit_local(staged, dest, task_id, holder, fencing_token, now)
             return dest
