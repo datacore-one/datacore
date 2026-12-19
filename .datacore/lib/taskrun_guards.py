@@ -8,25 +8,34 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
 import time
 from pathlib import Path
 
 import taskledger as L
-from algos.resilience import CircuitBreaker, TokenBucket, full_jitter_delay
+from algos.resilience import BreakerState, CircuitBreaker, TokenBucket, full_jitter_delay
 from algos.scheduler import PriorityQueue, ScheduledTask
 
 _GIT_CONFLICT_MARKERS = ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply")
 _WORD_RE = re.compile(r"[a-z0-9_-]+")
+_HEADING_RE = re.compile(r"^\*+\s")
+
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return default
 
 
 def _ts(iso: str | None, default: float) -> float:
     if not iso:
         return default
     try:
-        raw = str(iso).replace("Z", "+00:00")
-        dt = datetime.datetime.fromisoformat(raw if "T" in raw else raw + "T00:00:00")
+        raw = str(iso).strip().replace("Z", "+00:00")
+        dt = datetime.datetime.fromisoformat(raw if ("T" in raw or " " in raw) else raw + "T00:00:00")
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=datetime.timezone.utc)
         return dt.timestamp()
@@ -59,9 +68,20 @@ def prioritize(picked: list[tuple[Path, dict]], priority_map: dict[str, int]) ->
 
 def has_done_when(task: dict, prop_fn) -> bool:
     """True when a task carries an executable check or an explicit DONE_WHEN / ACCEPTANCE_CRITERIA."""
-    if task.get("check"):
+    for val in (task.get("check"), prop_fn(task, "done_when"), prop_fn(task, "acceptance_criteria")):
+        if val is not None and str(val).strip():
+            return True
+    return False
+
+
+def _should_bounce_missing_done(t: dict, agent: str, overnight: bool, events: list, is_person, helpers: tuple) -> bool:
+    is_mine_fn, tags_of_fn, approved_fn, human_only_fn, fixes_itself_fn = helpers
+    if human_only_fn(str(t.get("title")), str(t.get("body") or "")) or fixes_itself_fn(t, agent):
+        return False
+    if is_mine_fn(t, agent, overnight):
         return True
-    return bool(prop_fn(task, "done_when") or prop_fn(task, "acceptance_criteria"))
+    unassigned_ai = overnight and not t.get("assignee") and not t.get("runner") and "AI" in tags_of_fn(t)
+    return unassigned_ai and approved_fn(events, t["id"], is_person)
 
 
 def bounce_missing_acceptance(
@@ -70,19 +90,19 @@ def bounce_missing_acceptance(
     agent: str,
     today: str,
     overnight: bool,
+    is_person,
     refused: list[str],
     helpers: tuple,
 ) -> None:
-    """Send back open eligible tasks lacking DONE_WHEN/check before execution (NS-2)."""
-    readable_fn, free_fn, is_mine_fn, tags_of_fn, prop_fn = helpers
-    state = L.state_of(space)[0]
+    """Send back eligible open tasks lacking DONE_WHEN/check before execution (NS-2)."""
+    readable_fn, free_fn, is_mine_fn, tags_of_fn, prop_fn, approved_fn, human_only_fn, fixes_itself_fn = helpers
+    state, events = L.state_of(space)[0], L.load(space)[0]
     led = L.Ledger(space, writer)
+    check_helpers = (is_mine_fn, tags_of_fn, approved_fn, human_only_fn, fixes_itself_fn)
     for t in readable_fn(state, []):
         if not free_fn(t, today) or has_done_when(t, prop_fn):
             continue
-        mine = is_mine_fn(t, agent, overnight)
-        adoptable_candidate = overnight and not t.get("assignee") and not t.get("runner") and "AI" in tags_of_fn(t)
-        if not (mine or adoptable_candidate):
+        if not _should_bounce_missing_done(t, agent, overnight, events, is_person, check_helpers):
             continue
         led.set(
             t["id"],
@@ -115,22 +135,28 @@ def space_fault(space: Path, git_fn, held_marker_fn, safe_to_sync_fn, online: bo
     return safe_to_sync_fn(space, online)
 
 
+def _walk_up_file(space: Path, rel: str) -> Path | None:
+    here = Path(space).resolve()
+    for cand in (here, *here.parents):
+        p = cand / rel
+        if p.is_file():
+            return p
+        if cand != here and (cand / ".datacore").is_dir():
+            break
+    return None
+
+
 def _find_root_file(spaces: list[Path], rel: str) -> Path | None:
     for space in spaces:
-        here = Path(space).resolve()
-        for cand in (here, *here.parents):
-            p = cand / rel
-            if p.is_file():
-                return p
-            if (cand / ".datacore").is_dir():
-                break
+        hit = _walk_up_file(space, rel)
+        if hit is not None:
+            return hit
     env_root = (os.environ.get("DATACORE_ROOT") or "").strip()
-    if env_root:
-        root = Path(env_root).resolve()
-        p = root / rel
-        if p.is_file() and any(Path(s).resolve().is_relative_to(root) for s in spaces):
-            return p
-    return None
+    if not env_root:
+        return None
+    root = Path(env_root).resolve()
+    p = root / rel
+    return p if p.is_file() and any(Path(s).resolve().is_relative_to(root) for s in spaces) else None
 
 
 def _parse_intents(path: Path) -> tuple[set[str], set[str]]:
@@ -147,7 +173,7 @@ def _parse_intents(path: Path) -> tuple[set[str], set[str]]:
 
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if line.startswith("*"):
+        if _HEADING_RE.match(raw):
             flush()
             switch, keywords = None, []
         elif line.upper().startswith(":SWITCH:"):
@@ -213,6 +239,19 @@ def _agent_budget_info(spaces: list[Path], agent: str) -> tuple[float | None, se
     return None, {agent}
 
 
+def _positive_cents(ev) -> float:
+    if not isinstance(ev, dict) or ev.get("type") != "spend":
+        return 0.0
+    data = ev.get("data")
+    if not isinstance(data, dict):
+        return 0.0
+    try:
+        val = float(data.get("cost_cents") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) and val > 0.0 else 0.0
+
+
 def _file_spent_cents(path: Path, aliases: set[str]) -> float:
     total = 0.0
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -222,8 +261,8 @@ def _file_spent_cents(path: Path, aliases: set[str]) -> float:
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "spend" and L.actor(ev.get("writer") or "") in aliases:
-            total += float((ev.get("data") or {}).get("cost_cents") or 0)
+        if isinstance(ev, dict) and L.actor(str(ev.get("writer") or "")) in aliases:
+            total += _positive_cents(ev)
     return total
 
 
@@ -244,20 +283,29 @@ def budget_exceeded(spaces: list[Path], agent: str, today: str) -> str:
     if cap_usd is None:
         return ""
     cap_cents = round(cap_usd * 100.0, 6)
-    spent_cents = _monthly_spent_cents(spaces, aliases, today[:7])
+    spent_cents = round(_monthly_spent_cents(spaces, aliases, today[:7]), 6)
     if spent_cents >= cap_cents:
         return f"monthly budget cap reached ({spent_cents / 100:.2f} >= {cap_usd:.2f} USD)"
     return ""
+
+
+def _task_revision(space: Path, tid: str) -> int:
+    events = L.load(space)[0]
+    return sum(1 for e in events if e.get("task") == tid and e.get("type") in ("create", "set"))
 
 
 def claim_remote_lock(space: Path, tid: str, task: dict, writer: str, online: bool) -> bool:
     """Atomic create-only Git ref CAS across independent clones contending for the same task (NS-8)."""
     if not online or not L.is_work_tree(space) or not L.has(space, "origin/main"):
         return True
-    L.commit_own(space, writer)
-    failures = int(task.get("failures") or 0)
-    ref = f"refs/datacore/claims/{tid}-f{failures}"
-    pushed = L.git(space, "push", "-q", "origin", f"HEAD:{ref}", check=False)
+    before_head = L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
+    res = L.commit_own(space, writer)
+    after_head = L.git(space, "rev-parse", "HEAD", check=False).stdout.strip()
+    if res.get("refused") or not after_head or after_head == before_head:
+        return False
+    rev = _task_revision(space, tid)
+    ref = f"refs/datacore/claims/{tid}-r{rev}-f{_safe_int(task.get('failures'))}"
+    pushed = L.git(space, "push", "-q", f"--force-with-lease={ref}:", "origin", f"HEAD:{ref}", check=False)
     return pushed.returncode == 0
 
 
@@ -270,11 +318,14 @@ class ResilienceGate:
 
     def admit(self, task: dict) -> bool:
         now_t = time.monotonic()
+        was_open = self.breaker.state is BreakerState.OPEN
         if not self.breaker.allow(now=now_t):
             return False
         if not self.bucket.allow(1.0, now=now_t):
+            if was_open and self.breaker.state is BreakerState.HALF_OPEN:
+                self.breaker.state = BreakerState.OPEN
             return False
-        failures = int(task.get("failures") or 0)
+        failures = _safe_int(task.get("failures"))
         if failures > 0:
             delay = float(full_jitter_delay(failures))
             if delay > 0:
@@ -290,6 +341,8 @@ class ResilienceGate:
             self.breaker.record_failure(now=time.monotonic())
         elif outcome in ("review", "plan"):
             self.breaker.record_success()
+        elif self.breaker.state is BreakerState.HALF_OPEN:
+            self.breaker.state = BreakerState.OPEN
         return None
 
 

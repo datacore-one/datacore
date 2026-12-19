@@ -475,9 +475,38 @@ def visible_clock(repo):
     return top
 
 
+def _principal_matches(entry, name, target):
+    if str(name).lower() == target:
+        return True
+    if not isinstance(entry, dict):
+        return False
+    return target in {str(w).lower() for w in (entry.get("writes_as") or [])}
+
+
+def _principal_entry(pfile, target):
+    import yaml
+    doc = yaml.safe_load(pfile.read_text(encoding="utf-8"))
+    principals = doc.get("principals") if isinstance(doc, dict) else None
+    if not isinstance(principals, dict):
+        return None
+    for name, entry in principals.items():
+        if _principal_matches(entry, name, target):
+            return entry if isinstance(entry, dict) else {}
+    return None
+
+
+def _is_declared_agent(pfile, env_actor):
+    entry = _principal_entry(pfile, env_actor)
+    return entry is not None and str(entry.get("kind", "")).lower() == "agent"
+
+
+def _env_actor():
+    return (os.environ.get("DATACORE_ACTOR") or os.environ.get("DATACORE_POLICY_PRINCIPAL", "")).strip().lower()
+
+
 def _check_ledger_writer_identity(repo, writer):
-    """Prevent an agent from forging another agent's ledger (or any foreign ledger inside an agent run)."""
-    env_actor = (os.environ.get("DATACORE_ACTOR") or os.environ.get("DATACORE_POLICY_PRINCIPAL", "")).strip().lower()
+    """Prevent an agent from forging any declared principal's or migration ledger (AGT-10)."""
+    env_actor = _env_actor()
     target = (actor(writer) or "").strip().lower()
     if not env_actor or target == env_actor:
         return
@@ -485,7 +514,7 @@ def _check_ledger_writer_identity(repo, writer):
     if pfile is None or not _is_declared_agent(pfile, env_actor):
         return
     in_agent_run = bool(os.environ.get("NIGHTSHIFT_RUN") or os.environ.get("DATACORE_POLICY_PRINCIPAL"))
-    if in_agent_run or _is_declared_agent(pfile, target):
+    if in_agent_run or target == "migration" or _principal_entry(pfile, target) is not None:
         raise PermissionError(f"actor {env_actor!r} cannot write ledger for {writer!r}")
 
 
@@ -578,10 +607,12 @@ def next_date(scheduled, rule, today):
 
     spec = (rule or "").strip()
     base_str = today if spec.startswith(".+") else (scheduled or today)
-    base_dt = datetime.datetime.fromisoformat(base_str[:10] + "T00:00:00")
+    utc = "UNTIL=" in spec.upper() and "Z" in spec.upper()
+    tz = datetime.timezone.utc if utc else None
+    base_dt = datetime.datetime.fromisoformat(base_str[:10] + "T00:00:00").replace(tzinfo=tz)
     nxt = next_occurrence(spec, base_dt)
     if spec.startswith("++"):
-        today_dt = datetime.datetime.fromisoformat(today[:10] + "T00:00:00")
+        today_dt = datetime.datetime.fromisoformat(today[:10] + "T00:00:00").replace(tzinfo=tz)
         while nxt <= today_dt:
             nxt = next_occurrence(spec, nxt)
     return nxt.date().isoformat()
@@ -600,18 +631,8 @@ def _principals_file(repo):
     return None
 
 
-def _is_declared_agent(pfile, env_actor):
-    import yaml
-    doc = yaml.safe_load(pfile.read_text(encoding="utf-8"))
-    if not isinstance(doc, dict):
-        return False
-    principals = doc.get("principals")
-    entry = principals.get(env_actor) if isinstance(principals, dict) else None
-    return isinstance(entry, dict) and str(entry.get("kind", "")).lower() == "agent"
-
-
 def _check_log_writer_identity(repo, writer):
-    """Prevent a declared agent principal from appending to another agent's ledger/log (AGT-10)."""
+    """Prevent a declared agent principal from appending to another actor's log (AGT-10)."""
     env_actor = (os.environ.get("DATACORE_ACTOR") or os.environ.get("DATACORE_POLICY_PRINCIPAL", "")).strip().lower()
     target = (actor(writer) or "").strip().lower()
     if not env_actor or target == env_actor:
@@ -631,7 +652,7 @@ class Log:
         self.now = clock or (lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     def write(self, kind, data, task=None, ref=None):
-        _check_ledger_writer_identity(self.repo, self.writer)
+        _check_log_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
         at = self.now()
         path = self.repo / "log" / self.writer / f"{at[:7]}.jsonl"
@@ -828,7 +849,10 @@ def _git_commit_paths(repo, writer, paths, result):
         return
     p = git(repo, "commit", "-q", "-m", f"ledger: {writer}", "--", *paths, check=False)
     if p.returncode:
-        git(repo, "reset", "-q", "HEAD", "--", *paths, check=False)
+        if has(repo, "HEAD"):
+            git(repo, "reset", "-q", "HEAD", "--", *paths, check=False)
+        else:
+            git(repo, "rm", "--cached", "-q", "-r", "--", *paths, check=False)
         err = " ".join((p.stderr or p.stdout or f"exit {p.returncode}").split())[:250]
         result["refused"].append(f"commit refused for {writer}: {err}")
 

@@ -886,6 +886,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 "sat_out": here in rec["sat_out"], "why_sat_out": rec["why_sat_out"].get(here),
                 "not_synced": here in rec["not_synced"], "problems": problems,
                 "tasks": [t for t in rec["tasks"] if t.get("space") == here],
+                "deferred": list(rec["deferred"]),
                 **{k: [i for i in rec[k] if where.get(i) == here] for k in ("adopted", "plan_only", "refused")},
                 "released": [i for i in rec["released"] if i in ids]})
 
@@ -911,8 +912,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             import taskrun_guards
 
             for space in spaces:
-                why = taskrun_guards.space_fault(space, git, held_marker, safe_to_sync, online)
                 try:
+                    why = taskrun_guards.space_fault(space, git, held_marker, safe_to_sync, online)
                     ok = not why and sync(space)
                 except Exception as err:  # a space that cannot sync sits out; the others run
                     ok, why = False, f"sync failed: {type(err).__name__}: {err}"
@@ -931,7 +932,8 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
                 if not rec["stopped"]:
                     refused = []
                     taskrun_guards.bounce_missing_acceptance(
-                        space, writer, agent, today, overnight, refused, (readable, free, is_mine, tags_of, prop)
+                        space, writer, agent, today, overnight, is_person, refused,
+                        (readable, free, is_mine, tags_of, prop, approved, human_only_reason, fixes_itself),
                     )
                     rec["refused"] += refused
                     where.update({tid: str(space) for tid in refused})
@@ -954,7 +956,7 @@ def run(spaces, writer, execute, limit=20, people=None, today=None, timeout=1800
             if not rec["stopped"]:
                 picked = taskrun_guards.filter_by_intents(picked, tags_of, rec["refused"], where)
                 batch = taskrun_guards.prioritize(picked, PRIORITY)[:limit]
-                _run_batch(batch, live, writer, agent, rec, dirty, where, paused, execute, is_person,
+                _run_batch(batch, spaces, writer, agent, rec, dirty, where, paused, execute, is_person,
                            timeout, guard, escaped, before_claim, today, overnight, online)
             for space in live:
                 print_view(space, agent, today, overnight)
