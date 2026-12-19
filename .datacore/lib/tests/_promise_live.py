@@ -21,7 +21,7 @@ class Install:
     def __init__(self, path):
         self.root = Path(path) / "Data"
         self.home = Path(path) / "home"
-        self.home.mkdir(parents=True, exist_ok=True)
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / ".datacore").mkdir(exist_ok=True)
         (self.home / "Data").symlink_to(self.root, target_is_directory=True)
