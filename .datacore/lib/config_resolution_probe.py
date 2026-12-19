@@ -88,9 +88,9 @@ def probe() -> list[dict]:
 
     # -- job manifest ---------------------------------------------------
     try:
-        import job_verify
+        import jobcheck
         from jobs.manifest import load_manifest
-        path = job_verify._default_manifest_path()
+        path = jobcheck.default_manifest_path()
         manifest = load_manifest(str(path))
         jobs = getattr(manifest, "jobs", manifest)      # loader returns a list
         machine = os.environ.get("DATACORE_ACTOR") or socket.gethostname().split(".")[0].lower()

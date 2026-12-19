@@ -51,7 +51,7 @@ def _candidates() -> list[str]:
 def _can_import_ledger(py: str) -> bool:
     try:
         return subprocess.run(
-            [py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger_transport, yaml"],
+            [py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import gitsync, yaml"],
             capture_output=True, timeout=60).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -158,7 +158,7 @@ def main() -> int:
         sync = subprocess.CompletedProcess([], 1, "", "no interpreter here can import the transport")
     else:
         sync = subprocess.run(
-            [py, str(LIB / "ledger_transport.py"), "sync", "--repo", "0-personal", "--quiet"],
+            [py, str(LIB / "gitsync.py"), "run", "--root", str(DATA), "--repo", "0-personal"],
             capture_output=True, text=True, timeout=300,
         )
     if (sync.stdout or "").strip():

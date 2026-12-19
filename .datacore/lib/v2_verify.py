@@ -142,9 +142,9 @@ def check_ledger(rep: Report, quick: bool) -> None:
 
 # ── DIP-0035: job contracts ─────────────────────────────────────────────────
 def check_jobs(rep: Report) -> None:
-    jv = LIB / "job_verify.py"
+    jv = LIB / "jobcheck.py"
     if not jv.exists():
-        rep.add("0035", "job contracts", None, "job_verify.py absent")
+        rep.add("0035", "job contracts", None, "jobcheck.py absent")
         return
     import socket
     machine = os.environ.get("DATACORE_ACTOR") or socket.gethostname().split(".")[0].lower()
@@ -163,7 +163,7 @@ def check_jobs(rep: Report) -> None:
                     "no identity declared for this machine -- which jobs are its own cannot be told"
                     " (install_doctor.py names the fix)")
             return
-    rc, out = run([PY, str(jv), "--machine", machine, "--no-emit"], 200)
+    rc, out = run([PY, str(jv), "run", "--machine", machine, "--dry", "--alert", "log"], 200)
     failed = [l.split("'")[1] for l in out.splitlines() if "FAILED" in l and "'" in l]
     ok_line = next((l for l in out.splitlines() if l.startswith("OK")), "")
     why = unlooked(rc, out)
@@ -887,11 +887,11 @@ def _py_rebase_lines(text: str) -> list[int] | None:
 
 
 def check_transport(rep: Report) -> None:
-    t = LIB / "ledger_transport.py"
+    t = LIB / "gitsync.py"
     if not t.exists():
-        rep.add("0046", "transport", None, "ledger_transport.py absent")
+        rep.add("0046", "transport", None, "gitsync.py absent")
         return
-    rep.add("0046", "transport present", True, "converge (merge, never rebase)")
+    rep.add("0046", "transport present", True, "gitsync (merge, never rebase)")
 
     # No rebase anywhere in the scheduled path. Comments naming the anti-pattern
     # are fine; a live call is not.
@@ -1202,9 +1202,9 @@ def check_fleet(rep: Report) -> None:
         # does. And job_verify resolves the manifest through DATACORE_ROOT, so
         # that must point at whichever tree actually holds .datacore/lib.
         probe = " || ".join(
-            f"(test -f {r}/.datacore/lib/job_verify.py && cd {r} && "
-            f"DATACORE_ROOT={r} python3 .datacore/lib/job_verify.py "
-            f"--machine {name} --no-emit >/dev/null 2>&1)" for r in roots)
+            f"(test -f {r}/.datacore/lib/jobcheck.py && cd {r} && "
+            f"DATACORE_ROOT={r} python3 .datacore/lib/jobcheck.py "
+            f"run --machine {name} --dry --alert log >/dev/null 2>&1)" for r in roots)
         cmd = probe + "; echo $?"
         rc, out = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                        alias, cmd], 120)

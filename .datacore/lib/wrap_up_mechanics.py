@@ -864,13 +864,19 @@ def cmd_finalize(dry_run: bool, scope: str = "session",
         # repos, and it never commits a code repo for you.
         results = []
         if dry_run:
-            results.append({"target": "ledger_transport sync", "ok": None, "dry_run": True})
+            results.append({"target": "gitsync run", "ok": None, "dry_run": True})
         else:
             sys.path.insert(0, str(LIB))
-            from ledger_transport import HUMAN_NEEDED, sync_outcomes
-            for name, cat, outcome in sync_outcomes(DATACORE_ROOT):
-                results.append({"target": name, "category": cat, "outcome": outcome,
-                                "ok": outcome not in HUMAN_NEEDED})
+            import gitsync
+            for path, cat in gitsync.repositories(DATACORE_ROOT):
+                if cat is None:
+                    results.append({"target": path.name, "category": "unregistered",
+                                    "outcome": "refused", "ok": False})
+                    continue
+                res = gitsync.sync_repo(path, cat)
+                state = res.get("state", "blocked")
+                results.append({"target": path.name, "category": cat, "outcome": state,
+                                "ok": state not in gitsync.FAILURE_STATES})
         out = {"scope": "all", "pushes": results}
 
     # Index the journal to the knowledge DB (old §11). Path was wrong in the

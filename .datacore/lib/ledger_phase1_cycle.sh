@@ -58,38 +58,26 @@ fi
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 echo "=== $(date -u '+%F %H:%MZ') phase-1 cycle ==="
-# THE ONE DOOR'S DAILY COMPARISON (DIP-0051, fat-loss step 10). The first cycle of each day runs the old sync
-# and the one door (gitsync.py) on scratch copies of this machine's spaces, before anything here is synced,
-# and saves the result in $STATE/gitsync-compare/. An unexplained difference writes this machine's off switch
-# ($STATE/gitsync-off): every door here goes back to the old code until a person removes it. It never changes
-# this cycle's status.
-"$PY" "$LIB/gitsync_compare.py" daily >> "$STATE/gitsync-compare.log" 2>&1 || true
 # Only directories that carry a ledger are spaces; archives and stray checkouts
 # under the root are not.
-# OFFLINE IS A CONDITION, NOT A FAILURE -- which is what ledger_transport says
-# in as many words, and this caller was not listening. The mac is a laptop: its
-# 02:53Z cycle on 2026-09-18 met a sleeping network ("fetch failed (offline?)",
-# ssh timeouts to the Gitea host), wrote FAIL, and alerted about a machine that
-# was simply asleep. A fetch that is REFUSED -- auth denied, remote repo missing
-# -- is a different sentence from the same classifier and still fails the cycle,
-# because nothing about it improves on its own.
+# OFFLINE IS A CONDITION, NOT A FAILURE (SYN-7, DIP-0051).
 offline_only() {
-  # The reason may be prefixed -- a push reports `push fetch failed (offline?)`,
-  # since the same classifier names both halves of the transport.
-  grep -q '"reason": "[^"]*fetch failed (offline?)"' "$1" 2>/dev/null
+  # Check both stdout log and sync-attention.txt (gitsync suppresses repeat stdout lines).
+  local log="$1" name="$2"
+  grep -qE '^OFFLINE |fetch failed \(offline\?\)' "$log" 2>/dev/null && return 0
+  # Repeat offline runs suppress stdout (or emit only NOTE lines); match literally in sync-attention.txt.
+  if ! grep -qvE '^(NOTE |[[:space:]]*$)' "$log" 2>/dev/null; then
+    [ -f "$STATE/sync-attention.txt" ] && awk -v p="OFFLINE ${name}:" 'index($0, p) == 1 { found=1; exit } END { exit !found }' "$STATE/sync-attention.txt" && return 0
+  fi
+  return 1
 }
-# ONE SPACE'S CONVERGE IS ONE SPACE'S CONVERGE (SYN-7, audit B-F4). This used
-# to end the whole cycle on any failed converge: one refused autosave in
-# 2-datacore on 2026-09-26 left nightshift ingesting and projecting NOTHING, for
-# every space, from 04:25Z on -- 69 whole-host aborts on nightshift and 10 on
-# the box in three weeks. A failed receive may leave THAT space mid-merge, so
-# that space is not printed; the others carry on, and the
-# cycle still ends FAIL so the stuck space stays visible.
 converge_reason() {
-  # The transport prints {"ok":..., "reason": "..."}; fall back to its last line.
-  local r
-  r="$(sed -n 's/^[[:space:]]*"reason": "\(.*\)",\{0,1\}[[:space:]]*$/\1/p' "$1" 2>/dev/null | head -1)"
-  [ -n "$r" ] || r="$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1)"
+  local log="$1" name="$2" r
+  r="$(grep -E '^(BLOCKED|REFUSED|UNREACHABLE|OFFLINE|CONFLICT) ' "$log" 2>/dev/null | head -1)"
+  if [ -z "$r" ] && [ -f "$STATE/sync-attention.txt" ]; then
+    r="$(awk -v n="${name}:" '($1 == "BLOCKED" || $1 == "REFUSED" || $1 == "UNREACHABLE" || $1 == "OFFLINE") && $2 == n { print; exit }' "$STATE/sync-attention.txt" 2>/dev/null)"
+  fi
+  [ -n "$r" ] || r="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -1)"
   printf '%s' "${r:-no output}"
 }
 FAILED_SPACES=" "
@@ -98,26 +86,26 @@ converge_one() {
   local d="$1" name log
   name="$(basename "$d")"
   log="$STATE/phase1-converge-$name.log"
-  if "$PY" "$LIB/ledger_transport.py" converge --space "$d" > "$log" 2>&1; then
+  if "$PY" "$LIB/gitsync.py" run --root "$DATACORE_ROOT" --repo "$name" > "$log" 2>&1; then
     rm -f "$STATE/phase1-converge-$name.failed"
+    if offline_only "$log" "$name"; then
+      echo "converge $name: offline; this host will receive it when the network returns"
+      offline=$((offline + 1))
+    fi
     return 0
   fi
-  if offline_only "$log"; then
+  if offline_only "$log" "$name"; then
     echo "converge $name: offline; this host will receive it when the network returns"
     offline=$((offline + 1))
     return 0
   fi
-  # A CONFLICT MERGED AROUND IS ONE FILE, NOT THE SPACE (fleet sim 2026-10-03,
-  # break 1). The merge completed, everything else is on origin and the tree
-  # is not mid-merge, so this space has not failed.
-  # The named file waits for its person; the sync that met it alerts.
-  if grep -q '"went_through": true' "$log" 2>/dev/null; then
+  if grep -qE '"went_through": true|^CONFLICT ' "$log" 2>/dev/null; then
     rm -f "$STATE/phase1-converge-$name.failed"
-    echo "converge $name: went through; waiting for a person: $(converge_reason "$log")"
+    echo "converge $name: went through; waiting for a person: $(converge_reason "$log" "$name")"
     return 0
   fi
-  echo "converge $name: FAILED: $(converge_reason "$log") (skipping this space; see $log)"
-  converge_reason "$log" > "$STATE/phase1-converge-$name.failed"
+  echo "converge $name: FAILED: $(converge_reason "$log" "$name") (skipping this space; see $log)"
+  converge_reason "$log" "$name" > "$STATE/phase1-converge-$name.failed"
   FAILED_SPACES="$FAILED_SPACES$name "
   rc=1
   return 1

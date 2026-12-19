@@ -24,6 +24,18 @@ SECRET = os.environ.get("PULL_WEBHOOK_SECRET", "")
 DATA_DIR = Path(os.environ.get("DATACORE_ROOT", str(Path.home() / "Data")))
 
 
+def _sync_space(space_dir: Path) -> str:
+    """Sync one space through gitsync and return its state string."""
+    import gitsync
+    try:
+        cat = gitsync.category(space_dir, DATA_DIR, gitsync.registry(DATA_DIR))
+        if cat is None:
+            return "refused"
+        return gitsync.sync_repo(space_dir, cat).get("state") or "error"
+    except Exception:  # transport errors must not expose local paths or credentials
+        return "error"
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # BaseHTTPRequestHandler logs the full URL, including query secrets.
@@ -69,14 +81,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(404, "space repository does not exist")
             return
 
-        from ledger_transport import sync_repo
         started = time.monotonic()
-        try:
-            outcome = sync_repo(space_dir, quiet=True)
-        except Exception:  # transport errors must not expose local paths or credentials
-            outcome = "error"
-        # "waiting": a conflict already reported, its task open -- handled. "by-hand": synced by a person.
-        status = 200 if outcome in ("clean", "waiting", "by-hand") else 503 if outcome == "offline" else 500
+        outcome = _sync_space(space_dir)
+        status = 200 if outcome in ("clean", "merged", "aside", "manual", "waiting", "by-hand") else 503 if outcome == "offline" else 500
         body = json.dumps({
             "ok": status == 200, "space": space,
             "duration_sec": round(time.monotonic() - started, 2),
