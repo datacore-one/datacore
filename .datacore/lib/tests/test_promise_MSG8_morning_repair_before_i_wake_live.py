@@ -65,11 +65,15 @@ def test_current_repair_host_has_fresh_sweep_and_fragment_before_briefing():
     assert scheduled.returncode==0, 'repair schedule not verified'
     assert any('0 2 * * *' in line and 'sweep' in line for line in scheduled.stdout.splitlines()), '02:00 sweep not scheduled'
     assert any('30 3 * * *' in line and 'recheck' in line for line in scheduled.stdout.splitlines()), '03:30 recheck not scheduled'
-    code="import json; from pathlib import Path; h=Path.home(); p=max((h/'.datacore/cos/fragments').glob('*/repairs.json')); f=json.loads(p.read_text()); s=json.loads((h/'.datacore/state/morning-repair'/str(f['date']+'.json')).read_text()); print(json.dumps({'fragment':f,'swept_at':s['swept_at']}))"
+    code="import json; from pathlib import Path; h=Path.home(); p=max((h/'.datacore/cos/fragments').glob('*/repairs.json')); f=json.loads(p.read_text()); s=json.loads((h/'.datacore/state/morning-repair'/str(f['date']+'.json')).read_text()); print(json.dumps({'fragment':f,'fragment_mtime':p.stat().st_mtime,'swept_at':s['swept_at']}))"
     result=F.run_at(place,'python3 -c '+shlex.quote(code),timeout=45)
     assert result.returncode==0, 'repair artifacts not verified'
     evidence=json.loads(result.stdout)
-    checked=datetime.fromisoformat(evidence['fragment']['checked_at'])
+    fragment=evidence['fragment']
+    if fragment.get('switched')=='jobcheck':
+        checked=datetime.fromtimestamp(evidence['fragment_mtime'],timezone.utc)
+    else:
+        checked=datetime.fromisoformat(fragment['checked_at'])
     swept=datetime.fromtimestamp(evidence['swept_at'],timezone.utc)
     assert 0<=(datetime.now(timezone.utc)-checked).total_seconds()<30*3600
     assert swept.date()==checked.date() and 2<=swept.hour<4 and swept<checked and checked.hour<4
