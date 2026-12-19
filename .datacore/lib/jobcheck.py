@@ -122,7 +122,10 @@ def load_list(path):
     """The job list named by `path` (tracked or local): the tracked list with any sibling local list laid over."""
     p = Path(path)
     if p.name == "manifest.local.yaml":
-        return load(p.with_name("manifest.yaml"), p)
+        if not p.exists():
+            return [], [f"ignored: the job list {p} (missing)"]
+        tracked = p.with_name("manifest.yaml")
+        return load(tracked if tracked.exists() else None, p)
     return load(p, p.with_name("manifest.local.yaml"))
 
 

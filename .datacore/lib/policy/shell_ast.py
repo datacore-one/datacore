@@ -161,14 +161,11 @@ def extract_commands(command: str) -> list[ShellCommand]:
     out, seg = [], []
     for tok in _split_tokens(command) + [";"]:
         if tok in SEPARATORS:
-            for cmd in _unwrap_segment(seg):
-                out.extend([cmd, *_expand_nested(cmd)])
+            out.extend(c for cmd in _unwrap_segment(seg) for c in (cmd, *_expand_nested(cmd)))
             seg = []
         else:
             seg.append(tok)
-    for inner in _extract_subshells(command):
-        out.extend(extract_commands(inner))
-    return out
+    return out + [c for inner in _extract_subshells(command) for c in extract_commands(inner)]
 
 
 def _ip_or_url_host(val: str) -> str | None:
@@ -193,7 +190,8 @@ def _host_from_token(raw: str, allow_bare: bool) -> str | None:
 
 
 def _git_remote_host(raw: str) -> str | None:
-    return _host_from_token(raw, False) if (raw and not raw.startswith("-") and ("://" in raw or "@" in raw or _SCP_REMOTE_RE.match(raw))) else None
+    ok = bool(raw) and not raw.startswith("-") and ("://" in raw or "@" in raw or bool(_SCP_REMOTE_RE.match(raw)))
+    return _host_from_token(raw, False) if ok else None
 
 
 def _hosts_from_git_config(pair: str) -> set[str]:
@@ -201,9 +199,7 @@ def _hosts_from_git_config(pair: str) -> set[str]:
     k_low = key.lower()
     if k_low == "core.sshcommand" and val.strip():
         return extract_network_targets(extract_commands(val))
-    cands = [val]
-    if k_low.startswith("url.") and k_low.endswith((".insteadof", ".pushinsteadof")):
-        cands.append(key[4 : key.rfind(".")])
+    cands = [val] + ([key[4 : key.rfind(".")]] if k_low.startswith("url.") and k_low.endswith((".insteadof", ".pushinsteadof")) else [])
     return {h for c in cands if (h := _git_remote_host(c))}
 
 
@@ -211,9 +207,7 @@ def _git_cfg_pair(args: tuple[str, ...], i: int) -> str:
     tok = args[i]
     if tok == "-c" and i + 1 < len(args):
         return args[i + 1]
-    if tok.startswith("-c") and len(tok) > 2:
-        return tok[2:]
-    return tok.split("=", 1)[1] if tok.startswith("--config=") else ""
+    return tok[2:] if (tok.startswith("-c") and len(tok) > 2) else (tok.split("=", 1)[1] if tok.startswith("--config=") else "")
 
 
 def _git_config_hosts(args: tuple[str, ...]) -> tuple[set[str], int]:
@@ -227,16 +221,12 @@ def _git_config_hosts(args: tuple[str, ...]) -> tuple[set[str], int]:
 
 def _git_post_step(rest: tuple[str, ...], j: int, hosts: set[str]) -> int:
     tok = rest[j]
-    if tok == "-c" and j + 1 < len(rest):
-        hosts |= _hosts_from_git_config(rest[j + 1])
-        return j + 2
-    if tok.startswith("-c") and "=" in tok:
-        hosts |= _hosts_from_git_config(tok[2:])
-        return j + 1
+    if (pair := _git_cfg_pair(rest, j)):
+        hosts |= _hosts_from_git_config(pair)
+        return j + (2 if tok == "-c" else 1)
     step = 2 if (tok == "--repo" and j + 1 < len(rest)) else 1
     raw = rest[j + 1] if step == 2 else (tok.split("=", 1)[1] if tok.startswith("--repo=") else tok)
-    if (h := _git_remote_host(raw)):
-        hosts.add(h)
+    hosts |= {h} if (h := _git_remote_host(raw)) else set()
     return j + step
 
 
@@ -249,14 +239,24 @@ def _extract_git_hosts(args: tuple[str, ...]) -> set[str]:
     return hosts
 
 
-_SSH_OPT_HOST_RE = re.compile(r"^(?:hostname|proxyjump)\s*(?:=|\s+)\s*(.+)$", re.I)
+_SSH_OPT_RE = re.compile(r"^(hostname|proxyjump|proxycommand)\s*(?:=|\s+)\s*(.+)$", re.I)
 
 
 def _ssh_opt_hosts(flag: str, val: str) -> set[str]:
+    if flag == "-e":
+        return extract_network_targets(extract_commands(val))
     if flag == "-o":
-        m = _SSH_OPT_HOST_RE.match(val.strip())
-        val = m.group(1) if m else ""
-    return {h for p in val.split(",") if (h := _host_from_token(p.strip(), True))} if flag in ("-o", "-J") else set()
+        m = _SSH_OPT_RE.match(val.strip())
+        val = m.group(2).strip().strip("\"'") if m else ""
+        if m and m.group(1).lower() == "proxycommand":
+            return extract_network_targets(extract_commands(val))
+    return {h for p in val.split(",") if (h := _host_from_token(p.strip().strip("\"'"), True))} if flag in ("-o", "-J") else set()
+
+
+def _ssh_flag(arg: str) -> tuple[str, str]:
+    if not arg.startswith("-") or arg.startswith("--"):
+        return "", ""
+    return next((("-" + ch, arg[k + 1 :]) for k, ch in enumerate(arg[1:], 1) if ch in "oJe"), ("", ""))
 
 
 def _hosts_for_net_cmd(cmd: ShellCommand) -> set[str]:
@@ -265,8 +265,9 @@ def _hosts_for_net_cmd(cmd: ShellCommand) -> set[str]:
         if pending:
             hosts |= _ssh_opt_hosts(pending, arg) if is_ssh else set()
             pending = ""
-        elif is_ssh and arg[:2] in ("-o", "-J") and len(arg) > 2:
-            hosts |= _ssh_opt_hosts(arg[:2], arg[2:])
+        elif is_ssh and (sf := _ssh_flag(arg))[0]:
+            hosts |= _ssh_opt_hosts(sf[0], sf[1]) if sf[1] else set()
+            pending = "" if sf[1] else sf[0]
         elif arg in NET_ARG_FLAGS:
             pending = arg
         elif (host := _host_from_token(arg, bare_ok)):
@@ -276,4 +277,7 @@ def _hosts_for_net_cmd(cmd: ShellCommand) -> set[str]:
 
 
 def extract_network_targets(commands: list[ShellCommand]) -> set[str]:
-    return set().union(*(_extract_git_hosts(c.args) if c.executable == "git" else (_hosts_for_net_cmd(c) if c.executable in NETWORK_BINS else set()) for c in commands))
+    return set().union(*(
+        _extract_git_hosts(c.args) if c.executable == "git" else _hosts_for_net_cmd(c)
+        for c in commands if c.executable == "git" or c.executable in NETWORK_BINS
+    ))

@@ -74,6 +74,28 @@ def test_org_tree_merge_reports_conflicting_parent_moves() -> None:
     assert merged.index("* Project X") < merged.index("** TODO Task A") < merged.index("* Project Y")
 
 
+def test_org_tree_merge_reports_mutual_parent_cycle_and_deleted_parent() -> None:
+    base_cyc = "* A\n:PROPERTIES:\n:ID: a\n:END:\n* B\n:PROPERTIES:\n:ID: b\n:END:\n"
+    ours_cyc = "* B\n:PROPERTIES:\n:ID: b\n:END:\n** A\n:PROPERTIES:\n:ID: a\n:END:\n"
+    theirs_cyc = "* A\n:PROPERTIES:\n:ID: a\n:END:\n** B\n:PROPERTIES:\n:ID: b\n:END:\n"
+    _, cyc_conflicts = merge_org_trees(base_cyc, ours_cyc, theirs_cyc)
+    assert any(c.field == "parent" for c in cyc_conflicts)
+
+    base_del = (
+        "* P1\n:PROPERTIES:\n:ID: p1\n:END:\n"
+        "** T1\n:PROPERTIES:\n:ID: t1\n:END:\n"
+        "* P2\n:PROPERTIES:\n:ID: p2\n:END:\n"
+    )
+    ours_del = (
+        "* P1\n:PROPERTIES:\n:ID: p1\n:END:\n"
+        "* P2\n:PROPERTIES:\n:ID: p2\n:END:\n"
+        "** T1\n:PROPERTIES:\n:ID: t1\n:END:\n"
+    )
+    theirs_del = "* P1\n:PROPERTIES:\n:ID: p1\n:END:\n** T1\n:PROPERTIES:\n:ID: t1\n:END:\n"
+    _, del_conflicts = merge_org_trees(base_del, ours_del, theirs_del)
+    assert any(c.node_id == "t1" and c.field == "parent" for c in del_conflicts)
+
+
 # --- P0 #4: jobcheck fail-closed on missing or explicit manifest -----------------------
 
 
@@ -102,6 +124,29 @@ def test_jobcheck_loads_explicit_non_default_manifest(tmp_path: Path) -> None:
     assert [j["name"] for j in jobs] == ["demo"]
 
 
+def test_jobcheck_manifest_local_standalone_and_missing(tmp_path: Path) -> None:
+    local = tmp_path / "manifest.local.yaml"
+    local.write_text(
+        "jobs:\n  - name: local-only\n    machine: box\n    schedule: hourly\n"
+        "    artifacts:\n      - path: /tmp/local.log\n        check: exists\n        max_age_hours: 24\n",
+        encoding="utf-8",
+    )
+    jobs, ignored = jobcheck.load_list(local)
+    assert ignored == []
+    assert [j["name"] for j in jobs] == ["local-only"]
+
+    dir2 = tmp_path / "missing-local"
+    dir2.mkdir()
+    (dir2 / "manifest.yaml").write_text(
+        "jobs:\n  - name: tracked\n    machine: box\n    schedule: hourly\n"
+        "    artifacts:\n      - path: /tmp/t.log\n        check: exists\n        max_age_hours: 24\n",
+        encoding="utf-8",
+    )
+    jobs2, ignored2 = jobcheck.load_list(dir2 / "manifest.local.yaml")
+    assert jobs2 == []
+    assert any("missing" in msg.lower() for msg in ignored2)
+
+
 # --- P0 #5: SSH -o HostName= / -J ProxyJump host extraction ----------------------------
 
 
@@ -115,6 +160,12 @@ def test_jobcheck_loads_explicit_non_default_manifest(tmp_path: Path) -> None:
         ("ssh -Jjump.example,hop2.example alias 'id'", "hop2.example"),
         ("ssh -o ProxyJump=jump.example,hop2.example alias 'id'", "hop2.example"),
         ("scp -o HostName=restricted.example file alias:/tmp/x", "restricted.example"),
+        ("ssh -o ProxyCommand='nc restricted.example 22' alias id", "restricted.example"),
+        ("ssh -qo HostName=restricted.example alias id", "restricted.example"),
+        ("ssh -4oHostName=restricted.example alias id", "restricted.example"),
+        ("ssh -4Jjump.example alias id", "jump.example"),
+        ("ssh -o 'HostName=\"restricted.example\"' alias id", "restricted.example"),
+        ("rsync -e 'ssh -o HostName=restricted.example' f alias:/tmp/", "restricted.example"),
     ],
 )
 def test_shell_ast_extracts_ssh_option_and_jump_hosts(cmd: str, expected_host: str) -> None:
@@ -262,8 +313,9 @@ def test_taskrun_one_uses_injected_lease_authority_and_sized_ttl(tmp_path: Path)
 
 def test_token_bucket_rejects_negative_cost() -> None:
     tb = TokenBucket(capacity=5.0, refill_per_sec=1.0, tokens=5.0, updated_at=0.0)
-    with pytest.raises(ValueError):
-        tb.allow(-1.0, now=0.0)
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            tb.allow(bad, now=0.0)
 
 
 # --- P0 #6: Public hygiene and denylist coverage ---------------------------------------

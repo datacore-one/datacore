@@ -273,12 +273,15 @@ class LeaseAuthority:
         now: float | None = None,
     ) -> bool:
         """Atomically validate lease authority and invoke ``commit()`` under the lease lock."""
+        ts = _resolve_now(now)
         if self._lease_store is not None:
-            return self._lease_store.commit_fenced(
-                task_id, holder=holder, fencing_token=fencing_token, commit=commit, now=now
-            ) is True
+            try:
+                return self._lease_store.commit_fenced(
+                    task_id, holder=holder, fencing_token=fencing_token, commit=commit, now=ts
+                ) is True
+            except Exception:
+                return False
         with self._locked():
-            ts = _resolve_now(now)
             table = self._load_table()
             if not table.validate_write(task_id, holder=holder, fencing_token=fencing_token, now=ts):
                 return False

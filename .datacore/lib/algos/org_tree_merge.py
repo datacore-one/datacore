@@ -326,6 +326,42 @@ def _resolve_parent(
     return True, op
 
 
+def _has_parent_cycle(nid: str, parents: dict[str, str | None]) -> bool:
+    seen: set[str] = set()
+    cur: str | None = nid
+    while cur is not None:
+        if cur in seen:
+            return True
+        seen.add(cur)
+        cur = parents.get(cur)
+    return False
+
+
+def _collect_parent_moves(
+    order: list[str],
+    b_par: dict[str, str | None],
+    o_par: dict[str, str | None],
+    t_par: dict[str, str | None],
+    conflicts: list[MergeConflict],
+) -> tuple[dict[str, str | None], list[tuple[str, str | None]]]:
+    surviving = set(order)
+    common = set(b_par) & set(o_par) & set(t_par)
+    desired: dict[str, str | None] = {nid: b_par.get(nid) for nid in order}
+    moves: list[tuple[str, str | None]] = []
+    for nid in order:
+        if nid not in common:
+            continue
+        moved, target = _resolve_parent(nid, b_par[nid], o_par[nid], t_par[nid], conflicts)
+        if not moved:
+            continue
+        if target is not None and target not in surviving:
+            conflicts.append(MergeConflict(nid, "parent", b_par[nid] or "", o_par[nid] or "", t_par[nid] or ""))
+            continue
+        desired[nid] = target
+        moves.append((nid, target))
+    return desired, moves
+
+
 def _apply_parent_moves(
     order: list[str],
     b_par: dict[str, str | None],
@@ -334,14 +370,14 @@ def _apply_parent_moves(
     stars_of: dict[str, int],
     conflicts: list[MergeConflict],
 ) -> None:
-    """Honor one-sided parent moves and report two-sided conflicting moves."""
-    common = set(b_par) & set(o_par) & set(t_par)
-    for nid in list(order):
-        if nid not in common:
+    """Honor one-sided parent moves; report conflicting, cyclic, or deleted-parent moves."""
+    desired, moves = _collect_parent_moves(order, b_par, o_par, t_par, conflicts)
+    for nid, target in moves:
+        if _has_parent_cycle(nid, desired):
+            conflicts.append(MergeConflict(nid, "parent", b_par[nid] or "", o_par[nid] or "", t_par[nid] or ""))
+            desired[nid] = b_par[nid]
             continue
-        moved, target = _resolve_parent(nid, b_par[nid], o_par[nid], t_par[nid], conflicts)
-        if moved:
-            _relocate_node(order, nid, target, stars_of)
+        _relocate_node(order, nid, target, stars_of)
 
 
 def _merge_order(base_ids: list[str], ours_ids: list[str], theirs_ids: list[str]) -> list[str]:
