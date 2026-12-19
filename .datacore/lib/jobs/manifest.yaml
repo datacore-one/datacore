@@ -42,7 +42,7 @@ jobs:
   - name: box-fleet-probe
     machine: box
     schedule: "*/15 * * * *"
-    cmd: "~/Data/.datacore/lib/cos_fleet_probe.sh >> ~/.datacore/cos/fleet-probe.log 2>&1"
+    cmd: "/usr/bin/python3 -m cos host-probe >> ~/.datacore/cos/fleet-probe.log 2>&1"
     on_fail: telegram
     artifacts:
       # One "<ts> <host> UP|DOWN <ip:port>" line per agent host per run
@@ -708,7 +708,7 @@ jobs:
   - name: box-inbox
     machine: box
     schedule: "0 5 * * *"
-    cmd: "~/Data/.datacore/lib/cos_inbox.sh >> ~/.datacore/cos/inbox.log 2>&1"
+    cmd: "/usr/bin/python3 -m cos inbox >> ~/.datacore/cos/inbox.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/inbox.log"
@@ -1539,7 +1539,7 @@ jobs:
     machine: box
     schedule: "30 23 * * *"
     # The actor comes from the box's own identity.env (INS-3: no agent of ours named here).
-    cmd: "cd ~/Data/.datacore/modules/chief-of-staff && python3 -m lib.cli review --data-dir ~/Data >> ~/.datacore/state/delegation-review.log 2>&1"
+    cmd: "/usr/bin/python3 -m cos wake >> ~/.datacore/state/delegation-review.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/Data/*/.datacore/reviews/cos-lastrun.json"   # newest match: the system space's

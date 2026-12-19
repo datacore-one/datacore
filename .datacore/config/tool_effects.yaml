@@ -80,6 +80,7 @@ effects:
       - '^conversations_send$'
     patterns:
       - '\bwinston_send\.py\b'
+      - '-m\s+cos\s+send\b'
   # Speaking in public: a post, a tweet, a channel message. One agent's lane --
   # never for the others, and a grant even for that one (AGT-1).
   public.post:
