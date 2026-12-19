@@ -189,7 +189,7 @@ def _host_from_token(raw: str, allow_bare: bool) -> str | None:
     if (direct := _ip_or_url_host(val)):
         return direct
     m = _HOST_USER_RE.match(val)
-    return (m.group(1) or m.group(2)).lower() if (m and (allow_bare or any(ch in val for ch in ".@:"))) else None
+    return m.group(m.lastindex).lower() if (m and (allow_bare or bool(set(val) & set(".@:")))) else None
 
 
 def _git_remote_host(raw: str) -> str | None:

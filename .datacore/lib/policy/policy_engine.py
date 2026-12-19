@@ -134,9 +134,9 @@ def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") ->
     if action.command:
         try:
             cmds = shell_ast.extract_commands(action.command)
+            hosts = shell_ast.extract_network_targets(cmds)
         except shell_ast.ShellParseError as exc:
             return Decision("DENY", "core.shell_parse_error", "engine", "guardrail", str(exc))
-        hosts = shell_ast.extract_network_targets(cmds)
     try:
         matched = [r for r in rules if _rule_matches(r, action, cmds, hosts)]
     except (OSError, RuntimeError) as exc:
