@@ -2,6 +2,19 @@
 role: chief-of-staff
 title: Chief of Staff
 category: leadership
+operating_mode: resident
+authority_policy:
+  can_spend: false
+  max_spend_usd: 0
+  can_communicate_externally: false
+  can_merge: false
+  can_deploy: false
+  approval_required:
+    - external.send
+    - spend
+    - git.merge
+    - deploy
+  escalates_to: principal
 ---
 
 ## Perspective

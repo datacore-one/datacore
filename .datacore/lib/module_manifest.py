@@ -221,6 +221,22 @@ def _validate_signature(sig: Any, errors: list[str]) -> None:
         errors.append("signature.signed_at must be a string")
 
 
+def _validate_v2_extensions(data: dict[str, Any], errors: list[str]) -> None:
+    from role_manifest import validate_authority_policy, validate_operating_mode
+
+    validators = (
+        ("permissions", _validate_permissions),
+        ("ui", _validate_ui),
+        ("signature", _validate_signature),
+        ("operating_mode", validate_operating_mode),
+        ("authority_policy", validate_authority_policy),
+    )
+    for key, validator in validators:
+        val = data.get(key)
+        if val is not None:
+            validator(val, errors)
+
+
 def validate_manifest(data: Any) -> list[str]:
     """Validate a parsed module manifest dict against DIP-0022 v1 and v2 rules.
 
@@ -259,16 +275,7 @@ def validate_manifest(data: Any) -> list[str]:
     if "context" in data and data["context"] is not None and not isinstance(data["context"], dict):
         errors.append("context must be a mapping")
 
-    # Optional DIP-0022 v2 extension sections
-    if "permissions" in data and data["permissions"] is not None:
-        _validate_permissions(data["permissions"], errors)
-
-    if "ui" in data and data["ui"] is not None:
-        _validate_ui(data["ui"], errors)
-
-    if "signature" in data and data["signature"] is not None:
-        _validate_signature(data["signature"], errors)
-
+    _validate_v2_extensions(data, errors)
     return errors
 
 

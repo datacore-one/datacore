@@ -32,8 +32,31 @@ LEDGER_FIELDS = {"id", "writer", "n", "prev", "lc", "type", "task"}
 LOG_FIELDS = {"id", "writer", "n", "prev", "type"}
 ALLOWED_KINDS = frozenset({"create", "set", "claim", "release"})
 CLOSING = {"REVIEW", "DONE", "CANCELLED"}  # a repeating task's next occurrence is made here
-RUN = {"attempt", "failures", "waiting_for", "plan", "closed"}  # an overnight run's bookkeeping, never repeated
+RUN = {"attempt", "attempt_id", "fence_token", "failures", "waiting_for", "plan", "closed"}  # per-run bookkeeping, never repeated
+#: Reserved DIP-0034 vNext fields for Datacore 3.0 forward compatibility.
+RESERVED_VNEXT_DATA_FIELDS = frozenset({"depends_on", "rrule", "attempt_id", "fence_token"})
+COMMAND_FIELDS = frozenset({"id", "type", "task", "data", "principal_id", "attempt_id", "fence_token"})
+ENVELOPE_FIELDS = frozenset({"writer", "instance_id", "n", "prev", "lc", "at", "sig", "anchor"})
 _SNAPSHOT_CACHE: dict[str, tuple[str, str, str]] = {}
+
+
+def command_payload(event: dict) -> dict:
+    """Extract the immutable command projection separated from the transport envelope.
+
+    Transport fields (`writer`, `instance_id`, `n`, `prev`, `lc`, `at`, `sig`,
+    `anchor`) may be re-wrapped on conflict recovery without altering this
+    canonical command payload.
+    """
+    out = {k: event[k] for k in ("id", "type", "task", "data") if k in event}
+    principal = event.get("principal_id")
+    if not principal and isinstance(event.get("writer"), str) and event["writer"]:
+        principal = event["writer"].split("@", 1)[0]
+    if principal:
+        out["principal_id"] = principal
+    for opt in ("attempt_id", "fence_token"):
+        if opt in event and event[opt] is not None:
+            out[opt] = event[opt]
+    return out
 
 
 def sha(line):
