@@ -64,16 +64,12 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
 
 def _resolve_target(path_str: str, base_dir: str) -> Path:
     p = Path(path_str)
-    if not p.is_absolute() and base_dir:
-        p = Path(base_dir) / p
-    return p.resolve()
+    return (Path(base_dir) / p if (not p.is_absolute() and base_dir) else p).resolve()
 
 
 def _space_of(target: Path, data_root_str: str) -> str | None:
-    if not data_root_str:
-        return None
-    root = Path(data_root_str).resolve()
-    if not target.is_relative_to(root):
+    root = Path(data_root_str).resolve() if data_root_str else None
+    if root is None or not target.is_relative_to(root):
         return None
     rel = target.relative_to(root).parts
     return rel[0] if (rel and _SPACE_RE.match(rel[0])) else None
@@ -96,13 +92,7 @@ def _git_subcommand(args: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
 
 
 def _refspec_targets_branch(rest: tuple[str, ...], branches: tuple[str, ...]) -> bool:
-    for tok in rest:
-        if tok.startswith("-"):
-            continue
-        dst = tok.split(":", 1)[-1].removeprefix("refs/heads/")
-        if dst in branches:
-            return True
-    return False
+    return any(tok.split(":", 1)[-1].removeprefix("refs/heads/") in branches for tok in rest if not tok.startswith("-"))
 
 
 def _matches_git(cmds: list[shell_ast.ShellCommand], action: Action, rule: Rule) -> bool:
@@ -112,11 +102,9 @@ def _matches_git(cmds: list[shell_ast.ShellCommand], action: Action, rule: Rule)
         if cmd.executable != "git":
             continue
         sub, rest = _git_subcommand(cmd.args)
-        if sub not in rule.git_subcommands:
-            continue
-        if not rule.branches or action.git_branch in rule.branches:
-            return True
-        if sub == "push" and _refspec_targets_branch(rest, rule.branches):
+        if sub in rule.git_subcommands and (
+            not rule.branches or action.git_branch in rule.branches or (sub == "push" and _refspec_targets_branch(rest, rule.branches))
+        ):
             return True
     return False
 
@@ -124,21 +112,18 @@ def _matches_git(cmds: list[shell_ast.ShellCommand], action: Action, rule: Rule)
 def _matches_space_isolation(action: Action, rule: Rule) -> bool:
     if not rule.enforce_space_isolation:
         return True
-    if not action.session_root or not action.data_root or not action.path:
+    if not (action.session_root and action.data_root and action.path):
         return False
-    session_space = _space_of(Path(action.session_root).resolve(), action.data_root)
-    if not session_space:
-        return False
+    root, session_path = Path(action.data_root).resolve(), Path(action.session_root).resolve()
     target = _resolve_target(action.path, action.cwd or action.session_root)
-    return _space_of(target, action.data_root) != session_space
+    session_space = _space_of(session_path, action.data_root)
+    if session_space:
+        return _space_of(target, action.data_root) != session_space
+    return not target.is_relative_to(root if session_path == root else session_path)
 
 
 def _matches_basics(rule: Rule, action: Action) -> bool:
-    if rule.layer == "capability":
-        return False
-    if rule.tools and action.tool not in rule.tools:
-        return False
-    if rule.actors and action.actor not in rule.actors:
+    if rule.layer == "capability" or (rule.tools and action.tool not in rule.tools) or (rule.actors and action.actor not in rule.actors):
         return False
     return all(action.env.get(k) == v for k, v in rule.require_env.items())
 
@@ -148,11 +133,7 @@ def _rule_matches(rule: Rule, action: Action, cmds: list[shell_ast.ShellCommand]
         return False
     if rule.restricted_hosts and not (hosts & {h.lower() for h in rule.restricted_hosts}):
         return False
-    return (
-        _matches_path(action, rule.path_globs)
-        and _matches_git(cmds, action, rule)
-        and _matches_space_isolation(action, rule)
-    )
+    return _matches_path(action, rule.path_globs) and _matches_git(cmds, action, rule) and _matches_space_isolation(action, rule)
 
 
 def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") -> Decision:

@@ -6,9 +6,12 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import secrets
+import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -27,15 +30,49 @@ class CapabilityClaims:
     nonce: str
 
 
+def _default_nonce_db() -> Path:
+    explicit = os.environ.get("DATACORE_CAPABILITY_NONCE_DB", "").strip()
+    if explicit:
+        return Path(explicit)
+    root = os.environ.get("DATACORE_ROOT", "").strip()
+    base = Path(root) / ".datacore" if root else Path.home() / ".datacore"
+    return base / "state" / "capability_nonces.db"
+
+
 @dataclass
 class NonceRegistry:
-    """In-memory single-use nonce registry to prevent token replay."""
+    """Durable single-use nonce registry preventing token replay across restarts."""
 
+    db_path: Path | str | None = None
     _seen: set[str] = field(default_factory=set)
 
+    def _consume_durable(self, path: Path, nonce: str) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
+            try:
+                conn.execute("CREATE TABLE IF NOT EXISTS consumed_nonces (nonce TEXT PRIMARY KEY)")
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("INSERT INTO consumed_nonces(nonce) VALUES (?)", (nonce,))
+                conn.execute("COMMIT")
+            except sqlite3.IntegrityError as exc:
+                conn.execute("ROLLBACK")
+                raise CapabilityError(f"capability nonce already consumed: {nonce}") from exc
+            finally:
+                conn.close()
+        except CapabilityError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise CapabilityError(f"durable nonce store error: {exc}") from exc
+
     def consume(self, nonce: str) -> None:
-        if nonce in self._seen:
-            raise CapabilityError(f"capability nonce already consumed: {nonce}")
+        if self.db_path == ":memory:":
+            if nonce in self._seen:
+                raise CapabilityError(f"capability nonce already consumed: {nonce}")
+            self._seen.add(nonce)
+            return
+        target = _default_nonce_db() if self.db_path is None else Path(self.db_path)
+        self._consume_durable(target, nonce)
         self._seen.add(nonce)
 
 

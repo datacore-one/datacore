@@ -39,15 +39,9 @@ def _emit(decision: pe.Decision) -> int:
 
 def _cmd_explain(args: argparse.Namespace, rules: list[pe.Rule]) -> int:
     action = pe.Action(
-        tool=args.tool,
-        actor=args.actor,
-        path=args.path,
-        command=args.command,
-        env=_parse_env(args.env),
-        git_branch=args.branch,
-        data_root=args.data_root,
-        session_root=args.session_root,
-        cwd=args.cwd,
+        tool=args.tool, actor=args.actor, path=args.path, command=args.command,
+        env=_parse_env(args.env), git_branch=args.branch,
+        data_root=args.data_root, session_root=args.session_root, cwd=args.cwd,
     )
     return _emit(pe.evaluate(action, rules))
 
@@ -80,14 +74,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check", help="Evaluate JSON Action on stdin and print JSON Decision")
     ex = sub.add_parser("explain", help="Explain the exact guardrail decision for an action")
     ex.add_argument("--tool", required=True)
+    for flag in ("--path", "--command", "--branch", "--data-root", "--session-root", "--cwd"):
+        ex.add_argument(flag, default="")
     ex.add_argument("--actor", default="human")
-    ex.add_argument("--path", default="")
-    ex.add_argument("--command", default="")
-    ex.add_argument("--branch", default="")
     ex.add_argument("--env", action="append", default=[])
-    ex.add_argument("--data-root", default="")
-    ex.add_argument("--session-root", default="")
-    ex.add_argument("--cwd", default="")
     return p
 
 

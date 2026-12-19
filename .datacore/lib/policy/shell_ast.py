@@ -8,23 +8,21 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "\n", "(", ")", "{", "}"})
+SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "case", "esac", "!"})
 NETWORK_BINS = frozenset({"ssh", "scp", "sftp", "rsync", "curl", "wget", "nc", "ncat", "psql", "mysql", "telnet", "ping"})
+GIT_NETWORK_SUBS = frozenset({"push", "fetch", "pull", "clone", "ls-remote", "remote", "submodule"})
+_GIT_ARG_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 HOST_FIRST_BINS = frozenset({"ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ping"})
 SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash"})
 WRAPPER_ARG_FLAGS = {
     "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"}),
-    "env": frozenset({"-u", "-C", "-S"}),
-    "timeout": frozenset({"-k", "-s"}),
-    "exec": frozenset({"-a"}),
-    "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E"}),
-    "command": frozenset(),
-    "nohup": frozenset(),
-    "time": frozenset(),
+    "env": frozenset({"-u", "-C", "-S"}), "timeout": frozenset({"-k", "-s"}),
+    "exec": frozenset({"-a"}), "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E"}),
+    "command": frozenset(), "nohup": frozenset(), "time": frozenset(),
 }
-NET_ARG_FLAGS = frozenset({
-    "-p", "-i", "-l", "-F", "-o", "-J", "-L", "-R", "-D", "-c",
-    "-b", "-w", "-H", "-d", "-X", "-u", "-m", "-A", "-e",
-})
+NET_ARG_FLAGS = frozenset(
+    {"-p", "-i", "-l", "-F", "-o", "-J", "-L", "-R", "-D", "-c", "-b", "-w", "-H", "-d", "-X", "-u", "-m", "-A", "-e"}
+)
 _HOST_USER_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?\[?([A-Za-z0-9.:-]+)\]?(?::.*)?$")
 
 
@@ -109,15 +107,40 @@ def _skip_wrapper(tokens: list[str], idx: int) -> int:
     return idx
 
 
-def _unwrap_segment(tokens: list[str]) -> ShellCommand | None:
-    idx = 0
-    while idx < len(tokens) and "=" in tokens[idx] and not tokens[idx].startswith("-"):
-        idx += 1
+def _env_split_string(tokens: list[str], idx: int) -> str | None:
+    i = idx + 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        tok = tokens[i]
+        if tok in ("-S", "--split-string") and i + 1 < len(tokens):
+            return tokens[i + 1]
+        if tok.startswith("--split-string="):
+            return tok.split("=", 1)[1]
+        if tok.startswith("-S") and len(tok) > 2:
+            return tok[2:]
+        i += 2 if (tok in WRAPPER_ARG_FLAGS["env"] and i + 1 < len(tokens)) else 1
+    return None
+
+
+def _unwrap_wrappers(tokens: list[str], idx: int) -> tuple[int, list[ShellCommand] | None]:
     while idx < len(tokens) and tokens[idx].rsplit("/", 1)[-1] in WRAPPER_ARG_FLAGS:
+        if tokens[idx].rsplit("/", 1)[-1] == "env":
+            split_cmd = _env_split_string(tokens, idx)
+            if split_cmd is not None:
+                return idx, extract_commands(split_cmd)
         idx = _skip_wrapper(tokens, idx)
-    if idx >= len(tokens):
-        return None
-    return ShellCommand(tokens[idx].rsplit("/", 1)[-1], tuple(tokens[idx + 1 :]))
+    return idx, None
+
+
+def _unwrap_segment(tokens: list[str]) -> list[ShellCommand]:
+    idx = 0
+    while idx < len(tokens) and (tokens[idx] in SHELL_KEYWORDS or ("=" in tokens[idx] and not tokens[idx].startswith("-"))):
+        idx += 1
+    idx, split_cmds = _unwrap_wrappers(tokens, idx)
+    if split_cmds is not None:
+        return split_cmds
+    if idx >= len(tokens) or tokens[idx] in SHELL_KEYWORDS:
+        return []
+    return [ShellCommand(tokens[idx].rsplit("/", 1)[-1], tuple(tokens[idx + 1 :]))]
 
 
 def _expand_nested(cmd: ShellCommand) -> list[ShellCommand]:
@@ -135,8 +158,7 @@ def extract_commands(command: str) -> list[ShellCommand]:
     out, seg = [], []
     for tok in _split_tokens(command) + [";"]:
         if tok in SEPARATORS:
-            cmd = _unwrap_segment(seg)
-            if cmd:
+            for cmd in _unwrap_segment(seg):
                 out.append(cmd)
                 out.extend(_expand_nested(cmd))
             seg = []
@@ -171,22 +193,61 @@ def _host_from_token(raw: str, allow_bare: bool) -> str | None:
     return None
 
 
+def _host_from_git_config(pair: str) -> str | None:
+    _, _, val = pair.partition("=")
+    if "://" in val:
+        return _ip_or_url_host(val)
+    if "@" in val:
+        return _host_from_token(val, False)
+    return None
+
+
+def _git_config_hosts(args: tuple[str, ...]) -> tuple[set[str], int]:
+    hosts: set[str] = set()
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        tok = args[i]
+        if tok == "-c" and i + 1 < len(args):
+            host = _host_from_git_config(args[i + 1])
+            if host:
+                hosts.add(host)
+            i += 2
+            continue
+        i += 2 if (tok in _GIT_ARG_FLAGS and i + 1 < len(args)) else 1
+    return hosts, i
+
+
+def _extract_git_hosts(args: tuple[str, ...]) -> set[str]:
+    hosts, idx = _git_config_hosts(args)
+    if idx >= len(args) or args[idx] not in GIT_NETWORK_SUBS:
+        return hosts
+    for tok in args[idx + 1 :]:
+        if not tok.startswith("-") and ("://" in tok or "@" in tok):
+            host = _host_from_token(tok, False)
+            if host:
+                hosts.add(host)
+    return hosts
+
+
+def _hosts_for_net_cmd(cmd: ShellCommand) -> set[str]:
+    hosts, bare_ok, skip_next = set(), cmd.executable in HOST_FIRST_BINS, False
+    for arg in cmd.args:
+        if skip_next or arg in NET_ARG_FLAGS:
+            skip_next = (not skip_next) and (arg in NET_ARG_FLAGS)
+            continue
+        host = _host_from_token(arg, bare_ok)
+        if host:
+            hosts.add(host)
+            bare_ok = False
+    return hosts
+
+
 def extract_network_targets(commands: list[ShellCommand]) -> set[str]:
     """Return hostnames/IPs targeted by actual network executables (never prose)."""
     hosts: set[str] = set()
     for cmd in commands:
-        if cmd.executable not in NETWORK_BINS:
-            continue
-        bare_ok, skip_next = cmd.executable in HOST_FIRST_BINS, False
-        for arg in cmd.args:
-            if skip_next:
-                skip_next = False
-                continue
-            if arg in NET_ARG_FLAGS:
-                skip_next = True
-                continue
-            host = _host_from_token(arg, bare_ok)
-            if host:
-                hosts.add(host)
-                bare_ok = False
+        if cmd.executable == "git":
+            hosts |= _extract_git_hosts(cmd.args)
+        elif cmd.executable in NETWORK_BINS:
+            hosts |= _hosts_for_net_cmd(cmd)
     return hosts

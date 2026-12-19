@@ -9,14 +9,30 @@ from .policy_engine import EFFECT_RANK, Rule
 
 ALLOWED_LAYERS = frozenset({"guardrail", "git_ci", "capability"})
 ALLOWED_KEYS = frozenset({
-    "id", "layer", "effect", "tools", "actors", "path_globs",
-    "restricted_hosts", "require_env", "git_subcommands", "branches",
-    "enforce_space_isolation", "reason",
+    "id", "layer", "effect", "tools", "actors", "path_globs", "restricted_hosts",
+    "require_env", "git_subcommands", "branches", "enforce_space_isolation", "reason",
 })
 
 
 class PolicyLoadError(RuntimeError):
     """Raised whenever any policy file is unreadable or invalid (fail-closed)."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """YAML SafeLoader that rejects duplicate mapping keys (fail-closed)."""
+
+
+def _construct_unique_mapping(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    out: dict = {}
+    for k_node, v_node in node.value:
+        key = loader.construct_object(k_node, deep=deep)
+        if key in out:
+            raise PolicyLoadError(f"duplicate YAML mapping key: {key!r}")
+        out[key] = loader.construct_object(v_node, deep=deep)
+    return out
+
+
+_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping)
 
 
 def _str_tuple(raw: dict, key: str, ctx: str) -> tuple[str, ...]:
@@ -70,8 +86,9 @@ def _parse_rule(raw: object, source: str) -> Rule:
 def _load_file(path: Path, base: Path) -> list[Rule]:
     rel = path.relative_to(base).as_posix()
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+        raw_text = path.read_text(encoding="utf-8")
+        doc = yaml.load(raw_text, Loader=_UniqueKeyLoader)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise PolicyLoadError(f"cannot read policy {rel}: {exc}") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("rules"), list):
         raise PolicyLoadError(f"{rel}: expected mapping with 'rules' list")
@@ -84,10 +101,8 @@ def load_all(datacore_dir: Path) -> list[Rule]:
     if not base.is_dir():
         raise PolicyLoadError(f"datacore_dir does not exist: {base}")
     files = sorted((base / "policy").glob("*.yaml")) if (base / "policy").is_dir() else []
-    mod_dir = base / "modules"
-    if mod_dir.is_dir():
-        files.extend(sorted(mod_dir.glob("*/policy.yaml")))
-    rules: list[Rule] = []
-    for path in files:
-        rules.extend(_load_file(path, base))
-    return rules
+    if (base / "modules").is_dir():
+        files.extend(sorted((base / "modules").glob("*/policy.yaml")))
+    if not files:
+        raise PolicyLoadError(f"no policy files found under {base}")
+    return [rule for path in files for rule in _load_file(path, base)]
