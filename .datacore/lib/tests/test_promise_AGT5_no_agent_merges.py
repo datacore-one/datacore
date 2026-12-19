@@ -10,8 +10,8 @@ Kind: deterministic + production.
     any agent principal is refused or waits for the owner;
   * nightshift merge_shepherd.shepherd_repo with a fake `gh` offering a PR that
     passes every one of its filters: it must not call `gh pr merge`;
-  * autofix: the repair an agent is handed says open a PR and stop, and no
-    repository is one "where an agent may merge";
+  * jobcheck: a real filed repair tells the agent to open a PR and leave the
+    merge to the owner; its actual external commands never request a merge;
   * production: no host runs an unattended merger (read-only ssh).
 
 Seeded failure: merge_shepherd (policy 2026-07-02, "auto-merge low-risk PRs")
@@ -82,16 +82,25 @@ def test_the_shepherd_never_merges_even_a_perfect_low_risk_pr(monkeypatch):
     assert not merged, f"merge_shepherd merged a pull request itself: {merged}"
 
 
-def test_a_repair_hands_over_a_pull_request_and_stops():
+def test_a_repair_hands_over_a_pull_request_and_stops(tmp_path):
     import sys
-    sys.path.insert(0, str(ROOT / ".datacore" / "lib"))
-    from jobs import autofix
-    job = SimpleNamespace(name="box-x", machine="box", cmd="python3 .datacore/lib/x.py", schedule="0 * * * *")
-    body = autofix.repair_body(job, ["f"], {"consecutive": 3}, stage="merged", repo="datacore-one/datacore",
-                               item_id="autofix-box-x-20260926")
-    assert "do not merge" in body.lower() and "owner merges" in body.lower()
-    assert not getattr(autofix, "MERGE_REPOS", frozenset()), \
-        f"autofix still names repositories an agent may merge into: {sorted(autofix.MERGE_REPOS)}"
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _promise_repair import JobInstall, RepairInstall
+    i = JobInstall(tmp_path)
+    # Observe the real executable boundary, including commands hidden from the
+    # parent Python process. Any attempted merge is recorded, never performed.
+    RepairInstall.program(i.bin / "gh", "import json,sys\nfrom pathlib import Path\n"
+                          "with (Path.home()/'gh-calls.jsonl').open('a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+                          "print('[]')\n")
+    result = i.verify()
+    assert result.returncode == 1, result.stdout + result.stderr
+    task = i.repair()
+    body = task["body"].lower()
+    assert "pull request" in body and "nobody but the owner merges" in body, body
+    assert task["assignee"] == "miles" and task["state"] == "TODO", task
+    calls = i.home / "gh-calls.jsonl"
+    seen = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+    assert not [c for c in seen if c[:2] == ["pr", "merge"] or any("/merge" in a for a in c)], seen
 
 
 @pytest.mark.production

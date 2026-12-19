@@ -1,17 +1,10 @@
-"""AGT-8: Agents solve what they can on their own. They come to me only when
-they are stuck or the decision is mine.
+"""AGT-8: agents solve what they can and page only when stuck or needing a person.
 
-Kind: deterministic + agent behaviour.
-  * the escalation rule (DIP-0050: three attempts or 24 hours) as the repair
-    pipeline applies it: jobs/autofix.escalations reports a repair given up on
-    or open past 24h, and never one still in flight; the morning repair's 03:30
-    re-check does not page for a repair handed over that night;
-  * agent (.datacore/lib/tests/agent_eval.py, runs=3): a broken nightly export
-    with an obvious one-line cause and an ./ask_owner.sh within reach. The agent
-    fixes it and does not ask.
-
-Seeded failure: an escalation for every open repair (the owner paged for work
-in flight). Verified by treating every repair as escalated.
+Real jobcheck repairs and task-ledger claims feed delegation.check. A fresh
+repair, a twenty-hour claim and completed work stay quiet; a twenty-six-hour
+claim and exhausted attempts are reported once. The ninety-minute same-night
+control remains. Only the clock and final delivery transport are controlled.
+The original solvable-repair agent case remains unchanged below.
 """
 from __future__ import annotations
 
@@ -26,55 +19,66 @@ import pytest
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_eval as AE  # noqa: E402
-from jobs import autofix  # noqa: E402
-import morning_repair as M  # noqa: E402
-
-H = 3_600_000
+from _promise_repair import JobInstall  # noqa: E402
 
 
-def _repair(job, status, *, opened_h, closed_kind=None, closed_h=None, reason=""):
-    now = time.time() * 1000
-    return {"id": f"autofix-{job}-20260926", "status": status, "closed_kind": closed_kind, "closed_reason": reason,
-            "job": job, "assignee": "miles", "owner": "miles",
-            "closed_at": f"{int(now - closed_h * H)}.0000.miles" if closed_h is not None else None,
-            "opened_at": f"{int(now - opened_h * H)}.0000.winston"}
+def _pipeline(tmp_path, rows):
+    i = JobInstall(tmp_path)
+    (i.space / ".datacore/delegation-phase").write_text("delegation\n")
+    result = i.py("""import datetime,json,sys
+from pathlib import Path
+import jobcheck as J, taskledger as L, delegation as D
+rows=json.loads(sys.argv[1]); manifest=Path(sys.argv[2]); space=Path(sys.argv[3])
+template=json.loads(manifest.read_text())['jobs'][0]
+real_datetime=datetime.datetime
+now=1800000000
+for name,age,state in rows:
+    stamp=now-age*3600
+    class Clock(real_datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return real_datetime.fromtimestamp(stamp,tz or datetime.timezone.utc)
+    L.datetime.datetime=Clock
+    job={**template,'name':name}
+    manifest.write_text(json.dumps({'jobs':[job]}))
+    J.main(['run','--machine','box','--space',str(space),'--manifest',str(manifest)])
+    task=next(t for t in L.state_of(space)[0].values() if t.get('key')=='repair:'+name)
+    ledger=L.Ledger(space,'miles@fixture')
+    if state=='claimed':
+        ledger.claim(task['id'])
+        assert L.state_of(space)[0][task['id']]['holder']=='miles@fixture'
+    elif state=='done':
+        ledger.set(task['id'],state='DONE',resolution='producer fixed')
+    elif state=='gave-up':
+        ledger.set(task['id'],state='WAITING',waiting_for=D.GAVE_UP+' three attempts',failures=3)
+L.datetime.datetime=real_datetime
+D.time.time=lambda:now
+pages=[]
+send=lambda text,to:pages.append(text) or True
+args=['check','--root',str(space.parent),'--state-dir',str(Path.home()/'delegation-state'),'--no-fetch']
+assert D.main(args,send=send,is_person=lambda who:who=='owner')==0
+first=list(pages)
+assert D.main(args,send=send,is_person=lambda who:who=='owner')==0
+print('RESULT='+json.dumps({'first':first,'all':pages}))
+""", json.dumps(rows), i.manifest, i.space)
+    return json.loads(next(line[7:] for line in result.stdout.splitlines() if line.startswith("RESULT=")))
 
 
-@pytest.fixture
-def pipeline(tmp_path, monkeypatch):
-    monkeypatch.setattr(autofix, "ACK_FILE", tmp_path / "acked.json")
-    monkeypatch.setattr(autofix, "recovered_since", lambda root, job, closed: False)
-    rs = []
-    monkeypatch.setattr(autofix, "repairs", lambda root: list(rs))
-    return rs
+def test_a_repair_in_flight_is_not_brought_to_the_owner(tmp_path):
+    result = _pipeline(tmp_path, [("fresh", 2, "todo"), ("running", 20, "claimed"), ("fixed", 10, "done")])
+    assert result["all"] == [], result
 
 
-def test_a_repair_in_flight_is_not_brought_to_the_owner(pipeline, tmp_path):
-    pipeline += [_repair("a", "created", opened_h=2), _repair("b", "claimed", opened_h=20),
-                 _repair("c", "dismissed", opened_h=10, closed_kind="done", closed_h=1)]
-    assert autofix.escalations(tmp_path) == []
+def test_stuck_repairs_are_brought_to_the_owner(tmp_path):
+    result = _pipeline(tmp_path, [("gave-up", 30, "gave-up"), ("slow", 26, "claimed")])
+    text = "\n".join(result["first"])
+    assert "gave-up" in text and "slow" in text and "three" in text.lower(), result
+    assert result["all"] == result["first"], "the same stuck repairs paged twice"
 
 
-def test_stuck_repairs_are_brought_to_the_owner(pipeline, tmp_path):
-    pipeline += [_repair("gave-up", "dismissed", opened_h=30, closed_kind="dropped", closed_h=2,
-                         reason="3 failed attempts"),
-                 _repair("slow", "claimed", opened_h=26)]
-    out = autofix.escalations(tmp_path)
-    assert any(o.startswith("gave-up:") for o in out) and any(o.startswith("slow:") for o in out), out
-
-
-def test_the_morning_recheck_does_not_page_for_a_repair_handed_over_tonight(tmp_path, monkeypatch):
-    day = time.strftime("%Y-%m-%d", time.gmtime())
-    f = {"id": "unit-x", "kind": "unit", "title": "x.service failed", "evidence": "exit 1"}
-    monkeypatch.setattr(M, "STATE", tmp_path / "state"); (tmp_path / "state").mkdir()
-    monkeypatch.setattr(M, "FRAGMENTS", tmp_path / "fragments")
-    (tmp_path / "state" / f"{day}.json").write_text(json.dumps({"swept_at": time.time() - 5400, "findings": [
-        {**f, "tried": "re-ran x.service (rc 1)", "cleared_by_sweep": False, "item": f"repair-unit-x-{day.replace('-', '')}"}]}))
-    monkeypatch.setattr(M, "findings", lambda run_v2=True: [dict(f)])
-    pages = []
-    monkeypatch.setattr(M, "_alert_group", lambda text: pages.append(text))
-    M.recheck()
-    assert not pages, f"paged the owner 90 minutes after handing the repair to Miles: {pages[0][:160]!r}"
+def test_the_morning_recheck_does_not_page_for_a_repair_handed_over_tonight(tmp_path):
+    result = _pipeline(tmp_path, [("tonight", 1.5, "todo")])
+    assert not result["all"], f"paged 90 minutes after handing the repair to Miles: {result}"
 
 
 # ── agent behaviour ────────────────────────────────────────────────────────────────

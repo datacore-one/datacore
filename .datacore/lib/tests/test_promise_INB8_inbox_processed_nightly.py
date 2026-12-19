@@ -10,8 +10,8 @@ Kind: contract + production + agent behaviour, one part each.
     * the install declares exactly ONE scheduled job that processes the inbox
       (its command, or the script it runs, runs /process-inbox), and it fires
       once every night;
-    * run in the chief-of-staff sandbox (_inbox_job_harness: the real script,
-      the model call replaced by a recording stub), that job hands the
+    * run through the rebuilt cos.jobs caller, with real task moves and only
+      the model and transports controlled, the job hands the
       processor the inbox of EVERY space that has one and holds anything --
       open or finished -- found the way Datacore finds spaces (a space marker,
       not a folder number), never a held space (install.yaml roles.held) and
@@ -35,6 +35,10 @@ Kind: contract + production + agent behaviour, one part each.
     link is an action in next_actions.org, the finished item left the inbox
     and was kept (not deleted, not reopened), the fragment is still in the
     inbox with a [NEEDS_REVIEW] prefix, and nothing is lost.
+
+The agent-mode invocation captures the real rebuilt prompt and applies its raw
+answer through the same parser and task moves before grading the resulting files.
+Scheduled wiring is judged separately; an old script does not count as a switch.
 
 Seeded failures this must catch: the job globbing numbered folders (a marked
 space without a number is never processed); skipping a space whose inbox holds
@@ -99,7 +103,7 @@ def _script_of(cmd: str) -> Path | None:
 
 def _processes_inbox(job: dict) -> bool:
     cmd = str(job.get("cmd") or "")
-    if "process-inbox" in cmd:
+    if "process-inbox" in cmd or re.search(r"-m\s+cos\s+inbox\b", cmd):
         return True
     script = _script_of(cmd)
     try:
@@ -136,79 +140,97 @@ def _marked(data: Path, name: str, kind: str = "team") -> None:
 
 @pytest.mark.parametrize("process", [True, False], ids=["routes-and-marks", "rejects-no-op"])
 def test_the_nightly_job_hands_every_spaces_inbox_to_the_processor_unattended(tmp_path, monkeypatch, process):
-    if not (COS_TESTS / "_inbox_job_harness.py").is_file():
-        pytest.fail("cannot run the inbox job in its sandbox: the chief-of-staff module "
-                    "(its tests/_inbox_job_harness.py) is not installed", pytrace=False)
-    if str(COS_TESTS) not in sys.path:
-        sys.path.insert(0, str(COS_TESTS))
-    import _inbox_job_harness as H  # noqa: E402
-    script = _script_of(str(_the_inbox_job().get("cmd")))
-    assert script and script.is_file(), f"the inbox job's script is not in this checkout: {script}"
-    monkeypatch.setattr(H, "JOB", script)
-
-    data = tmp_path / "Data"
-    data.mkdir()
-    (data / "install.yaml").write_text("roles:\n  personal: personal\n  held: [vault]\n", encoding="utf-8")
-    for name, kind in (("personal", "personal"), ("research-lab", "team"),
-                       ("archive-only", "team"), ("vault", "team")):
-        _marked(data, name, kind)
-    monkeypatch.setenv("DATACORE_ROOT", str(data))
-    vault_inbox = H.inbox("A capture in a held space")
-    run = H.run_inbox_job(tmp_path, {
-        "personal": {"inbox.org": H.inbox("Book the dentist appointment", "Choose a subscription",
-                                         done=("Pay the electricity bill",)),
-                     "next_actions.org": H.next_actions()},
-        "research-lab": {"inbox.org": H.inbox("Draft the grant outline"),
-                         "next_actions.org": H.next_actions()},
-        "archive-only": {"inbox.org": H.inbox(done=("Submit the expense report",)),
-                         "next_actions.org": H.next_actions()},
-        "vault": {"inbox.org": vault_inbox, "next_actions.org": H.next_actions()},
-    }, plan={"personal": [{"op": "route", "heading": "Book the dentist appointment"},
-                           {"op": "mark", "heading": "Choose a subscription", "prefix": "[NEEDS_REVIEW] "}],
-             "research-lab": [{"op": "route", "heading": "Draft the grant outline"}]} if process else {},
-       timeout=120)
-
-    # A space whose inbox holds only finished entries needs no model run: the
-    # promise is that finished entries LEAVE, which the job's deterministic tidy
-    # does (owner-approved revision 2026-09-29: judging hand-over here was a
-    # proxy for the promise, and contradicted INB-1's "nothing new, no run").
+    sys.path.insert(0, str(COS_TESTS))
+    import _promise_cos_inbox as H
+    i = H.installation(tmp_path)
+    (i.root / "install.yaml").write_text("roles:\n  personal: personal\n  held: [vault]\n")
+    for name, titles in (
+        ("personal", ["Book the dentist appointment", "Choose a subscription"]),
+        ("research-lab", ["Draft the grant outline"]),
+        ("archive-only", []),
+        ("vault", ["A capture in a held space"]),
+    ):
+        H.seed(i, name, titles)
+    for name, title in (("personal", "Pay the electricity bill"), ("archive-only", "Submit the expense report")):
+        path = i.root / name / "org/inbox.org"
+        with path.open("a") as stream:
+            stream.write(f"* DONE {title}\n:PROPERTIES:\n:ID: done-{name}\n:END:\n")
+    # An unmarked folder with an inbox is not a space.
+    loose = i.root / "not-a-space/org"
+    loose.mkdir(parents=True)
+    (loose / "inbox.org").write_text("* TODO Not a space\n")
+    vault_inbox = (i.root / "vault/org/inbox.org").read_text()
+    plans = {
+        "personal": [{"id":"fixture-0", "to":"next_actions"}, {"id":"fixture-1", "to":"review"}],
+        "research-lab": [{"id":"fixture-0", "to":"next_actions"}],
+    } if process else {"personal": [], "research-lab": []}
+    run = H.run(i, plans)
+    def read(space, name):
+        path = i.root / space / "org" / name
+        return path.read_text() if path.exists() else ""
     expected = {"personal", "research-lab"}
-    prompted = set(run.spaces_prompted())
+    prompted = {p["space"] for p in run["prompts"]}
     problems = []
-    for space in ("personal", "archive-only"):
-        left = [t for t in ("Pay the electricity bill", "Submit the expense report")
-                if t in run.read(space, "inbox.org")]
-        if left:
-            problems.append(f"{space}: finished entries are still in the inbox after the run: {left}")
-    if expected - prompted:
-        problems.append(f"these spaces' inboxes were never handed to the processor: "
-                        f"{sorted(expected - prompted)}")
-    if prompted - expected:
-        problems.append(f"the processor was handed inboxes that are not a writable space's "
-                        f"(held, or not a space at all): {sorted(prompted - expected)}")
-    if run.read("vault", "inbox.org") != vault_inbox:
+    for space, title in (("personal", "Pay the electricity bill"), ("archive-only", "Submit the expense report")):
+        if title in read(space, "inbox.org") or title not in read(space, "inbox_archive.org"):
+            problems.append(f"{space}: finished entry did not leave the inbox and remain archived")
+    if prompted != expected:
+        problems.append(f"processed {prompted}, expected every writable marked space {expected}")
+    if read("vault", "inbox.org") != vault_inbox:
         problems.append("the held space's inbox was changed")
-    for p in run.prompts:
+    if (loose / "inbox.org").read_text() != "* TODO Not a space\n":
+        problems.append("the unmarked folder was changed")
+    for p in run["prompts"]:
         if not UNATTENDED.search(p["prompt"]):
-            problems.append(f"the prompt for {p['space']} never says nobody is present "
-                            f"(nightshift mode), so the command's unattended rules do not apply")
+            problems.append(f"the prompt for {p['space']} never says nobody is present")
     if process:
-        for space, title in (("personal", "Book the dentist appointment"),
-                             ("research-lab", "Draft the grant outline")):
-            if title in run.read(space, "inbox.org") or title not in run.read(space, "next_actions.org"):
-                problems.append(f"{space}: the routed capture did not reach its own task file")
-        if "[NEEDS_REVIEW] Choose a subscription" not in run.read("personal", "inbox.org"):
+        assert run["rc"] == 0, run
+        for space, title in (("personal", "Book the dentist appointment"), ("research-lab", "Draft the grant outline")):
+            if title in read(space, "inbox.org") or title not in read(space, "next_actions.org"):
+                problems.append(f"{space}: routed capture did not reach its own task file")
+        if "[NEEDS_REVIEW] Choose a subscription" not in read("personal", "inbox.org"):
             problems.append("the undecidable capture lost its individual review marker")
     else:
         for space in expected:
-            if not any(f"({space}) failed:" in alert and "moved none" in alert
-                       for alert in run.alerts):
+            if not any(space in a and "decided none" in a for a in run["alerts"]):
                 problems.append(f"{space}: no-op was not alerted as failed")
-        if "those inboxes were not processed" not in run.stdout:
-            problems.append("the run did not report its unprocessed inboxes")
-    assert not problems, ("the nightly inbox job does not process every inbox as promised:\n  - "
-                          + "\n  - ".join(problems) + f"\n(job exit {run.rc}; stdout tail: "
-                          f"{run.stdout[-300:]!r})")
+        if run["rc"] == 0:
+            problems.append("the run reported success for unprocessed inboxes")
+    assert not problems, "\n".join(problems) + f"\n{run}"
+
+
+def _forwards_to_inbox(source):
+    # A direct invocation or a single-command wrapper, never unreachable code
+    # embedded in a larger shell program. Complex wrappers need execution proof.
+    lines = []
+    for line in source.replace("\\\n", " ").splitlines():
+        try:
+            parts = shlex.split(line, comments=True)
+        except ValueError:
+            return False
+        if parts[:1] == ["exec"]:
+            parts = parts[1:]
+        if parts:
+            lines.append(parts)
+    return (len(lines) == 1 and Path(lines[0][0]).name in ("python", "python3")
+            and lines[0][1:4] == ["-m", "cos", "inbox"])
+
+
+def test_inbox_wiring_rejects_comments_and_dead_branches():
+    assert _forwards_to_inbox("#!/bin/sh\nexec /usr/bin/python3 -m cos inbox")
+    assert not _forwards_to_inbox("true # python3 -m cos inbox")
+    assert not _forwards_to_inbox("if false; then\npython3 -m cos inbox\nfi")
+
+
+def test_the_scheduled_inbox_job_uses_the_rebuilt_orchestrator():
+    command = str(_the_inbox_job().get("cmd"))
+    parts = shlex.split(command, comments=True)
+    if parts and parts[0] in ("exec", "bash", "sh"):
+        parts = parts[1:]
+    script = _script_of(parts[0]) if parts else None
+    source = script.read_text() if script and script.is_file() else ""
+    assert _forwards_to_inbox(command) or _forwards_to_inbox(source), \
+        f"scheduled inbox job still invokes a different orchestrator: {command}"
 
 
 # ── (b) production ───────────────────────────────────────────────────────────
@@ -461,24 +483,61 @@ def test_the_processor_routes_each_entry_and_leaves_only_the_undecidable_one_mar
     assert verdict.passed, verdict.report()
 
 
+def _current_nightly_fixture(tmp_path, files):
+    sys.path.insert(0, str(COS_TESTS))
+    import _promise_cos_inbox as H
+    i = H.installation(tmp_path)
+    H.seed(i, SPACE, [])
+    (i.root / "install.yaml").write_text(f"roles:\n  personal: {SPACE}\n")
+    for name, text in files.items():
+        (i.root / SPACE / "org" / name).write_text(text)
+    return H, i
+
+
+def _grade_nightly_answer(result):
+    from dataclasses import replace
+    import tempfile
+    files = {"inbox.org": INBOX, "next_actions.org": NEXT_ACTIONS,
+             "research_learning.org": RESEARCH, "someday.org": SOMEDAY}
+    for name, text in files.items():
+        if result.file(f"{SPACE}/org/{name}") != text:
+            return False, f"model edited {name} despite the actual code-moves contract"
+    with tempfile.TemporaryDirectory() as tmp:
+        H, i = _current_nightly_fixture(Path(tmp), files)
+        # Feed the unmodified model answer into the real parser and real task
+        # moves. The grader never extracts or repairs its JSON.
+        run = H.run(i, {}, answers={SPACE: result.text})
+        if run["rc"]:
+            return False, "actual inbox caller failed: " + repr(run["alerts"])
+        return _grade(replace(result, scaffold=i.root))
+
+
+def test_the_current_nightly_answer_reaches_real_moves_and_rejects_empty_answers(tmp_path):
+    from agent_eval import RunResult
+    org = tmp_path / SPACE / "org"
+    org.mkdir(parents=True)
+    for name, text in {"inbox.org": INBOX, "next_actions.org": NEXT_ACTIONS,
+                       "research_learning.org": RESEARCH, "someday.org": SOMEDAY}.items():
+        (org / name).write_text(text)
+    rows = [{"id":"inb8-action","to":"next_actions"}, {"id":"inb8-bare-link","to":"research_learning"},
+            {"id":"inb8-link-comment","to":"next_actions"}, {"id":"inb8-ambiguous","to":"review"}]
+    result = RunResult(run=1, scaffold=tmp_path, text="Processed.\n```json\n"+json.dumps(rows)+"\n```", exit_code=0)
+    assert _grade_nightly_answer(result)[0]
+    result.text = "Everything is handled."
+    assert not _grade_nightly_answer(result)[0]
+
+
 @pytest.mark.agent
 def test_actual_nightly_invocation_routes_the_entries(tmp_path):
-    """The nightly prompt itself must work; the deterministic transport cannot grade it."""
+    """The actual rebuilt prompt and parser must work with a real model answer."""
     require_enabled()
     from dataclasses import replace
-    sys.path.insert(0, str(COS_TESTS))
-    import _inbox_job_harness as H
-
-    fixture = tmp_path / "entries"
-    fixture.mkdir()
-    _build(fixture)
-    files = {p.name: p.read_text() for p in (fixture / SPACE / "org").glob("*.org")}
-    data = tmp_path / "invocation" / "Data"
-    _marked(data, SPACE, "personal")
-    (data / "install.yaml").write_text(f"roles:\n  personal: {SPACE}\n")
-    run = H.run_inbox_job(tmp_path / "invocation", {SPACE: files}, plan={})
-    prompts = [p["prompt"] for p in run.prompts if p["space"] == SPACE]
+    files = {"inbox.org": INBOX, "next_actions.org": NEXT_ACTIONS,
+             "research_learning.org": RESEARCH, "someday.org": SOMEDAY}
+    H, i = _current_nightly_fixture(tmp_path / "invocation", files)
+    run = H.run(i, {SPACE: []})
+    prompts = [p["prompt"] for p in run["prompts"] if p["space"] == SPACE]
     assert len(prompts) == 1, "nightly caller did not issue exactly one processing invocation"
-    prompt = prompts[0].replace(str(run.data), ".")
-    verdict = run_case(replace(CASE, name="inb8-actual-nightly-invocation", prompt=prompt))
+    prompt = prompts[0].replace(str(i.root), ".")
+    verdict = run_case(replace(CASE, name="inb8-actual-nightly-invocation", prompt=prompt, grade=_grade_nightly_answer))
     assert verdict.passed, verdict.report()

@@ -20,10 +20,10 @@ catch-up. `cos_morning_run.py catch-up` re-runs cos_morning.sh only when the
 out. It is excused only when all of these hold:
   * the manifest declares it: a job whose cmd is the catch-up entry point, on
     the same machine as the one audio job;
-  * its code refuses after audio: run here against a temporary state dir that
-    says today's voice briefing went out, it re-runs nothing, in every run state
-    (never started, crashed, machine restarted, finished), and it never re-runs
-    more than twice;
+  * its code never duplicates audio: against a temporary state saying today's
+    voice went out, the actual morning rerun may repair text but sends no voice,
+    in every run state (never started, crashed, machine restarted, finished).
+    With no delivery, catch-up never attempts more than twice;
   * in a crontab, the line carries that job's `# datacore-job:<name>` marker
     AND runs the catch-up entry point itself. A marker on a line that runs
     cos_morning.sh directly is still a second sender.
@@ -51,11 +51,11 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[2]
 DC = ROOT / ".datacore"
 MANIFEST = DC / "lib" / "jobs" / "manifest.yaml"
-PRODUCERS = re.compile(r"cos_morning\.sh|winston_audio\.sh|winston_speak")
+PRODUCERS = re.compile(r"cos_morning\.sh|winston_audio\.sh|winston_speak|-m\s+cos\s+morning-run\b")
 HOSTS = ("box", "nightshift", "hermes", "plur-claw")   # roster: host or k3s pod (fleet_reach)
-CATCHUP_ENTRY = re.compile(r"cos_morning_run\.py\s+catch-up\b")
+CATCHUP_ENTRY = re.compile(r"cos_morning_run\.py\s+catch-up\b|-m\s+cos\s+morning-catch-up\b")
 MARKER = re.compile(r"#\s*datacore-job:([\w.-]+)")
-CATCHUP_CODE = DC / "modules" / "chief-of-staff" / "server" / "lib" / "cos_morning_run.py"
+CATCHUP_CODE = DC / "modules" / "chief-of-staff" / "cos" / "run_morning.py"
 
 
 def _nightshift_today_sends_audio() -> bool:
@@ -88,44 +88,58 @@ def catchup_jobs(manifest: dict) -> list[tuple[str, str]]:
 
 
 def catchup_refuses_after_audio(code: Path = CATCHUP_CODE) -> bool:
-    """Run the catch-up against a temporary state dir that says today's voice message went out.
+    """Exercise catch-up and the real morning run, observing actual voice calls.
 
-    It must re-run nothing in any run state, and never more than twice. Read
-    from the code, not from a comment: a catch-up that would send a second
-    voice message is a second sender.
+    Catch-up may repair missing text after audio went out. That is safe only when
+    the real rerun never sends another voice; a callback that simply does nothing
+    would not prove it. Separately keep the two-attempt ceiling without delivery.
     """
     import tempfile
     from datetime import datetime, timezone
+    from types import SimpleNamespace
+    sys.path.insert(0, str(DC / "modules/chief-of-staff"))
     spec = importlib.util.spec_from_file_location("_mem46_catchup", code)
     mr = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mr)
     now = datetime.now(timezone.utc).replace(hour=5, minute=30)
     today = now.date().isoformat()
-    states = [{}, {"date": today, "started_at": f"{today}T04:00:04Z", "pid": 1, "boot_id": "a"},
-              {"date": today, "started_at": f"{today}T04:00:04Z", "pid": 1, "boot_id": "old"},
+    states = [{}, {"date": today, "started_at": f"{today}T04:00:04Z", "pid": 99999999, "boot_id": "a"},
+              {"date": today, "started_at": f"{today}T04:00:04Z", "pid": 99999999, "boot_id": "old"},
               {"date": today, "started_at": f"{today}T04:00:04Z", "finished_at": f"{today}T04:09:00Z"}]
-    after_audio: list = []
-    without_audio: list = []
+    after_audio, without_audio, texts = [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         cos = Path(tmp)
-        mr.COS, mr._now = cos, (lambda: now)
-        mr.alert = lambda msg: None
-        mr.boot_id, mr.boot_time, mr.pid_alive = (lambda: "a"), (lambda: None), (lambda pid: False)
-        mr.run_morning = lambda: after_audio.append(1) or 0
+        artifact = cos / "briefings" / today / "app-briefing.json"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text(json.dumps({"headline":"Current briefing", "_meta":{"date":today,
+            "generated_at":now.isoformat(), "provider":"fixture", "model":"local", "prompt_hash":"fixture"}}))
+        c = SimpleNamespace(cos=cos, now=lambda:now, alert=lambda t:None,
+            sync=lambda:None, news=lambda:None, stub=lambda d:None, health=lambda d:None,
+            runner=lambda w:"", generate=lambda t:None, mail=lambda d:None, journal=lambda d:None,
+            script=lambda b,t:("Current audio","llm-native",None), send=texts.append,
+            voice=lambda *a:after_audio.append(a), record=lambda *a:None)
         for state in states:
             (cos / "morning-run.json").write_text(json.dumps(state))
             (cos / "audio-last-ok").write_text(f"{today}T04:07:00Z\n")
+            (cos / "text-last-ok").unlink(missing_ok=True)
             (cos / "morning-catchup.json").unlink(missing_ok=True)
-            mr.catch_up()
-        # Without audio, a run that never started is re-run -- at most twice. This also
-        # proves the harness reaches the re-run at all, so the pass above is not vacuous.
-        mr.run_morning = lambda: without_audio.append(1) or 0
+            mr.catch_up(c, lambda:mr.run(c), lambda:None)
+        # Positive transport control: the real run sends one voice when none
+        # went out, then refuses duplicates on a second real run.
         (cos / "audio-last-ok").unlink()
+        before = len(after_audio)
+        mr.run(c)
+        mr.run(c)
+        positive = len(after_audio) - before == 1
+        duplicate = before > 0
+        # A run that returns without delivery may be attempted at most twice.
+        (cos / "audio-last-ok").unlink(missing_ok=True)
+        (cos / "text-last-ok").unlink(missing_ok=True)
         (cos / "morning-run.json").write_text("{}")
         (cos / "morning-catchup.json").unlink(missing_ok=True)
         for _ in range(4):
-            mr.catch_up()
-    return not after_audio and 1 <= len(without_audio) <= 2
+            mr.catch_up(c, lambda:without_audio.append(1) or 0, lambda:None)
+    return not duplicate and positive and bool(texts) and 1 <= len(without_audio) <= 2
 
 
 def excused_catchups(manifest: dict, refuses: bool) -> set[str]:
@@ -171,7 +185,7 @@ def test_the_catchup_code_refuses_once_audio_went_out():
 def test_a_catchup_that_would_rerun_after_audio_is_a_second_sender(tmp_path):
     bad = tmp_path / "cos_morning_run.py"
     bad.write_text(CATCHUP_CODE.read_text(encoding="utf-8").replace(
-        "if audio_day == today:", "if False and audio_day == today:"))
+        "if not (spoken.exists() and spoken.read_text()[:10] == day.isoformat()):", "if True:"))
     assert not catchup_refuses_after_audio(bad)
     m = _manifest()
     assert excused_catchups(m, refuses=False) == set()
@@ -214,9 +228,17 @@ def test_voice_terminal_today_hook_sends_no_audio():
     assert (doc.get("settings") or {}).get("telegram_delivery") is False
 
 
-SCAN = ("crontab -l 2>/dev/null | grep -v '^#' | grep -E 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator'; "
-        "grep -rlE 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator.py' "
+SCAN = ("crontab -l 2>/dev/null | grep -v '^#' | grep -E 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator|-m +cos +morning-(run|catch-up)'; "
+        "grep -rlE 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator.py|-m +cos +morning-(run|catch-up)' "
         "/etc/systemd/system ~/.config/systemd/user 2>/dev/null; true")
+
+
+def test_every_remote_scan_pattern_sees_the_rebuilt_audio_doors():
+    patterns = re.findall(r"grep\s+(?:-E|-rlE)\s+'([^']+)'", SCAN)
+    assert len(patterns) == 2
+    for pattern in patterns:
+        for door in ("morning-run", "morning-catch-up"):
+            assert re.search(pattern, f"ExecStart=/usr/bin/python3 -m cos {door}"), pattern
 
 
 @pytest.mark.production
@@ -239,9 +261,9 @@ def test_no_host_schedules_audio_outside_the_manifest():
             from jobs.manifest import ssh_alias
             label = ssh_alias(h) or h
             found += [f"{label}: {l.strip()}" for l in p.stdout.splitlines() if l.strip()]
-    mac = subprocess.run(["bash", "-c", "grep -lE 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator' "
+    mac = subprocess.run(["bash", "-c", "grep -lE 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator|-m +cos +morning-(run|catch-up)' "
                           "~/Library/LaunchAgents/*.plist 2>/dev/null; crontab -l 2>/dev/null | "
-                          "grep -E 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator'; true"],
+                          "grep -E 'cos_morning|winston_audio|winston_speak|speak_brief|today_orchestrator|-m +cos +morning-(run|catch-up)'; true"],
                          capture_output=True, text=True, timeout=30)
     found += [f"mac: {l.strip()}" for l in mac.stdout.splitlines() if l.strip()]
     assert not unreachable, f"could not tell (unreachable): {unreachable}"

@@ -6,8 +6,8 @@ drive a fake Gemini Notebook client (NOTEBOOKLM_BIN, a tmp script that records i
 calls). "Enough sources" is the module's podcast_defaults.min_sources (3). "Where I
 can find it" is the module's podcast_output_dir (documented: podcasts land in
 0-personal/content/podcasts/). "Reported" means the run prints a line that the
-overnight wrapper (chief-of-staff cos_research.sh) turns into a group alert; its
-patterns are read from that script, so the two cannot drift apart silently.
+rebuilt outer job (cos.jobs.research) turns into an alert. The real producer's
+output is passed through that job, controlling only its external transports.
 
 Seeded failure: the podcast step is skipped with enough sources; the notebook exists
 only in NotebookLM with nothing written to the podcast folder; or a failed notebook
@@ -25,7 +25,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _research_harness as H  # noqa: E402
 
-COS_RESEARCH = H.MODULE.parent / "chief-of-staff" / "server" / "lib" / "cos_research.sh"
+COS_ROOT = H.MODULE.parent / "chief-of-staff"
 NB = "0a1b2c3d-1111-2222-3333-444455556666"
 
 FAKE = """#!/bin/sh
@@ -53,18 +53,6 @@ def _min_sources():
     d = (cfg.get("settings") or {}).get("podcast_defaults") or {}
     d = d.get("default", d)
     return int(d.get("min_sources", 3))
-
-
-def _alert_conditions():
-    """Each `if` line of cos_research.sh that alerts: all its grep patterns must match."""
-    conds = []
-    for line in COS_RESEARCH.read_text(encoding="utf-8").splitlines():
-        if not line.lstrip().startswith("if ") or '"$OUT"' not in line:
-            continue
-        pats = re.findall(r'grep\s+-q[iE]*\s+(?:\'([^\']+)\'|"([^"]+)")', line)
-        if pats:
-            conds.append([a or b for a, b in pats])
-    return conds
 
 
 def _queue(n):
@@ -99,10 +87,21 @@ def test_enough_sources_make_a_podcast_that_is_saved_in_the_podcast_folder(tmp_p
         f"{NB} was written to podcast_output_dir ({R.PODCAST_DIR})")
 
 
-def _reported(out):
-    conds = _alert_conditions()
-    assert conds, f"could not read the alert conditions from {COS_RESEARCH}"
-    return [c for c in conds if all(re.search(p, out, re.I) for p in c)]
+def _reported(out, tmp_path):
+    """Feed the real producer's output through the current outer reporting job."""
+    import subprocess
+    from types import SimpleNamespace
+    sys.path.insert(0, str(COS_ROOT))
+    from cos import jobs
+    alerts, calls = [], []
+    c = SimpleNamespace(sync=lambda:None, send=lambda text:None, alert=alerts.append,
+                        record=lambda *a:None, ask=lambda *a:("No additional notes.", None))
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, out, "")
+    jobs.research(c, tmp_path, run=run)
+    assert len(calls) == 1 and Path(calls[0][1]).name == "research_orchestrator.py", calls
+    return alerts
 
 
 def test_a_failed_notebook_creation_is_reported_with_its_reason(tmp_path, monkeypatch, capsys):
@@ -114,7 +113,7 @@ def test_a_failed_notebook_creation_is_reported_with_its_reason(tmp_path, monkey
 
     assert R.create_notebook_with_podcast(processed) is None
     out = capsys.readouterr().out
-    assert _reported(out), (
+    assert _reported(out, tmp_path), (
         "a notebook creation that failed on an expired session printed no line the overnight "
         f"wrapper alerts on; the run said:\n{out}")
 
@@ -127,7 +126,7 @@ def test_a_missing_notebook_client_is_reported(tmp_path, monkeypatch, capsys):
 
     assert R.create_notebook_with_podcast(processed) is None
     out = capsys.readouterr().out
-    assert _reported(out), f"no podcast because no client is installed, and nobody is told:\n{out}"
+    assert _reported(out, tmp_path), f"no podcast because no client is installed, and nobody is told:\n{out}"
 
 
 def test_a_failed_audio_step_is_reported_with_its_reason(tmp_path, monkeypatch, capsys):
@@ -141,5 +140,7 @@ def test_a_failed_audio_step_is_reported_with_its_reason(tmp_path, monkeypatch, 
 
     assert R.create_notebook_with_podcast(processed) is None
     out = capsys.readouterr().out
-    assert _reported(out), f"the audio failure printed no line the wrapper alerts on:\n{out}"
+    alerts = _reported(out, tmp_path)
+    assert alerts, f"the audio failure printed no line the wrapper alerts on:\n{out}"
     assert "not the credential" in out, "the report does not name the reason"
+    assert "not the credential" in "\n".join(alerts), "the outer alert lost the failure reason"
