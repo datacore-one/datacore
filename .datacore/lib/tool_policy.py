@@ -732,6 +732,92 @@ def deny_output(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def _unified_policy_dir(live_env) -> tuple[Path, Path, bool] | None:
+    raw_root = (live_env.get("DATACORE_ROOT") or os.environ.get("DATACORE_ROOT") or "").strip()
+    data_root = Path(raw_root) if raw_root else ROOT
+    dc_dir = data_root / ".datacore"
+    pol_dir = dc_dir / "policy"
+    has_core = pol_dir.exists() or pol_dir.is_symlink()
+    has_mod = any((dc_dir / "modules").glob("*/policy.yaml"))
+    return (data_root, dc_dir, has_core) if (has_core or has_mod) else None
+
+
+def _git_branch_for(cwd: str | None) -> str:
+    if not cwd:
+        return ""
+    cur = Path(cwd)
+    for d in (cur, *cur.parents):
+        dot = d / ".git"
+        if not dot.exists():
+            continue
+        if dot.is_file():
+            txt = dot.read_text(errors="replace").strip()
+            if txt.startswith("gitdir:"):
+                dot = (d / txt.split(":", 1)[1].strip()).resolve()
+        head = dot / "HEAD"
+        if head.is_file():
+            ref = head.read_text(errors="replace").strip()
+            return ref.removeprefix("ref: refs/heads/") if ref.startswith("ref: refs/heads/") else ""
+        return ""
+    return ""
+
+
+def _unified_action(pe, ctx: dict, norm_name: str, norm_input, env_map: dict[str, str],
+                    data_root: Path, session_root: str, cwd: str | None):
+    inp = norm_input if isinstance(norm_input, dict) else {}
+    return pe.Action(
+        tool=norm_name, actor=ctx["principal"],
+        path=str(inp.get("file_path") or inp.get("path") or ""),
+        command=str(inp.get("command") or ""),
+        env=env_map, git_branch=_git_branch_for(cwd),
+        data_root=str(data_root), session_root=session_root, cwd=str(cwd or ""),
+    )
+
+
+def _check_unified_policy(ctx: dict, calls: list[tuple[str, dict]], live_env, cwd: str | None, record: bool) -> dict | None:
+    found = _unified_policy_dir(live_env)
+    if found is None:
+        return None
+    from policy import loader as policy_loader
+    from policy import policy_engine as pe
+
+    data_root, dc_dir, has_core = found
+    rules = policy_loader.load_all(dc_dir)
+    session_root = str(live_env.get("DATACORE_SESSION_ROOT") or cwd or data_root)
+    env_map = {str(k): str(v) for k, v in live_env.items()}
+    default_effect = "DENY" if has_core else "ALLOW"
+    for norm_name, norm_input in calls:
+        action = _unified_action(pe, ctx, norm_name, norm_input, env_map, data_root, session_root, cwd)
+        verdict = pe.evaluate(action, rules, default_effect=default_effect)
+        if verdict.effect != "ALLOW":
+            reason = verdict.reason or f"denied by unified policy rule {verdict.rule_id}"
+            if record:
+                record_refusal(Decision(False, {f"policy.{verdict.rule_id}"}, reason, verdict.effect.lower()),
+                               principal=ctx["principal"], tool_name=norm_name,
+                               space_dir=ctx["space"], task_id=ctx["task"],
+                               detail=call_text(norm_input, norm_name)[:200])
+            return deny_output(reason)
+    return None
+
+
+def _check_containment(ctx: dict, calls: list[tuple[str, dict]], live_env, cwd: str | None, record: bool) -> dict | None:
+    import tool_containment
+    if not tool_containment.active(live_env):
+        return None
+    for norm_name, norm_input in calls:
+        hit = tool_containment.check(norm_name, norm_input, live_env, cwd=cwd)
+        if hit is not None:
+            kind, what, reason = hit
+            tool_containment.note_refusal(ctx["task"], kind, what)
+            if record:
+                record_refusal(Decision(False, {f"contain.{kind}"}, reason, "contain"),
+                               principal=ctx["principal"], tool_name=norm_name,
+                               space_dir=ctx["space"], task_id=ctx["task"],
+                               detail=call_text(norm_input, norm_name)[:200])
+            return deny_output(reason)
+    return None
+
+
 def evaluate_hook(payload: dict, env=None, *, record: bool = True,
                   effects: dict[str, dict] | None = None,
                   policy_path: Path | None = None) -> dict | None:
@@ -745,30 +831,14 @@ def evaluate_hook(payload: dict, env=None, *, record: bool = True,
     try:
         ctx = context_from_env(env)
         calls = _normalize_calls(
-            tool_name,
-            tool_input,
-            derived_paths=payload.get("derivedPaths"),
-            tool_kind=payload.get("toolKind"),
-            cwd=cwd,
+            tool_name, tool_input, derived_paths=payload.get("derivedPaths"),
+            tool_kind=payload.get("toolKind"), cwd=cwd,
         )
-        # A contained overnight task (Phase 5A, 2026-10-04): the per-task
-        # half -- environment dumps, hosts off its allowlist, deletes outside
-        # its workspace, writes into another space's inbox -- before the
-        # per-principal half below. Inactive unless the executor marked it.
-        import tool_containment
         live_env = os.environ if env is None else env
-        if tool_containment.active(live_env):
-            for norm_name, norm_input in calls:
-                hit = tool_containment.check(norm_name, norm_input, live_env, cwd=cwd)
-                if hit is not None:
-                    kind, what, reason = hit
-                    tool_containment.note_refusal(ctx["task"], kind, what)
-                    if record:
-                        record_refusal(Decision(False, {f"contain.{kind}"}, reason, "contain"),
-                                       principal=ctx["principal"], tool_name=norm_name,
-                                       space_dir=ctx["space"], task_id=ctx["task"],
-                                       detail=call_text(norm_input, norm_name)[:200])
-                    return deny_output(reason)
+        denied = (_check_containment(ctx, calls, live_env, cwd, record)
+                  or _check_unified_policy(ctx, calls, live_env, cwd, record))
+        if denied is not None:
+            return denied
         effects = effects if effects is not None else load_effects()
         for norm_name, norm_input in calls:
             decision = _decide_one(ctx["principal"], norm_name, norm_input, ctx["granted"], effects, policy_path)
