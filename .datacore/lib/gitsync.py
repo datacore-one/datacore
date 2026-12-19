@@ -23,7 +23,7 @@ NET = {"GIT_SSH_COMMAND": "ssh -o ConnectTimeout=5 -o BatchMode=yes", "GIT_TERMI
        "GIT_LITERAL_PATHSPECS": "1"}  # a file named [a].md is that file, not a pattern
 CALM = {"synced", "current", "busy"}  # every other state is reported, once
 FAILURE_STATES = frozenset({"blocked", "offline", "unreachable", "refused"})
-COMPOSED_CONTEXT_NAMES = frozenset({"CLAUDE.md", "AGENTS.md", "GEMINI.md"})
+COMPOSED_CONTEXT_NAMES = frozenset({"CLAUDE.MD", "AGENTS.MD", "GEMINI.MD"})
 NETWORK = ("could not resolve", "timed out", "connection refused", "network is", "no route to host", "host is down",
            "connection reset", "connection closed", "temporary failure", "could not connect", "unable to access",
            "hung up", "early eof", "rpc failed", "undefined error")
@@ -191,10 +191,9 @@ def status(repo):
 
 
 def _is_private_composed(p: Path, data: bytes) -> bool:
-    if p.name not in COMPOSED_CONTEXT_NAMES:
+    if p.name.upper() not in COMPOSED_CONTEXT_NAMES:
         return False
-    head = data[:4000]
-    return b"<!-- AUTO-GENERATED" in head and b"Layer: LOCAL" in head
+    return b"<!-- AUTO-GENERATED" in data[:4000] and b"Layer: LOCAL" in data
 
 
 def _hold_file(p: Path) -> str:
@@ -719,14 +718,14 @@ def _local_shrink(repo):
         p = Path(repo) / path
         if not p.is_file() or p.is_symlink():
             continue
-        old = blob(repo, f"HEAD:{path}").count(b"\n")
-        if old < LOSS_LINES:
-            continue
         try:
+            if p.stat().st_size >= MAX_BYTES:
+                continue
             new = p.read_bytes().count(b"\n")
         except OSError:
             continue
-        if new <= old * LOSS_KEEP:
+        old = blob(repo, f"HEAD:{path}").count(b"\n")
+        if old >= LOSS_LINES and new <= old * LOSS_KEEP:
             return f"{path} cut from {old} to {new} lines"
     return ""
 
@@ -757,12 +756,10 @@ def _stranded_local_branches(repo, branch, max_age_s=86400):
 def _nightshift_lock_busy():
     """Return True if an overnight run currently holds ~/.datacore/state/nightshift-run.lock."""
     lock_path = Path.home() / ".datacore" / "state" / "nightshift-run.lock"
-    if not lock_path.exists():
-        return False
     try:
-        with open(lock_path, "a") as fh:
+        with open(lock_path, "r") as fh:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 return True
             fcntl.flock(fh, fcntl.LOCK_UN)

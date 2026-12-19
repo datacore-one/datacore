@@ -43,6 +43,37 @@ def test_send_telegram_invokes_sender_script(tmp_path):
     assert alert_route.send_telegram("hello", sender=tmp_path / "missing.py") is False
 
 
+def test_send_telegram_respects_datacore_root(tmp_path, monkeypatch):
+    out = tmp_path / "tg-root.txt"
+    sender = tmp_path / ".datacore/modules/chief-of-staff/server/lib/winston_send.py"
+    sender.parent.mkdir(parents=True)
+    sender.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"Path({str(out)!r}).write_text(sys.stdin.read())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    assert alert_route.send_telegram("via env root") is True
+    assert out.read_text(encoding="utf-8") == "via env root"
+
+
+def test_alert_command_handles_malformed_yaml(tmp_path, monkeypatch):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("command: [unclosed\n", encoding="utf-8")
+    monkeypatch.delenv("DATACORE_ALERT_COMMAND", raising=False)
+    monkeypatch.setenv("DATACORE_ALERTS_FILE", str(bad))
+    assert alert_route.alert_command() == ""
+
+
+def test_gitsync_holds_large_composed_local_layer(tmp_path):
+    import gitsync
+    p = tmp_path / "CLAUDE.md"
+    data = b"<!-- AUTO-GENERATED -->\n" + (b"x" * 10000) + b"\n<!-- === Layer: LOCAL === -->\nsecret\n"
+    p.write_bytes(data)
+    assert gitsync._is_private_composed(p, data) is True
+    assert gitsync._is_private_composed(tmp_path / "claude.md", data) is True
+
+
 def test_gitsync_send_alert_works_without_job_verify(tmp_path):
     """Absence probe: gitsync.send_alert must succeed when job_verify.py is absent."""
     lib_src = Path(__file__).resolve().parents[1]

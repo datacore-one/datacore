@@ -14,9 +14,6 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
 ROOT = LIB.parents[1]
-DEFAULT_WINSTON_SEND = (
-    ROOT / ".datacore" / "modules" / "chief-of-staff" / "server" / "lib" / "winston_send.py"
-)
 
 
 def alert_command() -> str:
@@ -31,7 +28,7 @@ def alert_command() -> str:
         )
         cfg = yaml.safe_load(Path(where).read_text(encoding="utf-8")) or {}
         return str(cfg.get("command") or "").strip() if isinstance(cfg, dict) else ""
-    except (OSError, ValueError, ImportError):
+    except (OSError, ValueError, ImportError, Exception):
         return ""
 
 
@@ -53,6 +50,20 @@ def send_command(message: str) -> bool:
     return result.returncode == 0
 
 
+def _default_sender(root: Path | None) -> Path:
+    if root is not None:
+        bases = [Path(root)]
+    else:
+        env_root = os.environ.get("DATACORE_ROOT", "").strip()
+        bases = ([Path(env_root)] if env_root else []) + [ROOT, Path.home() / "Data"]
+    rel = Path(".datacore/modules/chief-of-staff/server/lib/winston_send.py")
+    for base in bases:
+        cand = base / rel
+        if cand.exists():
+            return cand
+    return bases[0] / rel
+
+
 def send_telegram(
     message: str,
     *,
@@ -60,13 +71,7 @@ def send_telegram(
     sender: Path | None = None,
 ) -> bool:
     """Best-effort Telegram alert via winston_send.py --alert."""
-    target = sender
-    if target is None:
-        base = Path(root) if root is not None else ROOT
-        target = (
-            base / ".datacore" / "modules" / "chief-of-staff"
-            / "server" / "lib" / "winston_send.py"
-        )
+    target = sender if sender is not None else _default_sender(root)
     if not target.exists():
         return False
     try:
