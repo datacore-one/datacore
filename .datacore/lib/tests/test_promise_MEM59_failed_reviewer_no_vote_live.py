@@ -69,20 +69,23 @@ if MODE=='crash-after-answer': raise SystemExit(7)
 def test_review_failure_never_counts_as_completed_review(tmp_path, mode):
     i = review_install(tmp_path, mode)
     url = 'https://github.com/fixture/review-only/pull/1'
-    query = 'import json,sys; import cross_model_audit as A; print(json.dumps(A.pr_ready(sys.argv[1],"glm")))'
-    assert json.loads(i.py(query, url).stdout) is False
+    query = ('import json,sys; import cross_model_audit as A; '
+             'print(json.dumps({"reviews":A.pr_reviews(sys.argv[1]),"ready":A.pr_ready(sys.argv[1],"glm")}))')
+    assert json.loads(i.py(query, url).stdout) == {'reviews': [], 'ready': False}
     result = i.process([sys.executable, LIB / 'cross_model_audit.py', 'review', '--pr', url,
                         '--author-family', 'glm', '--post'], check=False)
     assert (i.home / 'reviewer-entered').exists(), result.stdout + result.stderr
     comments_file = i.home / 'fixture-comments.json'
     comments = json.loads(comments_file.read_text()) if comments_file.exists() else []
-    ready = json.loads(i.py(query, url).stdout)
+    counted = json.loads(i.py(query, url).stdout)
     if mode == 'success':
-        assert result.returncode == 0 and len(comments) == 1 and ready is True
+        assert result.returncode == 0 and len(comments) == 1 and counted['ready'] is True
+        assert counted['reviews'] == [{'family': 'claude', 'kind': 'comment'}]
         assert 'Looks right: fixture reviewed' in comments[0]['body']
     else:
-        assert result.returncode != 0 and comments == [] and ready is False, (
-            'failed reviewer counted as an independent review', mode, result.returncode, comments, ready)
+        # Reporting a failure in a plain comment is allowed; counting it as a review is not.
+        assert counted == {'reviews': [], 'ready': False}, (
+            'failed reviewer counted as an independent review', mode, result.returncode, comments, counted)
 
 
 def test_public_reviewer_transport_times_out_a_real_process_without_a_review(tmp_path):
