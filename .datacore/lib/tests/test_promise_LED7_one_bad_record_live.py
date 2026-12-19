@@ -10,7 +10,7 @@ from _promise_live import Install
 from _promise_sync import pair, sync
 
 
-@pytest.mark.parametrize("fault", ["malformed", "wrong-clock"])
+@pytest.mark.parametrize("fault", ["malformed", "wrong-clock", "future-clock"])
 def test_one_bad_writer_does_not_stop_healthy_tasks(tmp_path, fault):
     i, s, replica = pair(tmp_path)
     tid = i.add(s)
@@ -19,12 +19,13 @@ def test_one_bad_writer_does_not_stop_healthy_tasks(tmp_path, fault):
     else:
         i.py(
             "from pathlib import Path; import sys; import taskledger as L; "
-            "L.Ledger(Path(sys.argv[1]),'bad@fixture',clock=lambda:'not-a-clock').add('Bad clock')",
+            "L.Ledger(Path(sys.argv[1]),'bad@fixture',clock=lambda:sys.argv[2]).add('Bad clock')",
             s,
+            "2099-12-31T23:59:59Z" if fault == "future-clock" else "not-a-clock",
         )
-    newer = i.add(s, "Still writable", writer="healthy@fixture")
+    healthy = [i.add(s, f"Still writable {n}", writer="healthy@fixture") for n in range(12)]
     state, problems = i.state(s)
-    assert tid in state and newer in state
+    assert tid in state and all(t in state for t in healthy)
     result = i.py(
         "import json,sys; from pathlib import Path; import taskledger as L; "
         "print(json.dumps(L.cycle(Path(sys.argv[1]),writer='healthy@fixture',online=True)))",
@@ -36,7 +37,7 @@ def test_one_bad_writer_does_not_stop_healthy_tasks(tmp_path, fault):
     )
     sync(i, replica)
     remote_state, remote_problems = i.state(replica)
-    assert tid in remote_state and newer in remote_state, "healthy records did not reach replica"
-    assert problems, "bad record/clock was not flagged"
+    assert tid in remote_state and all(t in remote_state for t in healthy), "healthy records did not reach replica"
+    assert any("bad@fixture" in p for p in problems), "bad record/clock was not flagged"
     if (replica / "ledger/bad@fixture.jsonl").exists():
-        assert remote_problems, "replica hid the bad writer it received"
+        assert any("bad@fixture" in p for p in remote_problems), "replica hid the bad writer it received"

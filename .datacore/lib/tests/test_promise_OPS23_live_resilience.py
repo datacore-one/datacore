@@ -1,10 +1,33 @@
 """The real runner must bound retries and use the installed resilience primitives."""
 
 import sys
+import shutil
 from pathlib import Path
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _promise_live import Install
+from _promise_live import Install, LIB
+
+
+@pytest.mark.parametrize("boundary", ["TokenBucket", "CircuitBreaker"])
+def test_live_executor_obeys_the_component_admission_decision(tmp_path, boundary):
+    i = Install(tmp_path)
+    space = i.repo()
+    first = i.add(space, "Allowed report")
+    assert [c["id"] for c in i.run([space])["calls"]] == [first]
+    next_task = i.add(space, "Blocked report")
+    copied = i.home / "mutant-lib"
+    copied.mkdir()
+    shutil.copytree(LIB / "algos", copied / "algos", ignore=shutil.ignore_patterns("__pycache__"))
+    source = copied / "algos/resilience.py"
+    source.write_text(source.read_text() + f"\n{boundary}.allow = lambda *args, **kwargs: False\n")
+    i.env["PYTHONPATH"] = str(copied) + ":" + str(LIB)
+    first_block = i.run([space])
+    restarted = i.run([space])
+    assert not first_block["calls"] and not restarted["calls"], (
+        boundary, "live execution ignored a denied admission", first_block["calls"], restarted["calls"]
+    )
+    assert i.state(space)[0][next_task].get("failures", 0) == 0
 
 
 def test_failing_external_work_is_bounded_across_restart(tmp_path):
