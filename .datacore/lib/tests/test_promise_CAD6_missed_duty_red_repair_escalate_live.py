@@ -73,7 +73,7 @@ print(json.dumps(C.scheduled_state(s,'venture','miles','cio','daily','geo-resear
     assert json.loads(result.stdout)[0]==expected,result.stdout
 
 
-@pytest.mark.parametrize('days,expected',[(2,'ok'),(3,'overdue')])
+@pytest.mark.parametrize('days,expected',[(1,'ok'),(2,'overdue')])
 def test_ledger_backed_cadence_window_has_its_declared_owner(tmp_path,days,expected):
     from _promise_live import LIB
     i=RepairInstall(tmp_path); space=i.repo('5-venture')
