@@ -31,15 +31,19 @@ def test_an_asleep_laptop_is_not_a_failed_cycle(tmp_path, reason, ok):
     state = tmp_path / 'state'
     shutil.copyfile(LIB / 'ledger_phase1_cycle.sh', scripts / 'cycle.sh')
     shutil.copyfile(LIB / 'runtime_shell.sh', scripts / 'runtime_shell.sh')
-    stub = '''import json, os, sys
+    stub = '''import os, sys
 from pathlib import Path
 name = Path(sys.argv[0]).stem
-if name == 'ledger_transport':
-    print(json.dumps({"ok": False, "reason": os.environ['AUDIT_REASON'], "context": {}}))
+if name == 'gitsync':
+    reason = os.environ['AUDIT_REASON']
+    if 'offline' in reason:
+        print(f"OFFLINE 9-test: {reason}")
+        sys.exit(0)
+    print(f"BLOCKED 9-test: {reason}")
     sys.exit(1)
 print('stage succeeded')
 '''
-    for name in ['ledger_transport', 'ledger_ingest_org', 'ledger_project_org']:
+    for name in ['gitsync', 'ledger_ingest_org', 'ledger_project_org']:
         (scripts / f'{name}.py').write_text(stub)
     env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
                DATACORE_PYTHON=sys.executable, AUDIT_REASON=reason)
@@ -75,7 +79,7 @@ def test_an_alias_link_to_a_space_is_not_a_second_space(tmp_path):
             "from pathlib import Path\n"
             "open(os.environ['AUDIT_TRACE'], 'a').write(Path(sys.argv[0]).stem + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
             "print('ok')\n")
-    for name in ['taskledger', 'ledger_transport', 'ledger_project_org']:
+    for name in ['taskledger', 'gitsync', 'ledger_project_org']:
         (scripts / f'{name}.py').write_text(stub)
     env = dict(os.environ, DATACORE_ROOT=str(root), DATACORE_STATE=str(state),
                DATACORE_PYTHON=sys.executable, AUDIT_TRACE=str(trace))

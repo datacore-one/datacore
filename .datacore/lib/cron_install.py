@@ -88,7 +88,7 @@ def invocation(line: str, *, reject_compound: bool = False) -> tuple[str, ...] |
     # and the job (`loop tick`, `ctrl dream`) are the job.
     if program == 'run-instance.sh':
         return (identity, ' '.join(args[:2]))
-    if program == 'job_verify.py':
+    if program in ('job_verify.py', 'jobcheck.py'):
         return (identity, args[args.index('--machine') + 1] if '--machine' in args and args.index('--machine') + 1 < len(args) else '')
     return (identity,)
 

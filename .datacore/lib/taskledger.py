@@ -593,17 +593,21 @@ class Ledger:
 
     def add(self, title, state="TODO", **fields):
         key = fields.get("key")
-        if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
-            raise ValueError(f"a task with key {key} is open or was cancelled")
-        return self.append("create", None, {"title": title, "state": state, **dates(fields)})["task"]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(self.path):
+            if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
+                raise ValueError(f"a task with key {key} is open or was cancelled")
+            return self._append_unlocked("create", None, {"title": title, "state": state, **dates(fields)})["task"]
 
     def ensure(self, title, key, state="TODO", **fields):
         """(id, added): the task under `key`, added only when none is open or was cancelled. Repairs, cadences
         and every 'file this once' caller use it (phase E: six check-then-create paths became this one)."""
-        for t in state_of(self.repo)[0].values():
-            if t.get("key") == key and t["state"] != "DONE":
-                return t["id"], False
-        return self.add(title, state=state, key=key, **fields), True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(self.path):
+            for t in state_of(self.repo)[0].values():
+                if t.get("key") == key and t["state"] != "DONE":
+                    return t["id"], False
+            return self._append_unlocked("create", None, {"title": title, "state": state, "key": key, **dates(fields)})["task"], True
 
     def set(self, task, **fields):
         before = state_of(self.repo)[0].get(task) if fields.get("state") in CLOSING else None
@@ -639,6 +643,11 @@ class Ledger:
         return clean
 
     def append(self, kind, task, data, event_id=None, extra=None):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(self.path):
+            return self._append_unlocked(kind, task, data, event_id=event_id, extra=extra)
+
+    def _append_unlocked(self, kind, task, data, event_id=None, extra=None):
         if kind not in ALLOWED_KINDS:
             raise ValueError(f"{kind!r} event is refused; record a forward correction with 'set' instead")
         if not isinstance(data, dict):
@@ -646,24 +655,22 @@ class Ledger:
         extra_fields = _validated_extra(extra)
         _check_ledger_writer_identity(self.repo, self.writer)
         _fenced(self.repo)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked(self.path):
-            text = self._clean_text()
-            prior = self._existing_event(text, event_id)
-            if prior is not None:
-                return prior
-            rows = text.splitlines()
-            event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
-                     "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
-                     "at": self.now(), "type": kind, "task": task, "data": data, **extra_fields}
-            if event["task"] is None:  # a new task is named after its create event
-                event["task"] = task_id(event)
-            line = dump(event) + "\n"
-            _check_ledger_size(text, line)
-            with self.path.open("a", encoding="utf-8") as h:
-                h.write(line)
-                h.flush()
-                os.fsync(h.fileno())
+        text = self._clean_text()
+        prior = self._existing_event(text, event_id)
+        if prior is not None:
+            return prior
+        rows = text.splitlines()
+        event = {"id": event_id or uuid.uuid4().hex, "writer": self.writer, "n": len(rows) + 1,
+                 "prev": sha(rows[-1]) if rows else "", "lc": visible_clock(self.repo) + 1,
+                 "at": self.now(), "type": kind, "task": task, "data": data, **extra_fields}
+        if event["task"] is None:  # a new task is named after its create event
+            event["task"] = task_id(event)
+        line = dump(event) + "\n"
+        _check_ledger_size(text, line)
+        with self.path.open("a", encoding="utf-8") as h:
+            h.write(line)
+            h.flush()
+            os.fsync(h.fileno())
         return event
 
 

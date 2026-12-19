@@ -774,10 +774,11 @@ def _publish_soon(space_dir) -> None:
     owner's 15-minute pickup bar (AGT-14)."""
     try:
         import subprocess  # noqa: PLC0415
-        transport = Path(sys.path[0]) / "ledger_transport.py"
-        if not transport.is_file():
+        gitsync_path = Path(sys.path[0]) / "gitsync.py"
+        if not gitsync_path.is_file():
             return
-        subprocess.Popen(["python3", str(transport), "converge", "--space", str(space_dir)],
+        sp = Path(space_dir)
+        subprocess.Popen(["python3", str(gitsync_path), "run", "--root", str(sp.parent), "--repo", sp.name],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:  # noqa: BLE001 -- the scheduled converge still publishes it

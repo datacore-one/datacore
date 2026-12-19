@@ -55,7 +55,7 @@ MANIFEST="$ROOT/.datacore/lib/jobs/manifest.yaml"
 # Home-relative (`~` is expanded by cron's shell in the crontab's own user's
 # home), so the line is right for whichever user installs it. job_verify.py
 # defaults DATACORE_ROOT to ~/Data itself.
-CRON_LINE="0 8 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/job_verify.py --machine box --alert telegram >> ~/.datacore/state/job_verify.log 2>&1"
+CRON_LINE="0 8 * * * DATACORE_V2=1 python3 ~/Data/.datacore/lib/jobcheck.py run --machine box --alert telegram >> ~/.datacore/state/job_verify.log 2>&1"
 
 log() { echo "[v2] $1: $2 $3"; }
 

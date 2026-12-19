@@ -118,7 +118,10 @@ def duties(triggers: set[str], *, machine: str | None = None, manifest: Path | N
 
 def checkers(*, machine: str | None = None, manifest: Path | None = None) -> list[str]:
     """This machine's job checker(s): run at every attempt, converged or not (OPS-16)."""
-    return [j["name"] for j in _jobs(machine, manifest) if j.get("trigger") == "join" and "job_verify" in j.get("cmd", "")]
+    return [
+        j["name"] for j in _jobs(machine, manifest)
+        if j.get("trigger") == "join" and ("job_verify" in j.get("cmd", "") or "jobcheck" in j.get("cmd", ""))
+    ]
 
 
 def gates(*, machine: str | None = None, manifest: Path | None = None) -> dict[str, tuple[str, str | None]]:

@@ -628,7 +628,7 @@ def resolve_push(push: bool, actor: str | None = None, *, urgent: bool = False) 
     """
     if not push:
         return False
-    from ledger_transport import push_mode, push_policy
+    from push_policy import push_mode, push_policy
     if push_mode() != "scheduled":
         return True                      # the default: nothing to resolve
     if actor is None:

@@ -522,15 +522,13 @@ jobs:
     # unreachable repos are reported in the body by design and must not read
     # as failure, or the check goes permanently red on a credential gap and
     # stops being read.
-    schedule: "systemd datacore-fleet-sync.timer, 06:10 and 18:10 UTC on the box"
-    cmd: "python3 ~/Data/.datacore/lib/git_fleet_sync.py ~/Data --execute --pull"
+    schedule: "10 6,18 * * *"
+    cmd: "python3 ~/Data/.datacore/lib/gitsync.py run --root ~/Data"
     on_fail: telegram
     artifacts:
-      - path: "~/.datacore/state/fleet-sync.log"
+      - path: "~/.datacore/state/sync-status.txt"
         check: regex
-        # Written by the unit's StandardOutput. Any FAIL: line ends the run
-        # before this summary is printed, so its presence IS the pass.
-        arg: "Committed [0-9]+ file\\(s\\)"
+        arg: "^OK sync "
         max_age_hours: 26
 
 

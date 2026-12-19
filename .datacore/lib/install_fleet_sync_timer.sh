@@ -27,7 +27,7 @@ OnFailure=datacore-fleet-sync-alert.service
 Type=oneshot
 User=${RUN_AS}
 WorkingDirectory=${DATA_DIR}
-ExecStart=/usr/bin/python3 ${DATA_DIR}/.datacore/lib/git_fleet_sync.py ${DATA_DIR} --execute --pull
+ExecStart=/usr/bin/python3 ${DATA_DIR}/.datacore/lib/gitsync.py run --root ${DATA_DIR}
 TimeoutStartSec=900
 EOF
 

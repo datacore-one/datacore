@@ -35,7 +35,7 @@ def test_the_sync_runs_under_an_interpreter_that_can_import_the_transport():
     spec.loader.exec_module(mod)
     py = mod.ledger_python()
     assert py, "no interpreter on this machine can import the transport"
-    r = subprocess.run([py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import ledger_transport, yaml"],
+    r = subprocess.run([py, "-c", f"import sys; sys.path.insert(0, {str(LIB)!r}); import gitsync, yaml"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
 
@@ -56,7 +56,7 @@ def test_a_failed_sync_is_reported_as_this_macs_sync_not_the_servers(monkeypatch
 
     def fake_run(cmd, **kw):
         calls.append(cmd)
-        if "ledger_transport.py" in " ".join(map(str, cmd)):
+        if "gitsync.py" in " ".join(map(str, cmd)):
             return SimpleNamespace(returncode=1, stdout="", stderr="sync refused")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 

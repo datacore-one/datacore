@@ -326,6 +326,7 @@ class ResilienceGate:
         if not self.bucket.allow(1.0, now=now_t):
             if was_open and self.breaker.state is BreakerState.HALF_OPEN:
                 self.breaker.state = BreakerState.OPEN
+                self.breaker.opened_at = now_t
             return False
         failures = _safe_int(task.get("failures"))
         if failures > 0:
@@ -345,6 +346,7 @@ class ResilienceGate:
             self.breaker.record_success()
         elif self.breaker.state is BreakerState.HALF_OPEN:
             self.breaker.state = BreakerState.OPEN
+            self.breaker.opened_at = time.monotonic()
         return None
 
 

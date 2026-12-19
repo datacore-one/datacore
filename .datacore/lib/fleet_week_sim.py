@@ -1824,8 +1824,8 @@ def _first_line(text: str) -> str:
 
 
 def job_verify(fleet: Fleet, m: Machine, ts: dt.datetime) -> list[dict]:
-    cmd = (f"python3 {shlex.quote(str(m.data / '.datacore/lib/job_verify.py'))} --machine "
-           f"{shlex.quote(m.manifest_name)} --no-emit --alert log")
+    cmd = (f"python3 {shlex.quote(str(m.data / '.datacore/lib/jobcheck.py'))} run --machine "
+           f"{shlex.quote(m.manifest_name)} --dry --alert log")
     rc, out, _ = fleet.sh(m, cmd, ts, job="__job_verify__", timeout=600)
     found, cur = [], None
     for line in out.splitlines():
@@ -2097,13 +2097,10 @@ class Week:
         # every night of the runs of 2026-10-27 and 2026-11-18, and nothing for
         # the overnight agent to do. converge saves local changes first; the
         # task ledger's own cycle then publishes the new task.
-        transport = shlex.quote(str(ws.data / ".datacore" / "lib" / "ledger_transport.py"))
-        # The space is named, from the install root: converge looks the space
-        # up in the repository registry by its folder name, and "." matched
-        # nothing there ("repository not in registry").
+        gitsync_cli = shlex.quote(str(ws.data / ".datacore" / "lib" / "gitsync.py"))
         space = shlex.quote(sp)
         writer = shlex.quote(f"{ws.actor}@{ws.name}")
-        sync = f"python3 {transport} converge --line --space {space}"
+        sync = f"python3 {gitsync_cli} run --root {shlex.quote(str(ws.data))} --repo {space}"
         add = (f"python3 {ledger} --space {space} --writer {writer} add "
                f"{shlex.quote(f'{SEED_TASK_TITLE} for {ts:%Y-%m-%d}')} --state NEXT "
                + " ".join(f"--field {shlex.quote(f'{k}={v}')}" for k, v in fields.items()))

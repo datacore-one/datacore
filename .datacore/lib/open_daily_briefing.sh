@@ -15,7 +15,7 @@ TODAY="$("$PY" "$DATA/.datacore/lib/date_utils.py" today 2>/dev/null | tail -1 |
 case "$TODAY" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) TODAY="$(date +%Y-%m-%d)" ;; esac
 {
   echo "--- $(date '+%Y-%m-%d %H:%M:%S') opening briefing for $TODAY (python: $PY)"
-  timeout 240 "$PY" "$DATA/.datacore/lib/ledger_transport.py" converge --space "$DATA/0-personal" 2>&1 | tail -2
+  timeout 240 "$PY" "$DATA/.datacore/lib/gitsync.py" run --root "$DATA" --repo 0-personal 2>&1 | tail -2
   J="$DATA/0-personal/notes/journals/$TODAY.md"
   if [ -f "$J" ]; then
     grep -q "## Daily Briefing" "$J" && echo "briefing present" || echo "WARN: journal exists but has no ## Daily Briefing section"

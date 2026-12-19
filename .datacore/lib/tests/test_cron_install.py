@@ -147,7 +147,7 @@ def test_real_host_installer_reconciles_and_verifies_fake_crontab(tmp_path):
     contents = store.read_text()
     assert contents.startswith('# keep me\n')
     assert contents.count('ledger_phase1_cycle.sh') == 1
-    assert contents.count('job_verify.py') == 1
+    assert contents.count('jobcheck.py') == 1
     checked = subprocess.run([*command, '--verify'], env=env, capture_output=True, text=True)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     again = subprocess.run(command, env=env, capture_output=True, text=True)

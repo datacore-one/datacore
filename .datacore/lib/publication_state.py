@@ -5,7 +5,7 @@ commit remains available for inspection but cannot become an automatic retry's
 accepted base. Removing a retained record requires reconciliation of its refs,
 declared paths and expected tree; age or a dead process is not approval.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -126,8 +126,14 @@ def reserve(repo, branch, paths):
     # The content had in fact landed, in the autosave. Serializing the two
     # removes the race rather than cleaning up after it; neither path takes
     # the other's lock inside its own, so there is no nesting to deadlock.
-    from ledger_transport import _repo_lock
-    with _repo_lock(Path(repo)):
+    import gitsync
+    repo_path = Path(repo)
+    lock_ctx = (
+        gitsync.lock(repo_path, wait=120.0)
+        if gitsync.out(repo_path, "rev-parse", "--git-common-dir")
+        else nullcontext()
+    )
+    with lock_ctx:
         reservation = Reservation(repo, branch, paths)
         reservation.create()
         try:

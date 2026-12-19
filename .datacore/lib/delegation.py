@@ -693,12 +693,12 @@ def _assistant():
 
 def _send(text, to):
     """Requests go to the owner's own chat with the chief of staff; gaps to the host's alert route (6 November)."""
-    import job_verify
+    import alert_route
     if to == "alerts":
-        return bool(job_verify._send_command(text))
+        return bool(alert_route.send_command(text))
     try:
-        return subprocess.run([sys.executable, str(job_verify.WINSTON_SEND)], input=text, capture_output=True,
-                              text=True, timeout=60).returncode == 0
+        return subprocess.run([sys.executable, str(alert_route._default_sender(None))], input=text,
+                              capture_output=True, text=True, timeout=60).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 

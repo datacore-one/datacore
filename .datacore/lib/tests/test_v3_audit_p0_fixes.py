@@ -329,3 +329,37 @@ def test_public_hygiene_and_denylist_cover_new_public_repos() -> None:
     personal_home = re.compile(r"/home/(?!user\b)[a-z0-9_-]+")
     for rel in (".datacore/lib/k3s/README.md", ".datacore/lib/k3s/chart/fleet/values.yaml"):
         assert not personal_home.search((REPO / rel).read_text(encoding="utf-8")), rel
+
+
+def test_resilience_gate_resets_breaker_cooldown_on_reopen(monkeypatch) -> None:
+    import taskrun_guards as tg
+    from algos.resilience import BreakerState
+
+    now = [100.0]
+    monkeypatch.setattr(tg.time, "monotonic", lambda: now[0])
+    gate = tg.ResilienceGate()
+    gate.breaker.state = BreakerState.OPEN
+    gate.breaker.opened_at = 0.0
+    gate.bucket.tokens = 0.0
+    gate.bucket.updated_at = 100.0
+    assert gate.admit({"failures": 0}) is False
+    assert gate.breaker.state is BreakerState.OPEN
+    assert gate.breaker.opened_at == 100.0
+
+    gate.breaker.state = BreakerState.HALF_OPEN
+    gate.breaker.opened_at = 0.0
+    now[0] = 250.0
+    gate.observe({"outcome": "skipped"}, stop=None)
+    assert gate.breaker.state is BreakerState.OPEN
+    assert gate.breaker.opened_at == 250.0
+
+
+def test_taskledger_add_and_ensure_take_lock_before_key_check(tmp_path: Path) -> None:
+    repo = tmp_path / "1-space"
+    repo.mkdir()
+    log = L.Ledger(repo, "alice@host")
+    tid1, added1 = log.ensure("First task", key="k:unique")
+    tid2, added2 = log.ensure("Duplicate task", key="k:unique")
+    assert added1 is True and added2 is False and tid1 == tid2
+    with pytest.raises(ValueError, match="k:unique"):
+        log.add("Conflict task", key="k:unique")

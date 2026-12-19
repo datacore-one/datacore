@@ -54,11 +54,10 @@ def category(repo: Path, root: Path) -> str:
     """'knowledge' | 'agent-personal' | 'code' | '' (unregistered/unreadable)."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
-        from ledger_transport import classify
-        result = classify(repo, root)
+        import gitsync
+        return gitsync.category(repo, root, gitsync.registry(root)) or ''
     except Exception:  # noqa: BLE001 -- unreadable is not knowledge
         return ''
-    return result.reason if result.ok else ''
 
 
 def verdict(repo: Path, root: Path, env=None) -> str:
