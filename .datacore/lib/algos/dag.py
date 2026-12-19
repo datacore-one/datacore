@@ -14,13 +14,14 @@ class CycleError(ValueError):
 
 
 def _build_graph(deps: Mapping[str, Iterable[str]]) -> tuple[dict[str, set[str]], dict[str, int]]:
-    nodes: set[str] = set(deps.keys())
-    for reqs in deps.values():
+    materialized: dict[str, set[str]] = {node: set(reqs) for node, reqs in deps.items()}
+    nodes: set[str] = set(materialized.keys())
+    for reqs in materialized.values():
         nodes.update(reqs)
     dependents: dict[str, set[str]] = {n: set() for n in nodes}
     indegree: dict[str, int] = {n: 0 for n in nodes}
-    for node, reqs in deps.items():
-        for req in set(reqs):
+    for node, reqs in materialized.items():
+        for req in reqs:
             dependents[req].add(node)
             indegree[node] += 1
     return dependents, indegree

@@ -631,6 +631,53 @@ def _post_json(url: str, body: dict, headers: dict, timeout: int, *, keyed: bool
         raise RuntimeError(f"HTTP {exc.code} from {url.split('/')[2]}") from None
 
 
+def _load_json_dict(text: str, err_msg: str) -> dict:
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        raise RuntimeError(err_msg) from None
+    if not isinstance(doc, dict):
+        raise RuntimeError(err_msg)
+    return doc
+
+
+def _parse_claude_cli_result(r: subprocess.CompletedProcess, model: str) -> dict:
+    stderr = (r.stderr or "").strip()[-200:]
+    env_out = _load_json_dict(r.stdout, f"claude exited {r.returncode}: {stderr}")
+    usd = float(env_out.get("total_cost_usd") or 0.0)
+    result_text = str(env_out.get("result") or "")
+    if r.returncode != 0:
+        raise _Spent(f"claude exited {r.returncode}: {stderr or result_text.strip()[-200:]}", usd)
+    if env_out.get("is_error"):
+        raise _Spent(f"claude reported an error: {result_text[:200]}", usd)
+    chosen = ",".join(sorted(env_out.get("modelUsage") or ())) or model or "claude"
+    return {"text": result_text, "usd": usd, "model": chosen}
+
+
+def _openclaw_text(doc: dict) -> str:
+    if not doc.get("ok"):
+        err = doc.get("error") or {}
+        raise RuntimeError(f"openclaw: {err.get('type', 'error')}: {str(err.get('message', ''))[:200]}")
+    text = "".join(str(o.get("text") or "") for o in doc.get("outputs") or [])
+    if not text.strip():
+        raise RuntimeError("openclaw returned no answer text")
+    return text
+
+
+def _parse_openclaw_result(r: subprocess.CompletedProcess, model: str) -> dict:
+    out = r.stdout or ""
+    tail = (r.stderr or out).strip()[-200:]
+    if r.returncode != 0:
+        raise RuntimeError(f"openclaw exited {r.returncode}: {tail}")
+    brace = out.find("{")
+    if brace < 0:
+        raise RuntimeError(f"openclaw exited {r.returncode} without a JSON answer: {tail}")
+    doc = _load_json_dict(out[brace:], f"openclaw exited {r.returncode} without a JSON answer: {tail}")
+    text = _openclaw_text(doc)
+    used = "/".join(x for x in (doc.get("provider"), doc.get("model")) if x)
+    return {"text": text, "usd": 0.0, "model": model or used}
+
+
 def call_model(family: str, prompt: str, *, max_usd: float, timeout_s: int = 1500) -> dict:
     """One model turn, no tools. {text, usd, model}. Raises on failure."""
     f = family_config(family)
@@ -659,15 +706,7 @@ def call_model(family: str, prompt: str, *, max_usd: float, timeout_s: int = 150
             cmd += ["--model", model]
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout_s, env=env,
                            cwd=str(Path.home()))
-        try:
-            env_out = json.loads(r.stdout)
-        except ValueError:
-            raise RuntimeError(f"claude exited {r.returncode}: {r.stderr.strip()[-200:]}") from None
-        usd = float(env_out.get("total_cost_usd") or 0.0)
-        if env_out.get("is_error"):
-            raise _Spent(f"claude reported an error: {str(env_out.get('result'))[:200]}", usd)
-        return {"text": str(env_out.get("result") or ""), "usd": usd,
-                "model": ",".join(sorted(env_out.get("modelUsage") or {})) or model or "claude"}
+        return _parse_claude_cli_result(r, model)
     limit = f["max_output_tokens"] + f["max_reasoning_tokens"]
     if f["transport"] == "openrouter":
         data = _post_json("https://openrouter.ai/api/v1/chat/completions", {
@@ -723,20 +762,7 @@ def _openclaw_turn(f: dict, model: str, prompt: str, timeout_s: int) -> dict:
         argv = ["openclaw", "infer", "model", "run", "--local", "--json"] + (["--model", model] if model else [])
         r = subprocess.run(argv + ["--prompt", prompt], capture_output=True, text=True, timeout=timeout_s,
                            cwd=str(Path.home()))
-    out = r.stdout or ""
-    try:
-        doc = json.loads(out[out.index("{"):])
-    except ValueError:
-        raise RuntimeError(f"openclaw exited {r.returncode} without a JSON answer: "
-                           f"{(r.stderr or out).strip()[-200:]}") from None
-    if not doc.get("ok"):
-        err = doc.get("error") or {}
-        raise RuntimeError(f"openclaw: {err.get('type', 'error')}: {str(err.get('message', ''))[:200]}")
-    text = "".join(str(o.get("text") or "") for o in doc.get("outputs") or [])
-    if not text.strip():
-        raise RuntimeError("openclaw returned no answer text")
-    used = "/".join(x for x in (doc.get("provider"), doc.get("model")) if x) or model
-    return {"text": text, "usd": 0.0, "model": model or used}
+    return _parse_openclaw_result(r, model)
 
 
 class _Spent(RuntimeError):
