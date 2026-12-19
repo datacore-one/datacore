@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 from _promise_live import Install
+from _promise_history import archived_judge, migration
 
 
 @pytest.mark.parametrize("writer", ["owner@fixture", "self@fixture", "authorized@fixture", "impostor@fixture"])
@@ -26,3 +27,12 @@ def test_cancellation_by_any_writer_is_refused(tmp_path, writer):
     )
     assert p.returncode != 0, f"{writer} wrote a forbidden cancel"
     assert {p.name: p.read_bytes() for p in (s / "ledger").glob("*.jsonl")} == before
+
+
+def test_original_authority_checks_remain_available_from_git(tmp_path):
+    archived_judge(tmp_path, "LED5")
+
+
+@pytest.mark.parametrize("actor", ["miles", "winston", "stranger", "tris"])
+def test_actual_migration_preserves_authorized_and_unauthorized_historical_effects(tmp_path, actor):
+    migration(tmp_path, "authority-" + actor)

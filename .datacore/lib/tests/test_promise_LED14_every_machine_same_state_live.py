@@ -6,6 +6,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shutil
 from _promise_live import Install
+from _promise_history import archived_judge, migration
+
+
+def test_archived_receipts_agree_across_policies_without_private_hub_state(tmp_path):
+    archived_judge(tmp_path, "LED14")
+
+
+def test_actual_migration_of_historical_replicas_preserves_decided_state(tmp_path):
+    migration(tmp_path, "replicas")
 
 
 def test_same_history_replays_identically_across_processes_and_file_order(tmp_path):

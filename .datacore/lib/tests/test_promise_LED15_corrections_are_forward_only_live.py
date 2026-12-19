@@ -7,6 +7,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 from _promise_live import Install
+from _promise_history import archived_judge, migration
+
+
+def test_original_reversal_receipts_and_forward_corrections_remain_readable(tmp_path):
+    archived_judge(tmp_path, "LED15")
+
+
+def test_actual_migration_preserves_pre_retirement_reversal_and_assignment(tmp_path):
+    migration(tmp_path, "reversal")
 from _promise_sync import pair, sync
 
 
