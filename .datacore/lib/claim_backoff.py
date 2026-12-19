@@ -12,12 +12,32 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ops_markers import AUTH_FAILURE_MARKERS
 
 PROBE_AFTER = timedelta(hours=6)
+_RESET_ISO_RE = re.compile(
+    r"resets?\s+(?:at\s+)?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)",
+    re.IGNORECASE,
+)
+
+
+def _parse_iso(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_reset_at(detail: str) -> datetime | None:
+    m = _RESET_ISO_RE.search(detail or "")
+    return _parse_iso(m.group(1)) if m else None
 
 #: Provider phrases meaning "nothing will run until a person acts", beyond the
 #: login markers ops_markers already lists. Rate limits are transient and stay
@@ -60,17 +80,39 @@ def _path(actor: str) -> Path:
     return root / f"claim-access-block-{actor}.json"
 
 
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _read_block(path: Path) -> tuple[dict, datetime, datetime | None] | None:
+    try:
+        block = json.loads(path.read_text())
+        last = _parse_iso(block.get("last_failure"))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return None
+    if last is None:
+        return None
+    detail = block.get("detail")
+    reset = _parse_iso(block.get("reset_at")) or _parse_reset_at(detail if isinstance(detail, str) else "")
+    return block, last, reset
+
+
 def status(actor: str, now: datetime | None = None) -> tuple[bool, str | None]:
     """(paused, reason). A present but unreadable block keeps the host paused."""
     path = _path(actor)
     if not path.exists():
         return False, None
-    now = now or datetime.now(timezone.utc)
-    try:
-        block = json.loads(path.read_text())
-        last = datetime.fromisoformat(block["last_failure"])
-    except (ValueError, KeyError, TypeError, OSError):
+    now = _utc(now) if now is not None else datetime.now(timezone.utc)
+    parsed = _read_block(path)
+    if parsed is None:
         return True, f"access block file {path} is unreadable; delete it to resume"
+    block, last, reset = parsed
+    if reset is not None and reset > last:
+        if now < reset:
+            return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "
+                          f"-- waiting for reset at {reset.isoformat(timespec='minutes')}; "
+                          f"delete {path} to resume now")
+        return False, None  # known future reset has now passed
     if now - last >= PROBE_AFTER:
         return False, None  # due for one probe
     return True, (f"paused since {block.get('since')}: {block.get('detail', '')[:160]} "
@@ -93,6 +135,11 @@ def record_failure(actor: str, detail: str, now: datetime | None = None) -> bool
     except (OSError, ValueError):
         block, new = {"since": now.isoformat(timespec="minutes")}, True
     block.update(last_failure=now.isoformat(), detail=detail[:300])
+    reset = _parse_reset_at(detail)
+    if reset is not None:
+        block["reset_at"] = reset.isoformat()
+    else:
+        block.pop("reset_at", None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(block, indent=1))
     return new

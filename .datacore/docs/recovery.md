@@ -39,3 +39,74 @@ python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data
 python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data --execute
 python3 ~/Data/.datacore/lib/ledger_transport.py status
 ```
+
+## Stale log (rewound log)
+
+**You see:** `StaleLogError`, `already wrote seq`, or a hash-chain mismatch on a writer's log file.
+
+**Procedure.** Never hand-edit `ledger/*.jsonl`. Fetch the published history, check which lines are valid on `origin/main`, and let `taskledger.py` repair and re-verify the space:
+
+```bash
+git -C ~/Data/<space> fetch origin main
+python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
+git -C ~/Data/<space> status -sb
+```
+
+## Edit conflict
+
+**You see:** `gitsync` reports a concurrent edit conflict on a shared file or preserves a refused change under `<space>/ledger-refused/`.
+
+**Procedure.** Inspect the conflicted file or `<space>/ledger-refused/`, resolve the content by hand, stage the resolution, and confirm the repository is clean:
+
+```bash
+git -C ~/Data/<space> status
+ls -la ~/Data/<space>/ledger-refused/ 2>/dev/null || true
+python3 ~/Data/.datacore/lib/gitsync.py check
+```
+
+## Forked log
+
+**You see:** Two machines diverged on the same writer's `ledger/<writer>.jsonl` file (a ledger fork).
+
+**Procedure.** Inspect the divergence between local `HEAD` and `origin/main`, restore the published prefix from `origin/main`, and verify the folded state:
+
+```bash
+git -C ~/Data/<space> fetch origin main
+git -C ~/Data/<space> diff --stat origin/main..HEAD -- ledger/
+python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
+```
+
+## Bad event on origin
+
+**You see:** A wrong task field or bad record was already pushed to `origin/main`.
+
+**Procedure.** Never rewrite or delete lines in `ledger/*.jsonl`. Append a compensating update with `taskledger.py set` (or cancel the bad task) and re-check:
+
+```bash
+python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> --writer <actor>@<machine> set <task-id> state=CANCELLED
+python3 ~/Data/.datacore/lib/taskledger.py --space ~/Data/<space> check
+```
+
+## Lost signing key
+
+**You see:** A host's SSH deploy key or API credential was lost or rotated. (DIP-0034 retired per-event ledger signing keys; transport relies on git SSH keys and credentials managed by the broker.)
+
+**Procedure.** Compare credentials across hosts before rotating anything, update the secret store, sync, and verify:
+
+```bash
+creds doctor
+creds compare <credential-id>
+creds sync
+```
+
+## Phase-1 rollback
+
+**You see:** A space or host needs to roll back phase-1 automation (`gitsync` or `jobcheck`) to manual operation while investigating a fault.
+
+**Procedure.** Switch the space marker back to `manual` or create the host's `jobcheck-off` stop file, then confirm status:
+
+```bash
+printf 'manual\n' > ~/Data/<space>/.datacore/sync-phase
+touch ~/.datacore/state/jobcheck-off
+python3 ~/Data/.datacore/lib/ledger_transport.py status
+```
