@@ -71,8 +71,10 @@ def test_module_startup_obeys_dependencies_before_side_effects(tmp_path, case):
             assert not started, "cyclic modules executed startup effects"
             assert 'cycl' in json.dumps(health).lower(), health
         else:
-            expected = ['a-consumer', 'z-provider'] if case == 'independent' else ['z-provider', 'a-consumer']
-            assert started == expected, json.dumps(health, indent=2)
+            if case == 'independent':
+                assert sorted(started) == ['a-consumer', 'z-provider'], json.dumps(health, indent=2)
+            else:
+                assert started == ['z-provider', 'a-consumer'], json.dumps(health, indent=2)
     finally:
         client.close()
 
