@@ -24,6 +24,15 @@ def test_identity_merge_preserves_all_original_content(tmp_path):
     assert r["result"]["text"] == BASE and not r["result"]["conflicts"], r
 
 
+def test_plain_identity_merge_keeps_heading_id_properties_and_body(tmp_path):
+    i = Install(tmp_path)
+    text = BASE.split('\n', 1)[1]
+    result = observe(i, "from algos.org_tree_merge import merge_org_trees; "
+                     "text,conflicts=merge_org_trees(sys.argv[1],sys.argv[1],sys.argv[1]); "
+                     "result={'text':text,'conflicts':[str(c) for c in conflicts]}", text)
+    assert result['result'] == {'text': text, 'conflicts': []}, result
+
+
 @pytest.mark.parametrize(
     "case", ["stars-and-property-deletion", "add-add", "delete-modify"]
 )
@@ -55,7 +64,7 @@ def test_semantic_org_changes_reach_real_sync_without_silent_loss(tmp_path, case
     assert "#+TITLE: Retained preamble" in (b / "notes.org").read_text()
     if case == "stars-and-property-deletion":
         text = (b / "notes.org").read_text()
-        assert "** TODO" in text and ":OWNER:" not in text
+        assert text == BASE.replace('* TODO', '** TODO').replace(':OWNER: human\n', ''), text
     else:
         conflicts = [t for t in i.state(b)[0].values() if "notes.org" in str(t)]
         assert conflicts, "conflict was not surfaced as a task"

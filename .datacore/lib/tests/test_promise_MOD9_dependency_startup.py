@@ -13,8 +13,8 @@ from _promise_live import Install, LIB, ROOT
 MCP = ROOT / "2-datacore/2-projects/datacore-mcp"
 
 
-@pytest.mark.parametrize("cycle", [False, True])
-def test_module_startup_obeys_dependencies_before_side_effects(tmp_path, cycle):
+@pytest.mark.parametrize("case", ['independent', 'acyclic', 'cycle'])
+def test_module_startup_obeys_dependencies_before_side_effects(tmp_path, case):
     i = Install(tmp_path)
     personal = i.repo("0-personal")
     (personal / ".datacore/config.yaml").write_text(
@@ -26,8 +26,8 @@ def test_module_startup_obeys_dependencies_before_side_effects(tmp_path, cycle):
     )
     log = i.root / "startup.jsonl"
     for name, deps in [
-        ("a-consumer", ["z-provider@>=0.1.0"]),
-        ("z-provider", ["a-consumer@>=0.1.0"] if cycle else []),
+        ("a-consumer", [] if case == 'independent' else ["z-provider@>=0.1.0"]),
+        ("z-provider", ["a-consumer@>=0.1.0"] if case == 'cycle' else []),
     ]:
         d = i.root / ".datacore/modules" / name
         (d / "tools").mkdir(parents=True)
@@ -55,14 +55,24 @@ def test_module_startup_obeys_dependencies_before_side_effects(tmp_path, cycle):
     }
     client = McpClient([node, str(MCP / "dist/index.js")], env=env, cwd=str(tmp_path))
     try:
-        client.initialize(timeout=30)
+        try:
+            initialized = client.initialize(timeout=30)
+        except (AssertionError, OSError) as exc:
+            if case == 'cycle' and 'cycl' in str(exc).lower() and not log.exists():
+                return  # explicit fail-closed startup refusal, with no module side effects
+            raise
+        if initialized.get('error'):
+            assert case == 'cycle' and 'cycl' in str(initialized).lower() and not log.exists(), initialized
+            return
         client.request("tools/list")
         health = client.call("datacore_modules_health", {})
         started = log.read_text().splitlines() if log.exists() else []
-        if cycle:
+        if case == 'cycle':
             assert not started, "cyclic modules executed startup effects"
+            assert 'cycl' in json.dumps(health).lower(), health
         else:
-            assert started == ["z-provider", "a-consumer"], json.dumps(health, indent=2)
+            expected = ['a-consumer', 'z-provider'] if case == 'independent' else ['z-provider', 'a-consumer']
+            assert started == expected, json.dumps(health, indent=2)
     finally:
         client.close()
 
@@ -73,3 +83,16 @@ def test_iterator_dependencies_do_not_disappear(tmp_path):
         "from algos.dag import topo_sort; import json; print(json.dumps(topo_sort({'a-consumer':iter(['z-provider']),'z-provider':iter([])})))"
     )
     assert json.loads(p.stdout) == ["z-provider", "a-consumer"]
+
+
+def test_list_dependencies_order_and_cycle_diagnostic(tmp_path):
+    i = Install(tmp_path)
+    result = i.py("""from algos.dag import topo_sort,CycleError
+assert topo_sort({'a-consumer':['z-provider'],'z-provider':[]}) == ['z-provider','a-consumer']
+try: topo_sort({'a':['b'],'b':['a']})
+except CycleError as exc:
+    assert set(exc.remaining)=={'a','b'} and 'cycle' in str(exc)
+else: raise AssertionError('cycle was accepted')
+print('ordered and rejected cycle')
+""")
+    assert result.stdout.strip() == 'ordered and rejected cycle'
