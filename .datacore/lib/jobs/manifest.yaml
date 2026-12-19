@@ -715,6 +715,16 @@ jobs:
         check: no_crash
         max_age_hours: 26
 
+  - name: cos-journal-stub
+    machine: box
+    schedule: "0 0 * * *"
+    cmd: "/usr/bin/python3 -m cos journal-stub >> ~/.datacore/cos/morning.log 2>&1"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/cos/morning.log"
+        check: no_crash
+        max_age_hours: 26
+
   - name: box-research
     machine: box
     schedule: "30 5 * * *"
