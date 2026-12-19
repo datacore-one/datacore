@@ -27,6 +27,7 @@ PROBE_AFTER = timedelta(hours=6)
 CREDIT_MARKERS = ("no credits remaining", "insufficient_quota", "quota exceeded",
                   "billing hard limit", "payment required", "requires more credits",
                   "error code: 402")
+LOGIN_EXTRA_MARKERS = ("expired login", "login expired", "run /login")
 
 
 #: A model usage limit -- the weekly or session allowance, not a transient rate
@@ -44,9 +45,14 @@ def is_usage_limit(detail: str) -> bool:
     return any(m in low for m in USAGE_LIMIT_MARKERS)
 
 
+def is_login_failure(detail: str) -> bool:
+    low = (detail or "").lower()
+    return any(m in low for m in (*AUTH_FAILURE_MARKERS, *LOGIN_EXTRA_MARKERS))
+
+
 def is_access_failure(detail: str) -> bool:
     low = (detail or "").lower()
-    return any(m in low for m in (*AUTH_FAILURE_MARKERS, *CREDIT_MARKERS))
+    return is_login_failure(low) or any(m in low for m in CREDIT_MARKERS)
 
 
 def _path(actor: str) -> Path:

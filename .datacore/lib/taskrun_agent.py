@@ -77,6 +77,28 @@ def is_limit(error):
     return bool(LIMIT.search(error) or claim_backoff.is_usage_limit(error) or claim_backoff.is_access_failure(error))
 
 
+def _classify_error(error):
+    if claim_backoff.is_login_failure(error):
+        return "auth_failed", error
+    if is_limit(error):
+        return "limit", error
+    if error != "[spend-emit-failed]":
+        return "unknown", error
+    return None
+
+
+def _classify_result(res, task, workdir, folder, before, delivered):
+    if res.error:
+        err_out = _classify_error(res.error)
+        if err_out is not None:
+            return err_out
+    if not (res.text or "").strip():
+        return "unknown", "the agent returned nothing"
+    if not (delivered(res.text) if delivered else delivered_files(task, workdir, folder, before)):
+        return "unknown", f"nothing delivered in {folder}/: " + res.text[-1500:]
+    return "finished", res.text
+
+
 def live(executor, workdir, inbox, spent, delivered=None, actor=None):
     """The runner's one executor function over a lib/executors adapter. Spend goes to `spent`, not the old ledger.
     An answer naming no file that exists is not a success: the agent delivered nothing (live trial, 5 December).
@@ -99,13 +121,5 @@ def live(executor, workdir, inbox, spent, delivered=None, actor=None):
             del os.environ["NIGHTSHIFT_RUN"]
         spent({"task": task["id"], "cost_cents": res.cost_cents, "model": res.model,
                **({"space": task["space"]} if task.get("space") else {})})
-        if res.error and is_limit(res.error):
-            return "limit", res.error
-        if res.error and res.error != "[spend-emit-failed]":
-            return "unknown", res.error
-        if not (res.text or "").strip():
-            return "unknown", "the agent returned nothing"
-        if not (delivered(res.text) if delivered else delivered_files(task, workdir, folder, before)):
-            return "unknown", f"nothing delivered in {folder}/: " + res.text[-1500:]
-        return "finished", res.text
+        return _classify_result(res, task, workdir, folder, before, delivered)
     return execute
