@@ -204,6 +204,8 @@ print(json.dumps({'is_error':True,'result':'local probe finished without output 
                 f"Path({str(self.home / 'called')!r}).write_text('called')\n"
                 f"print({reason!r},file=sys.stderr)\nraise SystemExit(1)\n"
             )
+            if runtime_program is not None:
+                binary.write_text(f"#!{sys.executable}\n"+runtime_program)
             binary.chmod(0o755)
             self.env["DATACORE_HERMES_PYTHON"] = str(binary)
             (space / ".datacore" / "ledger-phase").write_text("taskledger\n")

@@ -101,7 +101,9 @@ def test_fix_check_waits_for_fresh_output_then_judges_real_artifact(tmp_path,fre
 
 def test_incomplete_hermes_provider_answer_does_not_consume_attempt(tmp_path):
     i=Install(tmp_path); s=i.repo(); tid=i.add(s)
-    i.run_cli(s,'',executor='hermes',runtime_program="import json; print(json.dumps({'error':'provider returned an incomplete response','error_type':'incomplete_response','status':'error'}))")
+    i.run_cli(s,'',executor='hermes',runtime_program="import sys; from pathlib import Path; Path.home().joinpath('incomplete-provider-called').write_text('called'); print('partial provider answer'); print('provider returned an incomplete response',file=sys.stderr); print('hermes_oneshot: cost_usd=0',file=sys.stderr); raise SystemExit(1)")
+    assert (i.home/'incomplete-provider-called').exists(), 'incomplete provider scenario never executed'
+    assert 'incomplete response' in json.dumps(i.records(s)), 'actual provider failure was not preserved'
     task=i.state(s)[0][tid]
     assert not task.get('failures') and task['state'] not in {'DONE','REVIEW'}, task
 
@@ -117,6 +119,16 @@ def test_known_quota_reset_allows_later_successful_execution(tmp_path):
     for key in ('reset_at','next_probe_at','last_failure'):
         if key in data: data[key]=(datetime.now(timezone.utc)-timedelta(days=2)).isoformat()
     block.write_text(json.dumps(data))
-    program="from pathlib import Path; Path('1-team/0-inbox/report.md').write_text('Saved complete report'); print('1-team/0-inbox/report.md')"
+    program="from pathlib import Path; Path.home().joinpath('successful-runtime-called').write_text('called'); Path('1-team/0-inbox/report.md').write_text('Saved complete report'); print('1-team/0-inbox/report.md')"
     i.run_cli(s,'',executor='hermes',runtime_program=program)
+    assert (i.home/'successful-runtime-called').exists(), 'reset expired but held attempt prevented execution'
     assert i.state(s)[0][tid]['state']=='REVIEW', 'known reset did not permit new execution'
+
+
+def test_hermes_success_runtime_reaches_checked_owner_review(tmp_path):
+    i=Install(tmp_path); s=i.repo(); (s/'0-inbox').mkdir()
+    tid=i.add(s,check='test -s 0-inbox/report.md',properties={'SURFACE':'1-team/0-inbox/','DONE_WHEN':'saved report'})
+    program="from pathlib import Path; Path.home().joinpath('successful-runtime-called').write_text('called'); Path('1-team/0-inbox/report.md').write_text('Saved complete report'); print('1-team/0-inbox/report.md')"
+    i.run_cli(s,'',executor='hermes',runtime_program=program)
+    assert (i.home/'successful-runtime-called').exists()
+    assert i.state(s)[0][tid]['state']=='REVIEW'
