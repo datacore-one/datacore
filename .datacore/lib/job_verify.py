@@ -935,7 +935,7 @@ def _run_jobcheck(args, machine: str, manifest: Path, space: Path) -> int:
     import io
     import jobcheck
     from job_verify_alert_filter import operator_facing
-    argv = ["run", "--machine", machine, "--manifest", str(manifest), "--space", str(space)]
+    argv = ["run", "--machine", machine, "--manifest", str(manifest), "--space", str(space), "--alert", "log"]
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = jobcheck.main(argv + (["--dry"] if args.no_emit else []))

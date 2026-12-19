@@ -1,9 +1,9 @@
 """MEM-66: The overnight repair hands at most ten items a night to Miles. The rest are
 listed for me, not dropped.
 
-Kind: deterministic. The real morning_repair.sweep and morning_repair.recheck, with STATE
-and FRAGMENTS in tmp; the collectors (findings), the safe remediation, the fleet pull,
-the Miles hand-off (delegate) and the group alert are faked so nothing leaves the test.
+Kind: deterministic. The real 3.0 `job_report.sweep` and `job_report.recheck`, with
+state and fragments in tmp; findings, delegation, and group alert are injected seams
+so nothing leaves the test.
   * 13 findings still failing -> exactly 10 handed to Miles;
   * the 03:30 fragment the briefing reads lists all 13 (the 3 over budget included, marked
     as needing a person). Owner decision 2026-09-27: "13 repaired items should be in
@@ -14,36 +14,46 @@ the Miles hand-off (delegate) and the group alert are faked so nothing leaves th
 
 Seeded failure: MAX_ITEMS raised to 50 -> 13 delegated; verified red.
 """
+from __future__ import annotations
+
 import json
+from datetime import datetime, timezone
 
-import morning_repair as M
+import job_report as JR
 
-N = M.MAX_ITEMS + 3
+N = JR.MAX_ITEMS + 3
 
 
-def _setup(tmp_path, monkeypatch, order=lambda xs: xs):
-    monkeypatch.setattr(M, "STATE", tmp_path / "state")
-    monkeypatch.setattr(M, "FRAGMENTS", tmp_path / "frag")
-    monkeypatch.setattr(M, "pull_latest", lambda: "fleet sync rc 0")
-    monkeypatch.setattr(M, "remediate", lambda f: "")
+def _setup(tmp_path, order=lambda xs: xs):
     many = [{"id": f"v2-check-{i:02d}", "kind": "v2", "title": f"v2-verify: check {i:02d}",
              "evidence": "FAIL"} for i in range(N)]
     state = {"order": order}
-    monkeypatch.setattr(M, "findings", lambda run_v2=True: [dict(f) for f in state["order"](many)])
-    handed = []
-    monkeypatch.setattr(M, "delegate", lambda f, day: handed.append(f["id"]) or f"repair-{f['id']}")
-    alerts = []
-    monkeypatch.setattr(M, "_alert_group", alerts.append)
-    return many, handed, alerts, state
+    handed: list[str] = []
+    alerts: list[str] = []
+    day = datetime.now(timezone.utc).date().isoformat()
+
+    def findings_fn():
+        return [dict(f) for f in state["order"](many)]
+
+    def delegate_fn(f, _day):
+        handed.append(f["id"])
+        return f"repair-{f['id']}"
+
+    return many, handed, alerts, state, day, findings_fn, delegate_fn
 
 
-def test_at_most_ten_go_to_miles_and_the_rest_are_listed(tmp_path, monkeypatch):
-    many, handed, alerts, _ = _setup(tmp_path, monkeypatch)
-    M.sweep()
+def test_at_most_ten_go_to_miles_and_the_rest_are_listed(tmp_path):
+    many, handed, alerts, _, day, findings_fn, delegate_fn = _setup(tmp_path)
+    JR.sweep(state_dir=tmp_path / "state", findings_fn=findings_fn, delegate_fn=delegate_fn, day=day)
     assert len(handed) <= 10, f"{len(handed)} repair items handed to Miles in one night"
     assert len(handed) == 10, f"only {len(handed)} handed although {N} were failing"
-    M.recheck()
-    day = M.datetime.now(M.timezone.utc).date().isoformat()
+    JR.recheck(
+        state_dir=tmp_path / "state",
+        fragments_dir=tmp_path / "frag",
+        findings_fn=findings_fn,
+        alert_fn=alerts.append,
+        day=day,
+    )
     frag = json.loads((tmp_path / "frag" / day / "repairs.json").read_text())
     listed = {r["title"] for r in frag["still_failing"]}
     missing = {f["title"] for f in many} - listed
@@ -55,11 +65,11 @@ def test_at_most_ten_go_to_miles_and_the_rest_are_listed(tmp_path, monkeypatch):
         assert sum(f["title"] in a for f in many) < N, "the alert lists every item; the list belongs in the report"
 
 
-def test_a_second_sweep_the_same_night_does_not_hand_over_ten_more(tmp_path, monkeypatch):
-    _, handed, _, state = _setup(tmp_path, monkeypatch)
-    M.sweep()
+def test_a_second_sweep_the_same_night_does_not_hand_over_ten_more(tmp_path):
+    _, handed, _, state, day, findings_fn, delegate_fn = _setup(tmp_path)
+    JR.sweep(state_dir=tmp_path / "state", findings_fn=findings_fn, delegate_fn=delegate_fn, day=day)
     state["order"] = lambda xs: list(reversed(xs))       # same failures, other order
-    M.sweep()
+    JR.sweep(state_dir=tmp_path / "state", findings_fn=findings_fn, delegate_fn=delegate_fn, day=day)
     assert len(set(handed)) <= 10, (
         f"{len(set(handed))} distinct repair items handed to Miles in one night: the cap is per "
         "sweep invocation, not per night")

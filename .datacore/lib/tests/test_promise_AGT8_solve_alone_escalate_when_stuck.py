@@ -32,6 +32,16 @@ rows=json.loads(sys.argv[1]); manifest=Path(sys.argv[2]); space=Path(sys.argv[3]
 template=json.loads(manifest.read_text())['jobs'][0]
 real_datetime=datetime.datetime
 now=1800000000
+arts={}
+jobs=[]
+for name,_,_ in rows:
+    art=manifest.parent/(name+'.log')
+    art.write_text('OK\\n')
+    arts[name]=art
+    jobs.append({**template,'name':name,'artifacts':[{**template['artifacts'][0],'path':str(art)}]})
+manifest.write_text(json.dumps({'jobs':jobs}))
+# Seed OPS-15 first-seen with every job healthy, then fail each job at its simulated age.
+J.main(['run','--machine','box','--space',str(space),'--manifest',str(manifest)])
 for name,age,state in rows:
     stamp=now-age*3600
     class Clock(real_datetime):
@@ -39,8 +49,7 @@ for name,age,state in rows:
         def now(cls,tz=None):
             return real_datetime.fromtimestamp(stamp,tz or datetime.timezone.utc)
     L.datetime.datetime=Clock
-    job={**template,'name':name}
-    manifest.write_text(json.dumps({'jobs':[job]}))
+    arts[name].write_text('failed: local producer\\n')
     J.main(['run','--machine','box','--space',str(space),'--manifest',str(manifest)])
     task=next(t for t in L.state_of(space)[0].values() if t.get('key')=='repair:'+name)
     ledger=L.Ledger(space,'miles@fixture')

@@ -8,9 +8,9 @@ Kind: deterministic.
     `git pull` would overwrite the install's choice -- audit C14: the tracked
     manifest carries 57 fleet jobs), and a job the install adds there is the
     one that gets checked.
-  - Alerts: the manifest accepts, and job_verify --alert offers, at least one
-    delivery channel besides stderr logging and Telegram, and a failing job
-    routed to it is delivered there (not to Telegram).
+  - Alerts: the manifest accepts, and `jobcheck.py run --alert` offers, at
+    least one delivery channel besides stderr logging and Telegram, and a
+    failing job routed to it is delivered there (not to Telegram).
 
 Seeded failure: the default manifest resolves to the tracked
 .datacore/lib/jobs/manifest.yaml; on_fail accepts only log|telegram.
@@ -20,13 +20,14 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _fresh_install as F  # noqa: E402
-
-import job_verify  # noqa: E402
+import alert_route  # noqa: E402
+import jobcheck  # noqa: E402
 from jobs import manifest as jm  # noqa: E402
 
 
@@ -37,7 +38,7 @@ def install(tmp_path_factory):
 
 def test_the_default_job_list_belongs_to_the_install(install):
     p = install.run("python3 -c 'import sys; sys.path.insert(0, \".datacore/lib\"); "
-                    "import job_verify; print(job_verify._default_manifest_path())'")
+                    "import jobcheck; print(jobcheck.default_manifest_path())'")
     assert p.returncode == 0, p.stderr[-300:]
     path = Path(p.stdout.strip().splitlines()[-1])
     rel = path.resolve().relative_to(install.data.resolve()) if str(path.resolve()).startswith(
@@ -55,7 +56,8 @@ def _other_channels() -> set[str]:
 
 def test_alerts_have_a_channel_besides_telegram():
     assert _other_channels(), f"on_fail accepts only {sorted(jm.ON_FAILS)}"
-    alert = next(a for a in job_verify.build_parser()._actions if "--alert" in a.option_strings)
+    run_parser = jobcheck.build_parser()._subparsers._group_actions[0].choices["run"]
+    alert = next(a for a in run_parser._actions if "--alert" in a.option_strings)
     assert set(alert.choices or ()) - {"log", "telegram"}, f"--alert offers only {alert.choices}"
 
 
@@ -64,15 +66,27 @@ def test_a_failure_routed_elsewhere_does_not_go_to_telegram(tmp_path, monkeypatc
     if not others:
         pytest.fail("no non-Telegram channel exists to route to")
     monkeypatch.setenv("DATACORE_STATE", str(tmp_path / "state"))
-    sent = []
-    monkeypatch.setattr(job_verify, "_send_telegram", lambda m: sent.append(m) or True)
-    monkeypatch.setattr(job_verify, "_delegate_repair", lambda *a, **k: ("refused", "fixture"))
-    import yaml
-    manifest = tmp_path / "m.yaml"
-    manifest.write_text(yaml.safe_dump({"version": 1, "jobs": [{
-        "name": "fixture", "machine": "box", "schedule": "0 3 * * *", "cmd": "true",
-        "on_fail": others[0], "artifacts": [{"path": str(tmp_path / "missing.log")}]}]}))
-    (tmp_path / "space").mkdir()
-    with pytest.raises(SystemExit):
-        job_verify.main(["--machine", "box", "--manifest", str(manifest), "--space", str(tmp_path / "space")])
-    assert sent == [], f"routed to {others[0]!r} but delivered to Telegram"
+    sent_tg: list[str] = []
+    sent_cmd: list[str] = []
+    monkeypatch.setattr(alert_route, "send_telegram", lambda m, **k: sent_tg.append(m) or True)
+    monkeypatch.setattr(alert_route, "send_command", lambda m: sent_cmd.append(m) or True)
+    space = tmp_path / "space"
+    (space / "ledger").mkdir(parents=True)
+    jobs = [{
+        "name": "fixture",
+        "machine": "box",
+        "schedule": "0 3 * * *",
+        "cmd": "true",
+        "on_fail": others[0],
+        "artifacts": [{"path": str(tmp_path / "missing.log")}],
+    }]
+    no_repairer = SimpleNamespace(
+        person_on=lambda m: None,
+        resident_agent=lambda m: None,
+        repairer=lambda m: None,
+        owner=lambda: "owner",
+    )
+    out = jobcheck.run(jobs, "box", space, no_repairer)
+    assert out["failing"] == 1
+    assert sent_tg == [], f"routed to {others[0]!r} but delivered to Telegram"
+    assert len(sent_cmd) == 1 and "fixture" in sent_cmd[0], f"alert did not reach {others[0]!r}: {sent_cmd}"

@@ -1,15 +1,15 @@
 """MSG-10 / DAY-10: Nothing fails silently. An alert that cannot be delivered is reported the next morning.
 
-Seeded failure (AM-20): give a sender an invalid bot token (HTTP 401), or no chat. Today
-job_verify_notify writes "RELAY FAILED" only to its local log (and `curl -s` without a status
-check counts a 401 as delivered), fleet_sync_alert prints to stderr, oauth_health_check
-swallows the exception. The promise holds when every such failure appends one JSON line
+Seeded failure (AM-20): give a sender an invalid bot token (HTTP 401), or no chat.
+The promise holds when every such failure appends one JSON line
 {at, host, sender, reason, text_head} to ~/.datacore/state/undelivered-alerts.jsonl
-($DATACORE_UNDELIVERED_LOG in tests), and morning_repair's `undelivered()` collector turns the
+($DATACORE_UNDELIVERED_LOG in tests), and 3.0 `job_report.collect_undelivered` turns the
 lines since the last sweep into "delivery" findings -- which reach the 03:30 re-check's
 still_failing (the briefing's "needs you") and are never handed to Miles as a code repair
 unless the reason is code.
 """
+from __future__ import annotations
+
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _msg_harness as H  # noqa: E402
+import job_report as JR  # noqa: E402
 
 LIB = H.LIB
 GROUP = "-100200"
@@ -77,28 +78,27 @@ def _line(at, sender, reason, text="an alert"):
 
 
 def _seed(tmp_path, monkeypatch, lines, last_sweep=None):
-    import morning_repair as M
     log = tmp_path / "undelivered-alerts.jsonl"
     log.write_text("".join(lines))
     monkeypatch.setenv("DATACORE_UNDELIVERED_LOG", str(log))
-    monkeypatch.setattr(M, "STATE", tmp_path / "state")
+    state = tmp_path / "state"
     if last_sweep is not None:
-        (tmp_path / "state").mkdir(exist_ok=True)
-        day = (last_sweep.date()).isoformat()
-        (tmp_path / "state" / f"{day}.json").write_text(json.dumps({"swept_at": last_sweep.timestamp(),
-                                                                    "findings": []}))
-    return M
+        state.mkdir(exist_ok=True)
+        day = last_sweep.date().isoformat()
+        (state / f"{day}.json").write_text(json.dumps({"swept_at": last_sweep.timestamp(),
+                                                       "findings": []}))
+    return log, state
 
 
 def test_lines_since_the_last_sweep_become_delivery_findings(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
     last = now - timedelta(days=1)
-    M = _seed(tmp_path, monkeypatch, [
+    log, state = _seed(tmp_path, monkeypatch, [
         _line(last - timedelta(hours=2), "winston_send", "http 403", "before the last sweep"),
         _line(now - timedelta(hours=3), "cos_alert", "http 401", "briefing inputs missing"),
         _line(now - timedelta(hours=2), "cos_alert", "http 401", "mail triage failed"),
     ], last_sweep=last)
-    found = M.undelivered()
+    found = JR.collect_undelivered(log, JR.last_sweep_ts(state))
     assert [f["kind"] for f in found] == ["delivery"]
     f = found[0]
     assert "cos_alert" in f["title"] and "401" in f["evidence"] and "2" in f["title"] + f["evidence"]
@@ -107,45 +107,50 @@ def test_lines_since_the_last_sweep_become_delivery_findings(tmp_path, monkeypat
 
 def test_without_a_previous_sweep_the_last_day_is_read(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
-    M = _seed(tmp_path, monkeypatch, [_line(now - timedelta(days=3), "old_sender", "http 401"),
-                                      _line(now - timedelta(hours=1), "fleet_sync_alert", "http 500")])
-    found = M.undelivered()
+    log, state = _seed(tmp_path, monkeypatch, [_line(now - timedelta(days=3), "old_sender", "http 401"),
+                                               _line(now - timedelta(hours=1), "fleet_sync_alert", "http 500")])
+    found = JR.collect_undelivered(log, JR.last_sweep_ts(state), now=now.timestamp())
     assert [f["kind"] for f in found] == ["delivery"] and "fleet_sync_alert" in found[0]["title"]
 
 
 def test_the_collector_is_part_of_the_findings(tmp_path, monkeypatch):
+    import subprocess
     now = datetime.now(timezone.utc)
-    M = _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
-    for name in ("failed_units", "red_cadences", "mail_triage", "escalations"):
-        monkeypatch.setattr(M, name, lambda *a, **k: [])
-    monkeypatch.setattr(M, "v2_checklist", lambda run=True: [])
-    assert [f["kind"] for f in M.findings(run_v2=False)] == ["delivery"]
+    _, state = _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
+    ok_units = lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", "")  # noqa: E731
+    found = JR.collect_findings(state_dir=state, run_units=ok_units, run_v2=False, now=now.timestamp())
+    assert [f["kind"] for f in found] == ["delivery"]
 
 
 def test_a_delivery_failure_is_not_handed_to_miles_unless_the_reason_is_code(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
-    M = _seed(tmp_path, monkeypatch, [
+    log, state = _seed(tmp_path, monkeypatch, [
         _line(now - timedelta(hours=1), "cos_alert", "http 401"),
         _line(now - timedelta(hours=1), "run", "exception: NameError: name 'clip' is not defined"),
     ])
-    found = M.undelivered()
-    monkeypatch.setattr(M, "pull_latest", lambda: "fleet sync rc 0")
-    monkeypatch.setattr(M, "findings", lambda run_v2=True: [dict(f) for f in found])
-    monkeypatch.setattr(M, "remediate", lambda f: "")
-    delegated = []
-    monkeypatch.setattr(M, "delegate", lambda f, day: delegated.append(f["title"]) or "repair-x")
-    M.sweep()
+    found = JR.collect_undelivered(log, JR.last_sweep_ts(state), now=now.timestamp())
+    delegated: list[str] = []
+    JR.sweep(
+        state_dir=state,
+        findings_fn=lambda: [dict(f) for f in found],
+        delegate_fn=lambda f, day: delegated.append(f["title"]) or "repair-x",
+        day=now.date().isoformat(),
+        now=now.timestamp(),
+    )
     assert len(delegated) == 1 and "run" in delegated[0], delegated
 
 
 def test_the_0330_recheck_lists_an_undelivered_alert_as_still_failing(tmp_path, monkeypatch):
     now = datetime.now(timezone.utc)
-    M = _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
-    monkeypatch.setattr(M, "FRAGMENTS", tmp_path / "frag")
-    found = M.undelivered()
-    monkeypatch.setattr(M, "findings", lambda run_v2=True: [dict(f) for f in found])
-    monkeypatch.setattr(M, "_alert_group", lambda text: None)
-    M.recheck()
+    log, state = _seed(tmp_path, monkeypatch, [_line(now - timedelta(hours=1), "winston_send", "http 401")])
+    found = JR.collect_undelivered(log, JR.last_sweep_ts(state), now=now.timestamp())
     day = now.date().isoformat()
+    JR.recheck(
+        state_dir=state,
+        fragments_dir=tmp_path / "frag",
+        findings_fn=lambda: [dict(f) for f in found],
+        day=day,
+        now=now.timestamp(),
+    )
     frag = json.loads((tmp_path / "frag" / day / "repairs.json").read_text())
     assert any("winston_send" in f["title"] for f in frag["still_failing"]), frag
