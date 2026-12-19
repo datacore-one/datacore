@@ -79,7 +79,7 @@ for SCOPE in public enterprise; do
 done
 if [ "$committed" = 1 ]; then
   if [ -z "${TRIAGE_NO_PUSH:-}" ]; then
-    ( cd "$DATA_DIR" && python3 .datacore/lib/ledger_transport.py sync --repo 0-personal ) >> "$LOG_DIR/$DATE-push.log" 2>&1 \
+    ( cd "$DATA_DIR" && python3 .datacore/lib/gitsync.py run --root "$DATA_DIR" --repo 0-personal ) >> "$LOG_DIR/$DATE-push.log" 2>&1 \
       || { echo "[github-triage] push/converge failed (see $DATE-push.log)"; rc_all=1; }
   fi
 fi

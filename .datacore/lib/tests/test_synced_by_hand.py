@@ -64,20 +64,6 @@ def test_the_hourly_cycle_of_the_task_ledger_skips_it_without_a_failure(root):
     assert not called.exists()
 
 
-def test_the_old_fleet_sync_skips_it(root):
-    import git_fleet_sync
-    r, space, called = root
-    res = git_fleet_sync.sync_repo(space, execute=True, pull=True)
-    assert res["status"].startswith("SKIP") and "by hand" in res["status"], res
-    assert not called.exists()
-
-
-def test_the_daily_comparison_leaves_it_out(root):
-    import gitsync_compare
-    r, space, called = root
-    assert gitsync_compare.spaces(r) == []
-
-
 def test_the_hourly_cycle_script_ends_ok_when_it_is_the_only_space_not_synced(root, tmp_path):
     r, space, called = root
     env = {**os.environ, "DATACORE_PYTHON": sys.executable}
@@ -111,20 +97,6 @@ def test_the_trap_springs_on_push_and_ls_remote_too(root):
     assert called.exists()
 
 
-def test_review1_the_old_transport_door_skips_it(root):
-    """ledger_transport.converge and sync_outcomes (the box's 15-minute sync, /sync, /today, /tomorrow)."""
-    import ledger_transport
-    r, space, called = root
-    (r / ".datacore" / "registry").mkdir(parents=True)
-    (r / ".datacore" / "registry" / "repositories.yaml").write_text(
-        "repositories:\n  10-byhand:\n    category: knowledge\n")
-    res = ledger_transport.converge(space, root=r)
-    assert res.ok and "by-hand" in str(res.reason) + json.dumps(res.context, default=str), res
-    assert ledger_transport.sync_outcomes(r, include_code=False) == [("10-byhand", "knowledge", "by-hand")]
-    assert git(space, "log", "-1", "--format=%s") == "seed", "nothing may be committed for a sync"
-    assert not called.exists()
-
-
 def test_review2_an_agents_wrap_up_does_not_push_it(root, monkeypatch):
     import wrap_up_mechanics as wm
     r, space, called = root
@@ -138,7 +110,6 @@ def test_review2_an_agents_wrap_up_does_not_push_it(root, monkeypatch):
 
 
 def test_review3_a_project_inside_it_is_synced_by_hand_too(root, tmp_path):
-    import git_fleet_sync
     r, space, called = root
     origin, project = make_origin(tmp_path, name="proj")
     (space / "2-projects").mkdir()
@@ -147,17 +118,7 @@ def test_review3_a_project_inside_it_is_synced_by_hand_too(root, tmp_path):
     git(project, "config", "remote.origin.uploadpack", str(trap))
     git(project, "config", "remote.origin.receivepack", str(tmp_path / "trap-receive-pack"))
     assert gitsync.by_hand(project)
-    assert git_fleet_sync.sync_repo(project, execute=True, pull=True)["status"].startswith("SKIP")
-    assert not called.exists()
-
-
-def test_review4_its_unpushed_work_is_not_a_fleet_sync_failure(root, monkeypatch, capsys):
-    import git_fleet_sync
-    r, space, called = root
-    monkeypatch.setattr(git_fleet_sync, "stranded_branches", lambda repo: [("side", 3, 1.0)])
-    monkeypatch.setattr(sys, "argv", ["git_fleet_sync.py", str(r), "--execute", "--pull"])
-    git_fleet_sync.main()
-    assert "work older than a day" not in capsys.readouterr().out
+    assert gitsync.sync_repo(project, "knowledge")["state"] == "by-hand"
     assert not called.exists()
 
 
@@ -195,13 +156,3 @@ def test_review2_2_the_nearest_marker_decides(root, tmp_path):
     (project / ".datacore").mkdir(parents=True)
     (project / ".datacore" / "sync-phase").write_text("gitsync\n")
     assert not gitsync.by_hand(project) and gitsync.by_hand(space / "2-projects" / "q")
-
-
-def test_review2_3_the_old_doors_word_for_it_is_by_hand_not_clean(root):
-    import ledger_transport
-    r, space, called = root
-    (r / ".datacore" / "registry").mkdir(parents=True)
-    (r / ".datacore" / "registry" / "repositories.yaml").write_text(
-        "repositories:\n  10-byhand:\n    category: knowledge\n")
-    assert ledger_transport.sync_repo(space, quiet=True, root=r) == "by-hand"
-    assert not called.exists()

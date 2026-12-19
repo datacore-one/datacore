@@ -37,7 +37,7 @@ class RepairInstall(Install):
             f"p.parent.mkdir(parents=True,exist_ok=True)\np.write_text(Path({str(self.fault)!r}).read_text())\n",
         )
         self.program(
-            self.driver / "git_fleet_sync.py",
+            self.driver / "gitsync.py",
             "print('local collector fixture: no remote transport')\n",
         )
         self.program(

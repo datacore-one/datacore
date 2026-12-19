@@ -125,7 +125,6 @@ EXCEPTIONS = {
     ".datacore/lib/spaces.py": "documents the legacy glob it replaced",
     # Comments recording why the multi-digit pattern exists.
     ".datacore/lib/ledger_ingest_org.py": "comment: the glob the code no longer uses",
-    ".datacore/lib/ledger_transport.py": "comment: the registry replaced the glob",
 }
 
 ONE_DIGIT = re.compile(r"\[0-9\]-\*")

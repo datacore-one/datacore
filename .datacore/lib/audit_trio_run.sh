@@ -47,43 +47,7 @@ case "${1:-}" in
     out="$STATE/drills.log"
     : > "$out"
     echo "drills: no legacy drills remain (retired in v3.0 Step 13)" >> "$out"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) audit-trio ${1} rc=0" >> "$STATE/audit-trio.log"
-    exit 0
-    # Unused legacy loop below kept unreachable for historical reference:
-    specs=()
-    # name:expected-scenarios. The count is checked, not just the exit code,
-    # because a drill that stopped collecting scenarios still exits 0 and still
-    # says every control held -- true of three controls as much as fifteen.
-    # "All of them passed" is not a claim until you know how many there were.
-    one=$(mktemp -t datacore-drill.XXXXXX)
-    total=${#specs[@]}
-    for spec in "${specs[@]}"; do
-      d="${spec%%:*}"; want="${spec#*:}"
-      echo "===== $d =====" >> "$out"
-      # Each drill's output goes to its own file first, so a count check reads
-      # ONLY that drill. Grepping the shared log would let one drill's numbers
-      # satisfy another's check.
-      if "$PY" "$LIB/$d.py" > "$one" 2>&1; then
-        cat "$one" >> "$out"
-        if [ -n "$want" ] && ! grep -qF "$want" "$one"; then
-          echo "-- $d RAN BUT DID NOT REPORT '$want'" >> "$out"
-          rc=1
-        else
-          echo "-- $d OK" >> "$out"
-        fi
-      else
-        cat "$one" >> "$out"
-        echo "-- $d FAILED" >> "$out"
-        rc=1
-      fi
-    done
-    rm -f "$one"
-    if [ "$rc" = "0" ]; then
-      echo "drills: $total/$total held" >> "$out"
-    else
-      echo "drills: FAILURES — see above" >> "$out"
-    fi
-    ( exit $rc )   # make the case branch's status the drills' verdict, since `rc=$?` below reads it
+    ( exit 0 )
     ;;
   escalations)
     # The one place the operator is told about a delegated repair.

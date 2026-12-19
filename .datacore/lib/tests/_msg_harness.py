@@ -196,7 +196,7 @@ def job_verify_notify_env(tmp_path: Path, jv_out: str, host_env: str, **extra: s
     the real alert filter and formatter, and a host env file with `host_env` in it."""
     lib = tmp_path / "runner" / ".datacore" / "lib"
     lib.mkdir(parents=True, exist_ok=True)
-    (lib / "job_verify.py").write_text(_FAKE_JOB_VERIFY)
+    (lib / "jobcheck.py").write_text(_FAKE_JOB_VERIFY)
     for name in ("job_verify_alert_filter.py", "tg_format.py"):
         if not (lib / name).exists():
             (lib / name).symlink_to(LIB / name)
