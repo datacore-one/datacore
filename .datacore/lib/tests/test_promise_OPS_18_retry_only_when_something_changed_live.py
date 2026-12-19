@@ -79,15 +79,13 @@ def test_unchanged_arrival_job_gets_only_one_spaced_retry(tmp_path):
 
 
 @pytest.mark.parametrize('fresh,ok',[(False,False),(True,False),(True,True)])
-@pytest.mark.parametrize('switched',[False,True])
-def test_fix_check_waits_for_fresh_output_then_judges_real_artifact(tmp_path,fresh,ok,switched):
+def test_fix_check_waits_for_fresh_output_then_judges_real_artifact(tmp_path,fresh,ok):
     i=JobInstall(tmp_path); library=isolated_job_library(i)
-    if not switched: (i.space/'.datacore/jobcheck-phase').unlink()
     manifest=json.loads(i.manifest.read_text()); manifest['version']=1
     i.manifest.write_text(json.dumps(manifest))
     for name in ('manifest.yaml','manifest.local.yaml'):
         (library/'jobs'/name).write_text(json.dumps(manifest))
-    probe=i.process([sys.executable,library/'job_verify.py','--machine','box','--no-emit','--alert','log'],check=False)
+    probe=i.process([sys.executable,library/'jobcheck.py','run','--machine','box','--manifest',i.manifest,'--dry','--alert','log'],check=False)
     assert probe.returncode==1, probe.stdout+probe.stderr
     sha=i.py('from pathlib import Path; import sys; from jobs.fix_check import contract_sha; print(contract_sha("fixture-job",Path(sys.argv[1])))',i.manifest).stdout.strip()
     os.utime(i.artifact,(time.time()-30,time.time()-30))

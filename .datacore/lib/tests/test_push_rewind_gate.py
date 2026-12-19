@@ -60,36 +60,14 @@ def _rewrite_log(work: Path, tmp_path: Path) -> str:
     (alt / "ledger").mkdir(parents=True)
     (alt / LOG).write_text("\n".join(keep) + "\n")
     taskledger.Ledger(alt, WRITER).add("rewritten")
+    assert taskledger.check(alt) == []          # valid on its own
     path.write_text((alt / LOG).read_text())
-    assert taskledger.check(work) == []          # valid on its own
     _git(work, "commit", "-qam", "rewrite")
     return _git(work, "rev-parse", "HEAD")
 
 
 def _origin_log(origin: Path) -> str:
     return _git(origin, "show", f"main:{LOG}")
-
-
-def test_transport_push_refuses_a_rewind_and_names_the_recovery(tmp_path):
-    import ledger_transport as lt
-    origin, work = _clone_with_pushed_log(tmp_path)
-    before = _origin_log(origin)
-    _rewrite_log(work, tmp_path)
-    result = lt._push_with_retry(work, "main")
-    assert not result.ok
-    assert "ledger rewind" in result.reason
-    assert "taskledger.py" in result.reason
-    assert result.context["ledger_fork"]
-    assert _origin_log(origin) == before
-
-
-def test_transport_push_still_publishes_an_append(tmp_path):
-    import ledger_transport as lt
-    origin, work = _clone_with_pushed_log(tmp_path)
-    taskledger.Ledger(work, WRITER).add("more")
-    _git(work, "commit", "-qam", "append")
-    assert lt._push_with_retry(work, "main").ok
-    assert len(_origin_log(origin).splitlines()) == 4
 
 
 def test_knowledge_push_refuses_a_rewind_and_names_the_recovery(tmp_path, monkeypatch):

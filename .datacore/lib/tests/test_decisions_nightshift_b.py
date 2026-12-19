@@ -95,12 +95,3 @@ def test_the_gate_uses_the_shared_roadmap_clause():
         "no ROADMAP — the agent cannot tell which outcome this serves"]
     assert ai_task_gate._missing(props, "0-b", roadmap_spaces={"2-a"}) == []
 
-
-def test_a_lost_reset_warning_reaches_the_verifier_report(monkeypatch, capsys):
-    import job_verify
-    from jobs import recurrence
-    monkeypatch.setattr(job_verify, "_NO_EMIT", False)
-    monkeypatch.setattr(recurrence, "record",
-                        lambda name, failed, **kw: {"warning": "reset of 3 not saved"})
-    job_verify._note_pass("fixture-job")
-    assert "WARNING fixture-job: reset of 3 not saved" in capsys.readouterr().out

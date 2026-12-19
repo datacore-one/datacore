@@ -190,32 +190,6 @@ def test_the_manifest_can_declare_a_host_job(tmp_path):
         load_manifest(p)
 
 
-def test_a_host_state_failure_is_escalated_once_and_never_delegated(unit, monkeypatch, tmp_path):
-    import job_verify as jv
-    from jobs import recurrence
-    monkeypatch.setattr(jv, "_NO_EMIT", False)
-    monkeypatch.setattr(jv, "DATACORE_ROOT", unit.root)
-    monkeypatch.setattr(jv, "_file_task", lambda job, rec, failures: None)
-    monkeypatch.setattr(recurrence, "should_alert", lambda rec: True)   # every run a new day
-    import roster as _roster
-    monkeypatch.setattr(_roster, "person_on", lambda machine: None)
-    monkeypatch.setattr(_roster, "resident_agent", lambda machine: "winston")
-    monkeypatch.setattr(unit.autofix, "ROSTER", unit.roster)
-    sent = []
-    monkeypatch.setattr(jv, "_send_telegram", lambda message: sent.append(message) or True)
-    log = tmp_path / "box-x.log"
-    failure = f"{log}: repo is 4 commit(s) behind upstream -- unverifiable"
-    for n in range(4):
-        log.write_text(f"run {n}\n")                        # a new artifact each run
-        os.utime(log, (time.time() + n * 3600, time.time() + n * 3600))
-        jv._dispatch_alert("telegram", "box-x", [failure], job=_job(unit.root, artifact=log))
-
-    assert _repairs(unit) == [], "a host-state fault was handed to an agent"
-    assert len(sent) == 1, f"escalated {len(sent)} times, not once: {sent}"
-    assert "owner" in sent[0].lower() or "host" in sent[0].lower(), sent[0]
-    assert "behind upstream" in sent[0], "the escalation does not carry the real failure"
-
-
 # ── 4. the repairer is told the real error ────────────────────────────────────
 
 def test_the_repair_body_carries_the_jobs_own_output(unit, tmp_path):

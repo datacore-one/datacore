@@ -57,13 +57,8 @@ fi
 # host of ours written here (INS-3). Empty: relay delivery reports undelivered.
 [ -n "$RELAY_HOST" ] || RELAY_HOST="$("$PY_BIN" "$RUNNER/.datacore/lib/jobs/manifest.py" role-ssh always_on 2>/dev/null | head -1)"
 
-if [ -f "$RUNNER/.datacore/lib/jobcheck.py" ]; then
-  OUT="$(DATACORE_V2=1 DATACORE_ROOT="${DATACORE_ROOT:-$HOME/Data}" \
-    "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" run "${ARGS[@]}" --alert log 2>&1)"
-else
-  OUT="$(DATACORE_V2=1 DATACORE_ROOT="${DATACORE_ROOT:-$HOME/Data}" \
-    "$PY_BIN" "$RUNNER/.datacore/lib/job_verify.py" "${ARGS[@]}" --alert log 2>&1)"
-fi
+OUT="$(DATACORE_V2=1 DATACORE_ROOT="${DATACORE_ROOT:-$HOME/Data}" \
+  "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" run "${ARGS[@]}" --alert log 2>&1)"
 RC=$?
 
 { printf '=== %s ===\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"; printf '%s\n' "$OUT"; } >> "$LOG"

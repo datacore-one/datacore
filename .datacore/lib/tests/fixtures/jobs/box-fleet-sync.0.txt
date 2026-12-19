@@ -1,7 +1,1 @@
-# fixture for box-fleet-sync artifact[0]
-# producer artifact: ~/.datacore/state/fleet-sync.log on box
-# harvested: 2026-09-19
-# regex under test: Committed [0-9]+ file\(s\)
-# represents: SUCCESS
-# ---
-Committed 0 file(s); skipped 2588 as junk.
+OK sync 2026-12-19T06:10:00Z 12 repos 0 attention

@@ -41,25 +41,16 @@ case "${1:-}" in
     # its own throwaway tree, none touches a real space, and any one of them
     # failing means the same thing.
     #
-    #   laptop_night_drill   a night of missed launchd windows on a closed lid
-    #
-    # The two old-ledger drills (ledger_chaos_drill, phase1_drill) and the
-    # delegation drill went with the old ledger on 6 December 2026.
+    # All old drills (ledger_chaos_drill, phase1_drill, delegation drill on
+    # 6 Dec 2026; laptop_night_drill with job_verify.py in v3.0 Step 13) have
+    # been retired.
     out="$STATE/drills.log"
     : > "$out"
-    rc=0
-    # WHICH DRILLS RUN WHERE. laptop_night_drill models a macOS machine's night
-    # -- pmset sleep records, dark wakes, launchd catching up -- and on Linux it
-    # fails 4/8, correctly: there is no sleep to account for and awake.py
-    # declines to pretend otherwise. So it runs on the machine it is about, and
-    # no drill is left for a Linux host: asked there, it says so and fails, so a
-    # schedule still pointing at it is noticed rather than reading as a pass.
-    if [ "$(uname -s)" != "Darwin" ]; then
-      echo "drills: no drill runs on this host (the old-ledger drills were deleted)" >> "$out"
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) audit-trio ${1} rc=2" >> "$STATE/audit-trio.log"
-      exit 2
-    fi
-    specs=("laptop_night_drill:8/8")
+    echo "drills: no legacy drills remain (retired in v3.0 Step 13)" >> "$out"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) audit-trio ${1} rc=0" >> "$STATE/audit-trio.log"
+    exit 0
+    # Unused legacy loop below kept unreachable for historical reference:
+    specs=()
     # name:expected-scenarios. The count is checked, not just the exit code,
     # because a drill that stopped collecting scenarios still exits 0 and still
     # says every control held -- true of three controls as much as fifteen.

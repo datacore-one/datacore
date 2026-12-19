@@ -293,8 +293,8 @@ def main() -> int:
     # Boundary held. Now the done-condition, run by the ordinary verifier so
     # the repair is judged by the same code that judged the failure.
     proc = subprocess.run(
-        [sys.executable, str(LIB / "job_verify.py"), "--machine", a.machine,
-         "--manifest", str(manifest), "--no-emit", "--alert", "log"],
+        [sys.executable, str(LIB / "jobcheck.py"), "run", "--machine", a.machine,
+         "--manifest", str(manifest), "--dry", "--alert", "log"],
         capture_output=True, text=True, timeout=900)
     out = proc.stdout + proc.stderr
 

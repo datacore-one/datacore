@@ -86,19 +86,3 @@ def test_the_cap_follows_the_environment(tmp_path):
     assert r.returncode != 0
     assert "1 MB" in r.stdout + r.stderr
 
-
-def test_the_autosave_holds_back_only_the_large_binary(tmp_path):
-    """SYN-8: the autosave bisects with the hook, so the rest of the space still syncs."""
-    import ledger_transport
-    repo, env = _space(tmp_path)
-    _binary(repo / "content" / "big.png", 2 * MB)
-    (repo / "content" / "note.md").write_text("a note\n")
-    old = dict(os.environ)
-    try:
-        os.environ.clear()
-        os.environ.update({**env, "SPACE_MAX_BINARY_MB": "1"})
-        refused, said = ledger_transport.refused_by_hook(repo, ["content/big.png", "content/note.md"])
-    finally:
-        os.environ.clear()
-        os.environ.update(old)
-    assert refused == ["content/big.png"], (refused, said)

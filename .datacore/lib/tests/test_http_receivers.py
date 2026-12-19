@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import agent_stream_relay as relay
 import gitea_pull_webhook as webhook
-import ledger_transport
+import gitsync
 from http_utils import BoundedHTTPServer
 
 
@@ -26,7 +26,8 @@ def receiver(tmp_path, monkeypatch):
     monkeypatch.setattr(webhook, "ALLOWED_SPACES", {"0-test"}, raising=False)
     (tmp_path / "0-test" / ".git").mkdir(parents=True)
     calls = []
-    monkeypatch.setattr(ledger_transport, "sync_repo", lambda *a, **k: calls.append(a) or "clean")
+    monkeypatch.setattr(gitsync, "category", lambda *a, **k: "knowledge")
+    monkeypatch.setattr(gitsync, "sync_repo", lambda *a, **k: calls.append(a) or {"state": "clean"})
 
     def start(kind, secret="test-secret"):
         if kind == "relay":
@@ -88,7 +89,7 @@ def test_query_token_is_rejected_and_never_logged(receiver, capsys):
 
 def test_webhook_offline_is_not_success(receiver, monkeypatch):
     start, _ = receiver
-    monkeypatch.setattr(ledger_transport, "sync_repo", lambda *a, **k: "offline")
+    monkeypatch.setattr(gitsync, "sync_repo", lambda *a, **k: {"state": "offline"})
     status, _ = request(start("webhook"), "/pull/0-test", headers={"Authorization": "Bearer test-secret"})
     assert status == 503
 
