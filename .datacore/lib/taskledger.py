@@ -518,6 +518,15 @@ def _check_ledger_writer_identity(repo, writer):
         raise PermissionError(f"actor {env_actor!r} cannot write ledger for {writer!r}")
 
 
+MAX_LEDGER_BYTES = 50 * 1024 * 1024  # matches gitsync.MAX_BYTES so written ledgers are never held back (SYN-10)
+
+
+def _check_ledger_size(existing_text: str, line: str) -> None:
+    total = len(existing_text.encode("utf-8")) + len(line.encode("utf-8"))
+    if total >= MAX_LEDGER_BYTES:
+        raise ValueError(f"ledger write exceeds size limit of {MAX_LEDGER_BYTES} bytes ({total} bytes)")
+
+
 class Ledger:
     """The four commands. Every writer (owner, app, agent) uses these."""
 
@@ -594,8 +603,10 @@ class Ledger:
                      "at": self.now(), "type": kind, "task": task, "data": data}
             if event["task"] is None:  # a new task is named after its create event
                 event["task"] = task_id(event)
+            line = dump(event) + "\n"
+            _check_ledger_size(text, line)
             with self.path.open("a") as h:
-                h.write(dump(event) + "\n")
+                h.write(line)
                 h.flush()
                 os.fsync(h.fileno())
         return event
@@ -721,7 +732,7 @@ def reappend(repo, writer, base, mine):
     return len(lost)
 
 
-OUTSIDE_MAIN_OK = (DIR + "/", "log/")  # what a sync may publish beside a person's work: the ledger and the log
+OUTSIDE_MAIN_OK = (DIR + "/", "log/", "org/nightshift.org")  # ledger, log, and runner printed view
 
 
 def _out(repo, *args):
@@ -899,6 +910,14 @@ def _git_commit_paths(repo, writer, paths, result):
         result["refused"].append(f"commit refused for {writer}: {err}")
 
 
+def _own_commit_paths(repo: Path, own: str, writer: str) -> list[str]:
+    paths = [p for p in (own, f"log/{writer}") if (repo / p).exists()]
+    view = repo / "org" / "nightshift.org"
+    if view.is_file() and view.read_text(errors="replace").startswith("# Generated from the ledger"):
+        paths.append("org/nightshift.org")
+    return paths
+
+
 def commit_own(repo, writer, result=None):
     """The commit step of one writer: its own ledger file (rebuilt on its committed copy if a committed line
     changed; never half a line) and its own log folder. Nothing else is touched."""
@@ -912,9 +931,8 @@ def commit_own(repo, writer, result=None):
     path = repo / own
     if path.exists() and path.read_text() != complete(path.read_text()):
         path.write_text(complete(path.read_text()))  # never commit half a line
-    own_log = f"log/{writer}"
-    paths = [p for p in (own, own_log) if (repo / p).exists()]
-    if paths:  # a writer commits its own ledger file and its own log folder, nothing else
+    paths = _own_commit_paths(repo, own, writer)
+    if paths:  # a writer commits its own ledger file, log folder, and generated queue view
         _git_commit_paths(repo, writer, paths, result)
     return result
 
