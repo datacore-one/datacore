@@ -314,11 +314,18 @@ def fold_local_change(read_doc, now_doc, merged_doc):
     """This machine's own writes, landed after the sync read a record file,
     carried onto the merged result -- or None when that is not provably safe.
 
-    Only disjoint changes fold: every record the local writer added, edited or
-    deleted since the read must be one the merge left exactly as it was read.
-    A record both sides touched, a newly minted id the remote also holds, a
-    duplicate id or a changed file shape all return None, and the caller starts
-    the whole merge over from the new file. Nothing is ever blended here.
+    The fold is the same three-way rule the merge uses, with the read as base:
+    a field only the local writer changed takes the writer's value, a field
+    only the merge changed takes the merge's, a field both changed takes the
+    merge's (the remote's -- what restarting the merge would also produce).
+    A record both sides touched is folded field by field, not refused: on a
+    busy host PLUR reinforces the same popular engrams the remote reinforced,
+    and refusing them restarted the whole merge until every attempt lost
+    (nightshift, 2026-11-16: three 4-minute attempts, "kept changing").
+
+    A newly minted id the merge also holds for a different record (that needs
+    a rename, which only a fresh merge does), a duplicate id or a changed file
+    shape return None, and the caller starts the whole merge over.
     """
     try:
         (rr, rc), (cr, cc), (mr, mc) = _split(read_doc), _split(now_doc), _split(merged_doc)
@@ -331,16 +338,10 @@ def fold_local_change(read_doc, now_doc, merged_doc):
     ri, ci, mi = _index(rr), _index(cr), _index(mr)
     if len(ri) != len(rr) or len(ci) != len(cr) or len(mi) != len(mr):
         return None
-    changed = {k for k in ci if ri.get(k) != ci[k]} | {k for k in ri if k not in ci}
-    if any(mi.get(k) != ri.get(k) for k in changed):
-        return None
-    container = mc
-    if rc != cc:
-        if mc != rc:
-            return None
-        container = cc
-    out = [ci[k] if k in changed else v for k, v in mi.items() if k not in changed or k in ci]
-    out += [ci[k] for k in ci if k in changed and k not in mi]
+    if any(k not in ri and k in mi and mi[k] != v for k, v in ci.items()):
+        return None  # minted here and by the remote: a fresh merge renames it
+    out = merge_records(rr, cr, mr)
+    container = None if mc is None else _merge_fields(rc, cc, mc)
     return out if container is None else {**container, "engrams": out}
 
 
