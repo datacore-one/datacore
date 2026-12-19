@@ -48,7 +48,7 @@ def _jobs() -> list[dict]:
     return yaml.safe_load(MANIFEST.read_text())["jobs"]
 
 
-_CHECKER = re.compile(r"job_verify(_notify)?\.(py|sh)\b")
+_CHECKER = re.compile(r"(?:job_verify(_notify)?\.(py|sh)|jobcheck\.py)\b")
 
 
 def _checker_of(machine: str) -> dict:
@@ -99,7 +99,7 @@ def test_the_macs_checker_runs_on_a_day_the_join_never_converges(tmp_path, monke
         f"a job it is meant to watch (duties run: {sorted(set(ran)) or 'none'})")
 
 
-_EVIDENCE = re.compile(r"job_verify|job\.verify|job_attestations|checker|verifier", re.I)
+_EVIDENCE = re.compile(r"job_verify|jobcheck|job\.verify|job_attestations|checker|verifier", re.I)
 
 
 def test_every_machine_is_judged_from_another_machine():

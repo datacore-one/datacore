@@ -27,8 +27,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import yaml
+import pytest
 
-import job_verify
+import jobcheck
 
 JOBS = ("box-backup", "box-setup-verify")
 
@@ -63,26 +64,33 @@ def _install(tmp_path: Path) -> tuple[Path, Path]:
 def _env(monkeypatch, root: Path) -> None:
     monkeypatch.setenv("DATACORE_ROOT", str(root))
     monkeypatch.setenv("DATACORE_ACTOR", "winston")
-    monkeypatch.setattr(job_verify, "DATACORE_ROOT", root)
-    monkeypatch.setattr(job_verify, "_send_telegram", lambda msg: True)
-    monkeypatch.setattr(job_verify, "_file_task", lambda *a, **k: None)
+    monkeypatch.setattr(jobcheck, "ROOT", root)
 
 
-def test_the_checker_judges_the_moved_machines_jobs_under_its_new_name(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("machine", ["box", "winston"])
+def test_the_checker_judges_the_moved_machines_jobs_under_its_new_name(tmp_path, monkeypatch, capsys, machine):
     root, space = _install(tmp_path)
     _env(monkeypatch, root)
     manifest = root / ".datacore" / "lib" / "jobs" / "manifest.yaml"
+    judged = {}
+    original = jobcheck.check_job
+    def observe(job, *args, **kwargs):
+        failures = original(job, *args, **kwargs)
+        judged[job["name"]] = failures
+        return failures
+    monkeypatch.setattr(jobcheck, "check_job", observe)
     try:
-        job_verify.main(["--machine", "winston", "--manifest", str(manifest), "--space", str(space),
-                         "--alert", "log"])
+        jobcheck.main(["run", "--machine", machine, "--manifest", str(manifest), "--space", str(space), "--dry"])
     except SystemExit:
         pass
     cap = capsys.readouterr()
     out = cap.out + cap.err
-    unjudged = [j for j in JOBS if f"'{j}'" not in out]
+    unjudged = [j for j in JOBS if j not in judged]
+    assert "mac-other" not in judged, "the checker evaluated another machine's job"
     assert not unjudged, (
         f"after the machine was renamed to 'winston' (roster: box's actor and hostname), its jobs "
-        f"{', '.join(unjudged)} were not judged at all -- job_verify said: {out.strip()[:160]!r}")
+        f"{', '.join(unjudged)} were not judged at all -- jobcheck said: {out.strip()[:160]!r}")
+    assert all(judged[name] for name in JOBS), f"missing artifacts were reported healthy: {judged}"
 
 
 def test_v2_verify_names_the_jobs_a_renamed_machine_stopped_checking(tmp_path, monkeypatch):

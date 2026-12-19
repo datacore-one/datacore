@@ -32,7 +32,7 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 PROTECTIONS = {
     "safety hooks": r"core\.hooksPath|install_space_hooks|githooks|hooks/pre-commit",
     "update guard": r"needrestart",
-    "schedules": r"job_verify",
+    "schedules": r"job_verify|jobcheck",
 }
 
 
@@ -51,7 +51,7 @@ for d in ~/Data ~/Data/[0-9]-*; do
   echo "HOOK $(basename "$d") $s"
 done
 [ -f /etc/needrestart/conf.d/datacore.conf ] && echo "GUARD ok" || echo "GUARD NONE"
-(crontab -l 2>/dev/null; systemctl list-timers --all --no-legend 2>/dev/null; systemctl --user list-timers --all --no-legend 2>/dev/null) | grep -q -e job_verify -e job-verify && echo "SCHED ok" || echo "SCHED NONE"
+(crontab -l 2>/dev/null; systemctl list-timers --all --no-legend 2>/dev/null; systemctl --user list-timers --all --no-legend 2>/dev/null) | grep -q -e job_verify -e job-verify -e jobcheck && echo "SCHED ok" || echo "SCHED NONE"
 '''
 
 
@@ -64,7 +64,7 @@ def test_every_machine_has_every_protection(host):
     for pl in fleet_reach.places(host):
         probe = _PROBE if pl.kind != "pod" else (
             _PROBE.split("[ -f /etc/needrestart")[0] + 'echo "GUARD node"\n'
-            + fleet_reach.schedule_listing(pl) + ' | grep -q -e job_verify -e job-verify && echo "SCHED ok" || echo "SCHED NONE"\n')
+            + fleet_reach.schedule_listing(pl) + ' | grep -q -e job_verify -e job-verify -e jobcheck && echo "SCHED ok" || echo "SCHED NONE"\n')
         try:
             out = fleet_reach.run_at(pl, probe, timeout=45)
         except subprocess.TimeoutExpired:

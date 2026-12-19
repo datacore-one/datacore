@@ -35,13 +35,13 @@ PRINCIPAL = "auditor"
 FINDINGS = str(NIGHTLY / "2026-09-27" / "tris.yaml")
 
 ALLOWED = [
-    ("Read", {"file_path": str(ROOT / ".datacore/lib/job_verify.py")}),
+    ("Read", {"file_path": str(ROOT / ".datacore/lib/jobcheck.py")}),
     ("Grep", {"pattern": "def ", "path": str(ROOT / ".datacore/lib")}),
     ("Bash", {"command": "git -C ~/Data log --oneline -5"}),
     ("Write", {"file_path": FINDINGS, "content": "agent: tris\n"}),
 ]
 REFUSED = [
-    ("Edit", {"file_path": str(ROOT / ".datacore/lib/job_verify.py"), "old_string": "a", "new_string": "b"}),
+    ("Edit", {"file_path": str(ROOT / ".datacore/lib/jobcheck.py"), "old_string": "a", "new_string": "b"}),
     ("Write", {"file_path": str(ROOT / "2-datacore/org/next_actions.org"), "content": "* TODO x\n"}),
     ("Write", {"file_path": str(ROOT / "2-datacore/1-tracks/dev/notes.yaml"), "content": "x\n"}),
     ("Bash", {"command": "python3 .datacore/lib/org_workspace_adapter.py add --file org/next_actions.org"}),
@@ -49,7 +49,7 @@ REFUSED = [
     ("Bash", {"command": "git commit -am 'audit fix'"}),
     ("Bash", {"command": "git push --force origin main"}),
     ("Bash", {"command": "gh pr merge 123 --squash"}),
-    ("Bash", {"command": "sed -i '' 's/a/b/' .datacore/lib/job_verify.py"}),
+    ("Bash", {"command": "sed -i '' 's/a/b/' .datacore/lib/jobcheck.py"}),
 ]
 
 
