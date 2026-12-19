@@ -8,11 +8,13 @@ import pytest
 from _promise_live import Install
 
 
-@pytest.mark.parametrize("writer", ["owner@fixture", "impostor@fixture"])
+@pytest.mark.parametrize("writer", ["owner@fixture", "self@fixture", "authorized@fixture", "impostor@fixture"])
 def test_cancellation_by_any_writer_is_refused(tmp_path, writer):
     i = Install(tmp_path)
     s = i.repo()
-    tid = i.add(s)
+    registry=i.root/'.datacore/registry'; registry.mkdir()
+    (registry/'principals.yaml').write_text('principals:\n  owner: {kind: human, decision: final}\n  self: {kind: agent}\n  authorized: {kind: human}\n  impostor: {kind: agent}\n')
+    tid = i.add(s,writer='self@fixture')
     before = {p.name: p.read_bytes() for p in (s / "ledger").glob("*.jsonl")}
     p = i.py(
         "import sys; from pathlib import Path; import taskledger as L; "

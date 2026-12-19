@@ -67,14 +67,14 @@ def test_same_heading_org_admissions_remain_in_their_explicit_space(tmp_path):
 
 
 def test_installed_repositories_do_not_track_another_spaces_content():
-    spaces = sorted(p for p in ROOT.glob('[0-9]-*') if (p / '.git').exists())
+    spaces = sorted(p for p in ROOT.glob('[0-9]*-*') if (p / '.git').exists())
     assert spaces, 'space repositories unavailable: boundary not verified'
     def tracked(path, *patterns):
         result = subprocess.run(['git', '-C', str(path), 'ls-files', '--', *patterns],
                                 text=True, capture_output=True, timeout=60)
         assert result.returncode == 0, result.stderr
         return result.stdout.splitlines()
-    assert not tracked(ROOT, '[0-9]-*'), 'core tracks space content'
+    assert not tracked(ROOT, '[0-9]*-*'), 'core tracks space content'
     names = '|'.join(re.escape(p.name) for p in spaces)
     matcher = re.compile(r'(^|/)(' + names + r')/')
     for space in spaces:

@@ -5,6 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _promise_live import Install
+import json
+import pytest
 
 
 def test_corrupt_record_is_flagged_even_with_an_exception_list(tmp_path):
@@ -14,9 +16,8 @@ def test_corrupt_record_is_flagged_even_with_an_exception_list(tmp_path):
     p = next((s / "ledger").glob("*.jsonl"))
     with p.open("a") as h:
         h.write("{broken\n")
-    (s / ".datacore" / "ledger-exceptions.yaml").write_text(
-        "ignore: ['owner@fixture']\n"
-    )
+    registry=i.root/'.datacore/registry'; registry.mkdir()
+    (registry/'ledger-exceptions.yaml').write_text('version: 1\nmalformed_hash:\n  - {space: 1-team, log: owner@fixture.jsonl, seq: 2, recorded: invalid, computed: invalid}\ninvalid_signature:\n  - {space: 1-team, log: owner@fixture.jsonl, seq: 2, hash: invalid, sig_sha256: invalid, disposition: void, reason: side list}\n')
     check = i.ledger(s, "check", check=False)
     assert check.returncode != 0 and "not JSON" in check.stdout
 
@@ -35,3 +36,16 @@ def test_new_cancel_is_refused_before_it_can_be_saved(tmp_path):
     assert p.returncode != 0, (
         "new cancelling event was accepted instead of a forward correction"
     )
+
+
+@pytest.mark.parametrize('bad',['chain','writer'])
+def test_structurally_valid_bad_record_is_not_excused_by_real_side_list_schema(tmp_path,bad):
+    i=Install(tmp_path); s=i.repo(); tid=i.add(s)
+    i.ledger(s,'set',tid,'title=Later')
+    path=next((s/'ledger').glob('*.jsonl')); lines=path.read_text().splitlines(); entry=json.loads(lines[-1])
+    entry['prev' if bad=='chain' else 'writer']='invalid' if bad=='chain' else 'other@fixture'
+    lines[-1]=json.dumps(entry,sort_keys=True,separators=(',',':')); path.write_text('\n'.join(lines)+'\n')
+    registry=i.root/'.datacore/registry'; registry.mkdir()
+    (registry/'ledger-exceptions.yaml').write_text('version: 1\nmalformed_hash:\n  - {space: 1-team, log: owner@fixture.jsonl, seq: 2, recorded: invalid, computed: invalid}\ninvalid_signature: []\n')
+    result=i.ledger(s,'check',check=False)
+    assert result.returncode!=0 and ('chain broken' if bad=='chain' else 'written by') in result.stdout

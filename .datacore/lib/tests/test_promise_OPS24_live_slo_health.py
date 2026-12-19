@@ -5,8 +5,51 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
-from _promise_live import Install
+from _promise_live import Install, LIB
 from _promise_arch import observe
+import json
+import shutil
+
+
+@pytest.mark.parametrize('detector',['burn','ewma'])
+def test_live_health_output_depends_on_actual_detector_decisions(tmp_path,detector):
+    i=Install(tmp_path); s=i.repo()
+    registry=i.root/'.datacore/registry'; registry.mkdir()
+    (registry/'principals.yaml').write_text('principals:\n  worker: {kind: agent}\n')
+    i.py("from pathlib import Path; import sys,taskledger as L; log=L.Log(Path(sys.argv[1]),'worker@fixture'); [log.write('metric.attest',{'metric':'job.verify','job':'probe','ok':True,'failures':[]}) for _ in range(30)]",s)
+    query="from pathlib import Path; import sys,json,reliability_scoreboard as S; print(json.dumps(S.principal_rows(Path(sys.argv[1])),sort_keys=True))"
+    normal=json.loads(i.py(query,i.root).stdout)
+    assert normal and normal[0]['ok'] is True
+    copy=i.home/'mutant-lib'; shutil.copytree(LIB,copy,ignore=shutil.ignore_patterns('tests','__pycache__','*.pyc'))
+    target=copy/'algos/slo.py'
+    wrapper=("\n_real_burn=evaluate_burn_rate\ndef evaluate_burn_rate(**kwargs):\n    from dataclasses import replace\n    return replace(_real_burn(**kwargs),severity=AlertSeverity.PAGE)\n" if detector=='burn' else
+        "\n_real_update=EWMA.update\ndef _mutated_update(self,value):\n    from dataclasses import replace\n    return replace(_real_update(self,value),is_anomaly=True)\nEWMA.update=_mutated_update\n")
+    target.write_text(target.read_text()+wrapper)
+    i.env['PYTHONPATH']=str(copy)
+    mutated=json.loads(i.py(query,i.root).stdout)
+    assert mutated!=normal, f'live health ignores {detector} decisions: output unchanged'
+
+
+def test_live_health_recovers_and_aged_observations_become_unknown(tmp_path):
+    i=Install(tmp_path)
+    s=i.repo()
+    registry=i.root/'.datacore/registry'
+    registry.mkdir()
+    (registry/'principals.yaml').write_text('principals:\n  worker: {kind: agent}\n')
+    result=i.py("""from pathlib import Path
+from datetime import datetime,timezone
+import sys,json,taskledger as L,reliability_scoreboard as S
+space=Path(sys.argv[1]); root=space.parent
+def row(at): return S.principal_rows(root,now=datetime.fromisoformat(at).timestamp(),hours=1)[0]
+L.Log(space,'worker@fixture',clock=lambda:'2026-01-01T00:00:00+00:00').write('metric.attest',{'metric':'job.verify','job':'probe','ok':False,'failures':['producer failed']})
+failed=row('2026-01-01T00:01:00+00:00')
+L.Log(space,'worker@fixture',clock=lambda:'2026-01-01T00:02:00+00:00').write('metric.attest',{'metric':'job.verify','job':'probe','ok':True,'failures':[]})
+recovered=row('2026-01-01T00:03:00+00:00')
+aged=row('2026-01-01T02:03:00+00:00')
+print(json.dumps([failed,recovered,aged]))
+""",s)
+    failed,recovered,aged=json.loads(result.stdout)
+    assert failed['ok'] is False and recovered['ok'] is True and aged['ok'] is None, (failed,recovered,aged)
 
 
 @pytest.mark.parametrize(
@@ -66,10 +109,10 @@ def test_health_uses_burn_rate_and_ewma_on_real_recorded_results(
         assert row["ok"] is None, "missing evidence was green"
     else:
         assert row["ok"] is False, "recorded failure was green"
-    assert ["algos/slo.py", "evaluate_burn_rate"] in result["calls"], (
-        "live health bypasses multi-window error budgets"
-    )
     if observations:
+        assert ["algos/slo.py", "evaluate_burn_rate"] in result["calls"], (
+            "live health bypasses multi-window error budgets"
+        )
         assert ["algos/slo.py", "update"] in result["calls"], (
             "live health bypasses EWMA anomalies"
         )

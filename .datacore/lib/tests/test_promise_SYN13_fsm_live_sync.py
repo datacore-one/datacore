@@ -7,6 +7,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 from _promise_arch import observe
 from _promise_sync import pair, sync, commit
+from _promise_live import LIB
+import json
+
+
+def test_live_git_publication_changes_when_only_the_planner_decision_changes(tmp_path):
+    # A disposable implementation mutation proves the plan controls effects.
+    # Calling the planner and ignoring it cannot pass this judge.
+    i,a,b=pair(tmp_path)
+    i.git(a,'commit','--allow-empty','-qm','normal planned publication')
+    normal=i.git(a,'rev-parse','HEAD').stdout.strip(); sync(i,a)
+    assert i.git(a,'rev-parse','origin/main').stdout.strip()==normal
+    i.git(a,'commit','--allow-empty','-qm','publication must obey a held plan')
+    pending=i.git(a,'rev-parse','HEAD').stdout.strip()
+    copy=i.home/'mutant-lib'; copy.mkdir()
+    wrapper="\n_real_plan_sync=plan_sync\ndef plan_sync(*args,**kwargs):\n    from dataclasses import replace\n    from algos.sync_fsm import SyncAction\n    return replace(_real_plan_sync(*args,**kwargs),action=SyncAction.HOLD_FOR_HUMAN,reason='mutation: hold publication')\n"
+    (copy/'gitsync.py').write_text((LIB/'gitsync.py').read_text()+wrapper)
+    i.env['PYTHONPATH']=str(copy)+':'+str(LIB)
+    sync(i,a)
+    remote=i.git(a,'ls-remote','origin','refs/heads/main').stdout.split()[0]
+    assert remote==normal and remote!=pending, 'live sync ignored its planner hold and published anyway'
+
+
+def test_repeated_live_sync_remembers_tree_and_reports_actual_merkle_decision(tmp_path):
+    i,a,b=pair(tmp_path)
+    source="""import sys,json
+from pathlib import Path
+import gitsync
+plans=[]
+def trace(frame,event,arg):
+    if frame.f_code.co_name=='plan_sync' and frame.f_code.co_filename.endswith('/gitsync.py') and event=='return':
+        plans.append({'previous':frame.f_locals.get('last_synced_tree_oid'),'action':str(arg.action),'reason':arg.reason})
+sys.setprofile(trace)
+result=gitsync.sync_repo(Path(sys.argv[1]),'knowledge')
+sys.setprofile(None)
+print('PLANS='+json.dumps(plans))
+"""
+    i.py(source,a)
+    observed=i.py(source,a)
+    plans=json.loads(next(line.removeprefix('PLANS=') for line in observed.stdout.splitlines() if line.startswith('PLANS=')))
+    tree=i.git(a,'rev-parse','HEAD^{tree}').stdout.strip()
+    assert any(p['previous']==tree and 'merkle' in p['reason'].lower() and 'NOOP' in p['action'] for p in plans), plans
+    # Remembering a tree must not suppress a new commit with identical content.
+    i.git(b,'commit','--allow-empty','-qm','incoming empty commit')
+    incoming=i.git(b,'rev-parse','HEAD').stdout.strip()
+    i.git(b,'push')
+    i.py(source,a)
+    assert i.git(a,'merge-base','--is-ancestor',incoming,'HEAD',check=False).returncode==0
 
 
 @pytest.mark.parametrize("change", ["same", "changed-tree", "ahead-empty", "behind-empty", "dirty"])

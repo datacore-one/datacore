@@ -28,6 +28,32 @@ def test_same_history_replays_identically_across_processes_and_file_order(tmp_pa
     assert i.ledger(a, "print").stdout == i.ledger(b, "print").stdout
 
 
+def test_replay_diagnostics_and_receipts_ignore_local_policy_identity_and_clock(tmp_path):
+    import json
+    a=Install(tmp_path/'a'); b=Install(tmp_path/'b')
+    sa=a.repo(); sb=b.repo()
+    tid=a.add(sa)
+    a.ledger(sa,'claim',tid,writer='miles@fixture')
+    a.ledger(sa,'set',tid,'state=DONE',writer='miles@fixture',check=False)
+    for folder in ('ledger','log'):
+        if (sa/folder).exists(): shutil.copytree(sa/folder,sb/folder)
+    for installation,actor in ((a,'owner'),(b,'other')):
+        reg=installation.root/'.datacore/registry'; reg.mkdir()
+        (reg/'principals.yaml').write_text(f'principals:\n  {actor}: {{kind: human, decision: final}}\n')
+        cfg=installation.root/'.datacore/config'; cfg.mkdir()
+        (cfg/'approvals_policy.yaml').write_text(f'version: 1\napprover: {actor}\ncosign_effects: []\n')
+    source="""from pathlib import Path
+import sys,json,taskledger as L
+s=Path(sys.argv[1]); ledger=L.Ledger(s,'observer@fixture',clock=lambda:sys.argv[2])
+state,problems,snapshot=L.state_with_snapshot(s)
+print(json.dumps({'state':L.state_of(s),'check':L.check(s),'fingerprint':L.tip_fingerprint(s)},sort_keys=True))
+"""
+    left=a.py(source,sa,'2020-01-01T00:00:00+00:00').stdout
+    right=b.py(source,sb,'2040-01-01T00:00:00+00:00').stdout
+    assert json.loads(left)==json.loads(right)
+    assert 'own work' in left, 'refused completion diagnostic was lost'
+
+
 def test_concurrent_equal_clock_updates_converge_through_actual_sync(tmp_path):
     import json
     from _promise_sync import pair, sync

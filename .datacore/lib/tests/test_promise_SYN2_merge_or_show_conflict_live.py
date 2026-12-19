@@ -47,12 +47,30 @@ def test_same_file_concurrent_edits_preserve_both_authored_changes(tmp_path, kin
     commit(i, a, path, left); commit(i, b, path, right)
     sync(i, a); sync(i, b); sync(i, a)
     text = (b / path).read_text()
+    assert not (b / '.git/MERGE_HEAD').exists()
+    assert '<<<<<<<' not in text and '>>>>>>>' not in text
     if kind != "duplicate-org-id":
         assert "Alpha" in text and "Beta" in text, "independent authored edits were lost"
         assert (a / path).read_text() == text
+        assert text.count('Alpha') == text.count('Beta') == 1
     else:
         tasks = [t for t in i.state(b)[0].values() if path in json.dumps(t)]
         assert tasks and "conflict" in str(tasks).lower(), "duplicate Org identity was silently selected"
         refs = i.git(b, "log", "--all", "--full-history", "--format=%H", "--", path).stdout.splitlines()
         versions = [i.git(b, "show", f"{ref}:{path}").stdout for ref in refs]
         assert left in versions and right in versions
+
+
+def test_same_task_identity_from_two_writers_folds_once_and_preserves_both_records(tmp_path):
+    i,a,b=pair(tmp_path)
+    for space,writer,title in ((a,'left@fixture','Alpha'),(b,'right@fixture','Beta')):
+        i.py("import sys; from pathlib import Path; import taskledger as L; "
+             "L.Ledger(Path(sys.argv[1]),sys.argv[2]).append('create','same-task-id',{'title':sys.argv[3],'state':'NEXT'})",
+             space,writer,title)
+    sync(i,a); sync(i,b); sync(i,a)
+    for space in (a,b):
+        tasks,problems=i.state(space)
+        assert set(tasks)=={'same-task-id'}, (tasks,problems)
+        rows=[json.loads(line) for p in (space/'ledger').glob('*.jsonl') for line in p.read_text().splitlines()]
+        assert {r['writer'] for r in rows}=={'left@fixture','right@fixture'} and len(rows)==2
+    assert i.state(a)==i.state(b)

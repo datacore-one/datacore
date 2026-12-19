@@ -53,7 +53,7 @@ else:
 
 
 @pytest.mark.parametrize("algorithm", ["hmac", "ed25519"])
-@pytest.mark.parametrize("expiry", [float("inf"), float("-inf"), float("nan"), True])
+@pytest.mark.parametrize("expiry", [float("inf"), float("-inf"), float("nan"), True, False, None, '100', [], {}])
 def test_nonfinite_or_nonnumeric_expiry_never_authorizes(tmp_path, algorithm, expiry):
     import json
 
@@ -67,13 +67,40 @@ else:
     private,key=C.generate_ed25519_keypair(); sign=C.sign_ed25519; verify=C.verify_ed25519
 try:
     token=sign(private,actor='owner',action='write exact report',scope='1-team',expires_at=expiry,nonce='fixture')
-    verify(key,token,expected_action='write exact report',expected_scope='1-team',now=10,nonces=C.NonceRegistry())
+    verify(key,token,expected_action='write exact report',expected_scope='1-team',now=-10,nonces=C.NonceRegistry())
 except C.CapabilityError:
     print('refused')
 else:
     raise AssertionError('invalid expiry authorized')
 """, algorithm, json.dumps(expiry))
     assert result.stdout.strip() == "refused"
+
+
+@pytest.mark.parametrize('algorithm', ['hmac','ed25519'])
+def test_single_registry_consumes_once_allows_new_token_and_refuses_after_expiry(tmp_path,algorithm):
+    i=Install(tmp_path)
+    result=i.py("""import sys
+from algos import capability as C
+algorithm=sys.argv[1]
+if algorithm=='hmac':
+    private=key=b'public-promise-test-key'; sign=C.sign_hmac; verify=C.verify_hmac
+else:
+    private,key=C.generate_ed25519_keypair(); sign=C.sign_ed25519; verify=C.verify_ed25519
+registry=C.NonceRegistry()
+def token(nonce): return sign(private,actor='owner',action='exact action',scope='1-team',expires_at=100,nonce=nonce)
+def use(value,now=10): return verify(key,value,expected_action='exact action',expected_scope='1-team',now=now,nonces=registry)
+one=token('one'); assert use(one).actor=='owner'
+try: use(one)
+except C.CapabilityError: pass
+else: raise AssertionError('single registry accepted token twice')
+assert use(token('two')).actor=='owner'
+assert use(token('before-expiry'),now=99.999).actor=='owner'
+try: use(token('after-expiry'),now=100.001)
+except C.CapabilityError: pass
+else: raise AssertionError('expired approval still authorizes')
+print('single-use and boundary checked')
+""",algorithm)
+    assert result.stdout.strip()=='single-use and boundary checked'
 
 
 @pytest.mark.parametrize("algorithm", ["hmac", "ed25519"])
