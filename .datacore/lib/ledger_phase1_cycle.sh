@@ -66,7 +66,7 @@ offline_only() {
   local log="$1" name="$2"
   grep -qE '^OFFLINE |fetch failed \(offline\?\)' "$log" 2>/dev/null && return 0
   # Repeat offline runs suppress stdout (or emit only NOTE lines); match literally in sync-attention.txt.
-  if ! grep -qE '^(BLOCKED|REFUSED|UNREACHABLE|CONFLICT) ' "$log" 2>/dev/null; then
+  if ! grep -qvE '^(NOTE |[[:space:]]*$)' "$log" 2>/dev/null; then
     [ -f "$STATE/sync-attention.txt" ] && awk -v p="OFFLINE ${name}:" 'index($0, p) == 1 { found=1; exit } END { exit !found }' "$STATE/sync-attention.txt" && return 0
   fi
   return 1

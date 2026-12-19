@@ -68,11 +68,11 @@ def scenario(name, *, artifact_age_h, max_h, events, content="OK phase1-cycle x 
            "DATACORE_ROOT": str(d / "root"), "DATACORE_STATE": str(d / "jvstate"),
            # Read the fake pmset above, never the real machine's ASL history.
            "DATACORE_POWER_ASL_DIR": ""}
-    r = subprocess.run([PY, str(RUNNER / "jobcheck.py"), "run", "--machine", "mac", "--manifest",
-                        str(d / "manifest.yaml"), "--dry", "--alert", "log"],
+    r = subprocess.run([PY, str(RUNNER / "job_verify.py"), "--machine", "mac", "--manifest",
+                        str(d / "manifest.yaml"), "--no-emit", "--alert", "log"],
                        env=env, capture_output=True, text=True, timeout=120, cwd="/tmp")
     out = (r.stdout + r.stderr).strip()
-    ok = (r.returncode == 0)
+    ok = out.splitlines()[0].startswith("OK ") if out else False
     good = ok == expect_ok and (expect_text is None or expect_text in out)
     print(f"{'ok  ' if good else 'FAIL'} {name:44} verdict={'OK' if ok else 'FAILED'}"
           + ("" if good else f"\n       output: {out[:400]}"))
