@@ -8,7 +8,7 @@ Protocols without forking core verification or fencing logic.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Callable, Protocol, runtime_checkable
 
 from .scheduler import Lease
 
@@ -48,6 +48,18 @@ class LeaseStore(Protocol):
         fencing_token: int,
         now: float | None = None,
     ) -> bool: ...
+
+    def commit_fenced(
+        self,
+        task_id: str,
+        *,
+        holder: str,
+        fencing_token: int,
+        commit: Callable[[], None],
+        now: float | None = None,
+    ) -> bool:
+        """Atomically validate lease authority and execute ``commit()`` under the store's lock/transaction."""
+        ...
 
 
 @runtime_checkable

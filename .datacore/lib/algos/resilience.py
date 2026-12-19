@@ -22,6 +22,8 @@ class TokenBucket:
     updated_at: float
 
     def allow(self, cost: float = 1.0, *, now: float) -> bool:
+        if cost < 0:
+            raise ValueError(f"cost must be non-negative, got {cost}")
         elapsed = max(0.0, now - self.updated_at)
         self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)
         self.updated_at = max(self.updated_at, now)

@@ -68,6 +68,17 @@ class MemoryLeaseStore:
             task_id, holder=holder, fencing_token=fencing_token, now=ts
         )
 
+    def commit_fenced(
+        self, task_id: str, *, holder: str, fencing_token: int, commit, now: float | None = None
+    ) -> bool:
+        ts = 0.0 if now is None else now
+        if not self._table.validate_write(
+            task_id, holder=holder, fencing_token=fencing_token, now=ts
+        ):
+            return False
+        commit()
+        return True
+
 
 class NonBoolTruthyLeaseStore(MemoryLeaseStore):
     def validate(
@@ -75,10 +86,20 @@ class NonBoolTruthyLeaseStore(MemoryLeaseStore):
     ):  # type: ignore[override]
         return "false"
 
+    def commit_fenced(
+        self, task_id: str, *, holder: str, fencing_token: int, commit, now: float | None = None
+    ):  # type: ignore[override]
+        return "false"
+
 
 class RaisingLeaseStore(MemoryLeaseStore):
     def validate(
         self, task_id: str, *, holder: str, fencing_token: int, now: float | None = None
+    ) -> bool:
+        raise RuntimeError("postgres unreachable")
+
+    def commit_fenced(
+        self, task_id: str, *, holder: str, fencing_token: int, commit, now: float | None = None
     ) -> bool:
         raise RuntimeError("postgres unreachable")
 

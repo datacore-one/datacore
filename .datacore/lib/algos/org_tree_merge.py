@@ -273,6 +273,77 @@ def _merge_single_node(nid: str, bn: OrgNode | None, on: OrgNode | None, tn: Org
     return [_render_node(OrgNode(nid, stars, heading, props, body, planning))]
 
 
+def _parent_map(nodes: dict[str, OrgNode]) -> dict[str, str | None]:
+    """Compute enclosing parent ID for each node from heading star nesting."""
+    parents: dict[str, str | None] = {}
+    stack: list[tuple[int, str]] = []
+    for nid, node in nodes.items():
+        level = len(node.stars)
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        parents[nid] = stack[-1][1] if stack else None
+        stack.append((level, nid))
+    return parents
+
+
+def _subtree_end(order: list[str], start: int, stars_of: dict[str, int]) -> int:
+    level = stars_of.get(order[start], 1)
+    end = start + 1
+    while end < len(order) and stars_of.get(order[end], 1) > level:
+        end += 1
+    return end
+
+
+def _relocate_node(order: list[str], nid: str, target_parent: str | None, stars_of: dict[str, int]) -> None:
+    if nid not in order:
+        return
+    start = order.index(nid)
+    end = _subtree_end(order, start, stars_of)
+    subtree = order[start:end]
+    if target_parent in subtree:
+        return
+    del order[start:end]
+    if target_parent is None:
+        order.extend(subtree)
+        return
+    if target_parent in order:
+        p_end = _subtree_end(order, order.index(target_parent), stars_of)
+        order[p_end:p_end] = subtree
+    else:
+        order[start:start] = subtree
+
+
+def _resolve_parent(
+    nid: str, bp: str | None, op: str | None, tp: str | None, conflicts: list[MergeConflict]
+) -> tuple[bool, str | None]:
+    if op == tp:
+        return op != bp, op
+    if tp == bp:
+        return True, op
+    if op == bp:
+        return True, tp
+    conflicts.append(MergeConflict(nid, "parent", bp or "", op or "", tp or ""))
+    return True, op
+
+
+def _apply_parent_moves(
+    order: list[str],
+    b_par: dict[str, str | None],
+    o_par: dict[str, str | None],
+    t_par: dict[str, str | None],
+    stars_of: dict[str, int],
+    conflicts: list[MergeConflict],
+) -> None:
+    """Honor one-sided parent moves and report two-sided conflicting moves."""
+    common = set(b_par) & set(o_par) & set(t_par)
+    for nid in list(order):
+        if nid not in common:
+            continue
+        moved, target = _resolve_parent(nid, b_par[nid], o_par[nid], t_par[nid], conflicts)
+        if moved:
+            _relocate_node(order, nid, target, stars_of)
+
+
 def _merge_order(base_ids: list[str], ours_ids: list[str], theirs_ids: list[str]) -> list[str]:
     """Preserve base order and insert newly added nodes right after their predecessor."""
     order = list(base_ids)
@@ -299,8 +370,17 @@ def merge_org_trees(base: str, ours: str, theirs: str) -> tuple[str, list[MergeC
     all_ids = _merge_order(list(b_map), list(o_map), list(t_map))
     conflicts: list[MergeConflict] = []
     preamble = _merge_scalar("__preamble__", "preamble", b_pre, o_pre, t_pre, conflicts)
-    rendered: list[str] = []
+    merged_blocks: dict[str, list[str]] = {}
+    stars_of: dict[str, int] = {}
     for nid in all_ids:
-        rendered.extend(_merge_single_node(nid, b_map.get(nid), o_map.get(nid), t_map.get(nid), conflicts))
+        blocks = _merge_single_node(nid, b_map.get(nid), o_map.get(nid), t_map.get(nid), conflicts)
+        if blocks:
+            merged_blocks[nid] = blocks
+            first = blocks[0].splitlines()[0]
+            m = _HEADING_RE.match(first)
+            stars_of[nid] = len(m.group(1)) if m else 1
+    surviving = [nid for nid in all_ids if nid in merged_blocks]
+    _apply_parent_moves(surviving, _parent_map(b_map), _parent_map(o_map), _parent_map(t_map), stars_of, conflicts)
+    rendered = [block for nid in surviving for block in merged_blocks[nid]]
     parts = ([preamble] if preamble else []) + rendered
     return ("\n".join(parts) + ("\n" if parts else "")), conflicts

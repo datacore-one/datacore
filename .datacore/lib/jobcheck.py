@@ -56,10 +56,12 @@ def _named(v):
     return isinstance(v, str) and bool(NAME.match(v))
 
 
-def _read(path, ignored):
-    """The list of jobs in one file; an unreadable file or one without a list is reported, never raised."""
+def _read(path, ignored, *, required=False):
+    """The list of jobs in one file; an unreadable or missing required file is reported, never raised."""
     import yaml
     if not path or not Path(path).exists():
+        if required and path:
+            ignored.append(f"ignored: the job list {path} (missing)")
         return []
     try:
         doc = yaml.safe_load(Path(path).read_text())
@@ -78,7 +80,7 @@ def load(tracked, local=None):
     tracked job of the same name in place; local-only jobs follow. A malformed entry is skipped and
     reported in `ignored`."""
     ignored = []
-    base, mine = _read(tracked, ignored), _read(local, ignored)
+    base, mine = _read(tracked, ignored, required=True), _read(local, ignored, required=False)
     good = [j for j in mine if isinstance(j, dict) and _named(j.get("name"))]
     by_name = {j["name"]: j for j in good}
     merged = [by_name.pop(j["name"]) if isinstance(j, dict) and _named(j.get("name")) and j["name"] in by_name
@@ -117,9 +119,11 @@ def switched(space):
 
 
 def load_list(path):
-    """The job list named by `path` (tracked or local): the tracked list beside it, the local one laid over."""
-    tracked = Path(path).with_name("manifest.yaml")
-    return load(tracked, tracked.with_name("manifest.local.yaml"))
+    """The job list named by `path` (tracked or local): the tracked list with any sibling local list laid over."""
+    p = Path(path)
+    if p.name == "manifest.local.yaml":
+        return load(p.with_name("manifest.yaml"), p)
+    return load(p, p.with_name("manifest.local.yaml"))
 
 
 def home_space(root, system):
@@ -717,6 +721,9 @@ def main(argv=None):
     manifest, jobs, ignored = _resolve_manifest(a.manifest)
     roster = LiveRoster()
     if a.cmd == "check":
+        if any(line.startswith("ignored: the job list") for line in ignored):
+            print("\n".join(ignored), file=sys.stderr)
+            return 1
         return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
                             pr_open=(lambda: _pr_open_for_task(a.task)) if a.task else None)
     import spaces

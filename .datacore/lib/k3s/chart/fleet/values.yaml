@@ -93,7 +93,7 @@ sharedVolumes: {}
 agents: {}
 #  tris:
 #    runtime: hermes
-#    home: /home/gregor      # optional: an imported agent keeps its old home path
+#    home: /home/user        # optional: an imported agent keeps its old home path
 #    running: true
 #    signingKeySecret: tris-signing-key
 #    signingKeyName: tris.key
