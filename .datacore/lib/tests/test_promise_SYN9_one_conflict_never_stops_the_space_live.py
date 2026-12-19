@@ -23,7 +23,7 @@ def test_conflict_becomes_one_task_and_unrelated_work_keeps_flowing(tmp_path):
     assert (a / "free.md").read_text() == "unrelated"
     tasks = [t for t in i.state(b)[0].values() if "conflict.md" in json.dumps(t)]
     assert len(tasks) == 1 and "conflict" in str(tasks).lower()
-    files = [p.name for p in b.iterdir()]
+    files = [p.name for p in b.rglob("*") if ".git" not in p.relative_to(b).parts]
     assert not any(
         n.endswith((".bak", ".orig", ".rej")) or "conflicted copy" in n for n in files
     )
@@ -31,3 +31,6 @@ def test_conflict_becomes_one_task_and_unrelated_work_keeps_flowing(tmp_path):
     assert (
         len([t for t in i.state(b)[0].values() if "conflict.md" in json.dumps(t)]) == 1
     )
+    revisions = i.git(b, "log", "--all", "--full-history", "--format=%H", "--", "conflict.md").stdout.splitlines()
+    versions = [i.git(b, "show", f"{rev}:conflict.md").stdout for rev in revisions]
+    assert "one\n" in versions and "two\n" in versions, "a conflicting version cannot be recovered"

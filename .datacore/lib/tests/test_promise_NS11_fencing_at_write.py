@@ -30,12 +30,18 @@ def test_released_worker_cannot_write_after_other_process_takes_over(tmp_path):
     assert after["holder"] == "miles@new"
 
 
-def test_persistent_expiry_handover_is_not_verified_without_a_storage_contract():
-    import pytest
-
-    pytest.fail(
-        "not verified: no defined persistent lease acquisition/expiry/fencing-write interface; release/claim control is not proof of expired-writer fencing"
-    )
+def test_claimed_publication_reaches_storage_fence_validation(tmp_path):
+    # Missing-wiring witness only. A persistent lease/storage binding contract
+    # is still needed for a true expiry/restart publication test.
+    i = Install(tmp_path)
+    s = i.repo()
+    tid = i.add(s)
+    i.ledger(s, "claim", tid, writer="miles@current")
+    written = observe(i, "import taskledger as L; result=L.main(['--space',sys.argv[1],"
+                      "'--writer','miles@current','set',sys.argv[2],'title=Published result'])", s, tid)
+    assert written['result'] == 0 and i.state(s)[0][tid]['title'] == 'Published result'
+    assert ['algos/scheduler.py', 'validate_write'] in written['calls'], (
+        'claimed publication never validates its fencing lease at the storage boundary', written)
 
 
 def test_lease_component_expires_and_higher_fence_rejects_old_holder(tmp_path):

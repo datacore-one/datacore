@@ -9,6 +9,27 @@ from _promise_arch import observe
 from _promise_sync import pair, sync, commit
 
 
+@pytest.mark.parametrize("change", ["same", "changed-tree", "ahead-empty", "behind-empty", "dirty"])
+def test_last_synced_tree_short_circuit_never_hides_pending_history(tmp_path, change):
+    i, a, b = pair(tmp_path)
+    previous = i.git(a, "rev-parse", "HEAD^{tree}").stdout.strip()
+    if change == "changed-tree":
+        commit(i, a, "new.md", "new tree")
+        sync(i, a); sync(i, b)
+    elif change == "ahead-empty":
+        i.git(a, "commit", "--allow-empty", "-qm", "pending local history")
+    elif change == "behind-empty":
+        i.git(b, "commit", "--allow-empty", "-qm", "pending remote history")
+        i.git(b, "push"); i.git(a, "fetch")
+    elif change == "dirty":
+        (a / "uncommitted.md").write_text("pending content")
+    result = observe(i, "from pathlib import Path; from dataclasses import asdict; import gitsync; "
+                     "result=asdict(gitsync.plan_sync(Path(sys.argv[1]),'main',last_synced_tree_oid=sys.argv[2]))", a, previous)
+    expected = {"same":"NOOP", "changed-tree":"NOOP", "ahead-empty":"PUSH", "behind-empty":"FAST_FORWARD", "dirty":"COMMIT_AND_SYNC"}
+    assert result["result"]["action"] == expected[change], result
+    assert ("merkle" in result["result"]["reason"].lower()) == (change == "same"), result
+
+
 @pytest.mark.parametrize(
     "state", ["CLEAN", "AHEAD", "BEHIND", "DIVERGED", "DIRTY", "CONFLICT"]
 )

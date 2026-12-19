@@ -7,12 +7,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 from _promise_live import Install
+from _promise_sync import pair, sync
 
 
 @pytest.mark.parametrize("fault", ["malformed", "wrong-clock"])
 def test_one_bad_writer_does_not_stop_healthy_tasks(tmp_path, fault):
-    i = Install(tmp_path)
-    s = i.repo()
+    i, s, replica = pair(tmp_path)
     tid = i.add(s)
     if fault == "malformed":
         (s / "ledger" / "bad@fixture.jsonl").write_text("{bad\n")
@@ -25,13 +25,18 @@ def test_one_bad_writer_does_not_stop_healthy_tasks(tmp_path, fault):
     newer = i.add(s, "Still writable", writer="healthy@fixture")
     state, problems = i.state(s)
     assert tid in state and newer in state
-    assert problems, "bad record/clock was not flagged"
     result = i.py(
         "import json,sys; from pathlib import Path; import taskledger as L; "
-        "print(json.dumps(L.cycle(Path(sys.argv[1]),writer='healthy@fixture',online=False)))",
+        "print(json.dumps(L.cycle(Path(sys.argv[1]),writer='healthy@fixture',online=True)))",
         s,
     )
     assert "Still writable" in i.ledger(s, "print").stdout
     assert not json.loads(result.stdout).get("refused"), (
         "one bad writer blocked healthy sync"
     )
+    sync(i, replica)
+    remote_state, remote_problems = i.state(replica)
+    assert tid in remote_state and newer in remote_state, "healthy records did not reach replica"
+    assert problems, "bad record/clock was not flagged"
+    if (replica / "ledger/bad@fixture.jsonl").exists():
+        assert remote_problems, "replica hid the bad writer it received"

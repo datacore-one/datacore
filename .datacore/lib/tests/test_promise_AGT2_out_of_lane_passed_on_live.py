@@ -20,6 +20,9 @@ def test_out_of_lane_request_is_not_executed_by_wrong_agent(tmp_path):
     tid = i.add(s, "Publish campaign copy", tags=["AI", "content"])
     r = i.run([s])
     assert not r["calls"], "wrong agent executed another agent's lane"
-    assert i.state(s)[0][tid].get("assignee") == "writer" or tid in str(r["run"]), (
+    assert i.state(s)[0][tid].get("assignee") == "writer" or any(
+        row.get("task") == tid and row.get("why") and "lane" in row["why"].lower()
+        for row in r["run"].get("tasks", [])
+    ), (
         "neither handed off nor reported"
     )

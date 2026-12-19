@@ -13,13 +13,13 @@ from _promise_live import Install
 
 
 @pytest.mark.parametrize("algorithm", ["hmac", "ed25519"])
-@pytest.mark.parametrize("change", ["action", "scope", "expiry", "signature"])
+@pytest.mark.parametrize("change", ["action", "scope", "expiry", "signature", "actor"])
 def test_signed_envelope_rejects_mismatched_execution_claims(
     tmp_path, algorithm, change
 ):
     i = Install(tmp_path)
     p = i.py(
-        """import sys
+        """import sys,json,base64
 from algos import capability as C
 algorithm,change=sys.argv[1:]
 if algorithm=='hmac':
@@ -35,6 +35,9 @@ claims=verify(token,expected_action='write approved report',expected_scope='1-te
 assert claims.actor=='owner'
 if change=='signature':
     parts=token.split('.'); parts[2]=('A' if parts[2][0]!='A' else 'B')+parts[2][1:]; token='.'.join(parts)
+if change=='actor':
+    parts=token.split('.'); payload=json.loads(base64.urlsafe_b64decode(parts[1])); payload['actor']='other'
+    parts[1]=base64.urlsafe_b64encode(json.dumps(payload).encode()).decode(); token='.'.join(parts)
 try:
     verify(token,expected_action='write different report' if change=='action' else 'write approved report',
            expected_scope='2-other' if change=='scope' else '1-team',now=101 if change=='expiry' else 10)
@@ -49,9 +52,64 @@ else:
     assert p.stdout.strip() == "refused"
 
 
-def test_live_approval_binding_is_not_verified_without_a_caller_contract():
-    # This is an explicit incomplete-coverage failure, not a product regression.
-    # Do not replace it with an invented environment variable or an xfail/skip.
-    pytest.fail(
-        "not verified: approval caller has no defined trusted-key, actor/action binding or durable nonce interface; cross-process execution eval is pending design"
+@pytest.mark.parametrize("algorithm", ["hmac", "ed25519"])
+@pytest.mark.parametrize("expiry", [float("inf"), float("-inf"), float("nan"), True])
+def test_nonfinite_or_nonnumeric_expiry_never_authorizes(tmp_path, algorithm, expiry):
+    import json
+
+    i = Install(tmp_path)
+    result = i.py("""import json,sys
+from algos import capability as C
+algorithm,expiry=sys.argv[1],json.loads(sys.argv[2])
+if algorithm=='hmac':
+    key=b'public-fixture-key'; sign=C.sign_hmac; verify=C.verify_hmac; private=key
+else:
+    private,key=C.generate_ed25519_keypair(); sign=C.sign_ed25519; verify=C.verify_ed25519
+try:
+    token=sign(private,actor='owner',action='write exact report',scope='1-team',expires_at=expiry,nonce='fixture')
+    verify(key,token,expected_action='write exact report',expected_scope='1-team',now=10,nonces=C.NonceRegistry())
+except C.CapabilityError:
+    print('refused')
+else:
+    raise AssertionError('invalid expiry authorized')
+""", algorithm, json.dumps(expiry))
+    assert result.stdout.strip() == "refused"
+
+
+@pytest.mark.parametrize("algorithm", ["hmac", "ed25519"])
+def test_single_use_survives_verifier_process_restart(tmp_path, algorithm):
+    i = Install(tmp_path)
+    # Synthetic key material stays in this temporary caller installation.
+    i.py("""import sys
+from pathlib import Path
+from algos import capability as C
+from cryptography.hazmat.primitives import serialization as S
+folder=Path(sys.argv[1]); algorithm=sys.argv[2]
+if algorithm=='hmac':
+    private=b'public-promise-test-key'; key=private; sign=C.sign_hmac
+else:
+    private,key=C.generate_ed25519_keypair(); sign=C.sign_ed25519
+    key=key.public_bytes(S.Encoding.Raw,S.PublicFormat.Raw)
+(folder/'key').write_bytes(key)
+(folder/'token').write_text(sign(private,actor='owner',action='write exact report',scope='1-team',expires_at=100,nonce='single-use'))
+""", i.home, algorithm)
+    consume = """import sys
+from pathlib import Path
+from algos import capability as C
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+folder=Path(sys.argv[1]); algorithm=sys.argv[2]; key=(folder/'key').read_bytes()
+verify=C.verify_hmac if algorithm=='hmac' else C.verify_ed25519
+if algorithm=='ed25519': key=Ed25519PublicKey.from_public_bytes(key)
+try:
+    claim=verify(key,(folder/'token').read_text(),expected_action='write exact report',expected_scope='1-team',now=10,nonces=C.NonceRegistry())
+except C.CapabilityError:
+    print('refused')
+else:
+    print('authorized:'+claim.actor)
+"""
+    first = i.py(consume, i.home, algorithm)
+    assert first.stdout.strip() == "authorized:owner", "valid approval was not usable"
+    second = i.py(consume, i.home, algorithm)
+    assert second.stdout.strip() == "refused", (
+        "expected-red: public nonce registry permits replay after verifier restart; durable consumption is not implemented"
     )

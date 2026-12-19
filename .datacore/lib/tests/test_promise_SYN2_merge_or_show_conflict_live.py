@@ -24,8 +24,35 @@ def test_concurrent_edits_survive_or_have_a_visible_conflict(tmp_path, conflict)
         report = json.dumps(result) + json.dumps(i.state(b)[0])
         assert "conflict" in report.lower(), report
         # Both authored commits remain reachable, even when one version is selected.
-        all_text = i.git(b, "log", "--all", "-p", "--", "shared.md").stdout
+        all_text = i.git(b, "log", "--all", "--full-history", "-p", "--", "shared.md").stdout
         assert "alpha" in all_text and "beta" in all_text
     else:
         assert (a / "shared.md").read_text() == "alpha\n"
         assert (a / "other.md").read_text() == "beta\n"
+
+
+@pytest.mark.parametrize("kind", ["separate-lines", "org-additions", "duplicate-org-id"])
+def test_same_file_concurrent_edits_preserve_both_authored_changes(tmp_path, kind):
+    i, a, b = pair(tmp_path)
+    path = "notes.md" if kind == "separate-lines" else "notes.org"
+    base = "first\nmiddle\nlast\n" if kind == "separate-lines" else "#+TITLE: Notes\n"
+    commit(i, a, path, base)
+    sync(i, a); sync(i, b)
+    if kind == "separate-lines":
+        left, right = base.replace("first", "Alpha"), base.replace("last", "Beta")
+    else:
+        left = base + "* Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n"
+        right_id = "alpha" if kind == "duplicate-org-id" else "beta"
+        right = base + f"* Beta\n:PROPERTIES:\n:ID: {right_id}\n:END:\n"
+    commit(i, a, path, left); commit(i, b, path, right)
+    sync(i, a); sync(i, b); sync(i, a)
+    text = (b / path).read_text()
+    if kind != "duplicate-org-id":
+        assert "Alpha" in text and "Beta" in text, "independent authored edits were lost"
+        assert (a / path).read_text() == text
+    else:
+        tasks = [t for t in i.state(b)[0].values() if path in json.dumps(t)]
+        assert tasks and "conflict" in str(tasks).lower(), "duplicate Org identity was silently selected"
+        refs = i.git(b, "log", "--all", "--full-history", "--format=%H", "--", path).stdout.splitlines()
+        versions = [i.git(b, "show", f"{ref}:{path}").stdout for ref in refs]
+        assert left in versions and right in versions

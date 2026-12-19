@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _promise_live import Install
+from _promise_live import Install, LIB
 
 
 def test_one_space_marker_reaches_sync_ledger_and_context(tmp_path):
@@ -25,3 +25,15 @@ def test_one_space_marker_reaches_sync_ledger_and_context(tmp_path):
     assert [str(s), "knowledge"] in result["sync"]
     assert result["health"]["spaces_verified"] == 1 and result["health"]["ok"] is True
     assert [str(s), "CLAUDE"] in result["context"]
+    i.process([sys.executable, LIB / "context_merge.py", "rebuild", "--all", "--path", i.root])
+    assert "Unique context." in (s / "CLAUDE.md").read_text()
+    remote = tmp_path / "new-space.git"
+    i.process(["git", "init", "--bare", "-q", "-b", "main", remote])
+    i.git(s, "remote", "add", "origin", str(remote))
+    synced = i.py("from pathlib import Path; import sys,gitsync; "
+                  "raise SystemExit(gitsync.run(Path(sys.argv[1])))", i.root, check=False)
+    assert synced.returncode == 0, (synced.stdout, synced.stderr)
+    clone = tmp_path / "received-new-space"
+    i.process(["git", "clone", "-q", remote, clone])
+    assert "Unique context." in (clone / "CLAUDE.base.md").read_text()
+    assert i.state(clone)[0], "discovery did not result in transmitted task history"

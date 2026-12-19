@@ -33,7 +33,7 @@ def test_precedence_and_default_have_exact_cli_contract(tmp_path, effects, expec
 
 
 @pytest.mark.parametrize(
-    "broken", ["malformed", "duplicate", "encoding", "missing", "unreadable"]
+    "broken", ["malformed", "duplicate", "encoding", "missing", "missing-target", "unreadable"]
 )
 def test_untrusted_policy_returns_structured_deny(tmp_path, broken):
     i = Install(tmp_path)
@@ -48,9 +48,13 @@ def test_untrusted_policy_returns_structured_deny(tmp_path, broken):
         p.write_bytes(b"rules: \xff")
     elif broken == "missing":
         p.unlink()
-    else:
+    elif broken == "missing-target":
         p.unlink()
         p.symlink_to(i.root / "missing-policy")
+    else:
+        p.chmod(0)
+        with pytest.raises(PermissionError):
+            p.read_bytes()  # establish a real read failure, not another absent path
     rc, d = decide(i, tool="Write", path=str(i.root / "file"))
     assert (rc, d.get("effect")) == (2, "DENY"), d
     assert d.get("rule_id") or d.get("id"), "deny must name its deciding rule"

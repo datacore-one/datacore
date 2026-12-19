@@ -9,7 +9,9 @@ from _promise_live import Install
 
 def test_unassigned_work_is_filed_once_in_owner_inbox(tmp_path):
     i = Install(tmp_path)
+    owner = i.repo("0-personal")
     s = i.repo()
+    (i.root / "install.yaml").write_text("roles:\n  personal: 0-personal\n  system: 1-team\n")
     (s / ".datacore/delegation-phase").write_text("delegation\n")
     i.add(
         s, "Unassigned work", assignee=None, scheduled="2026-01-01", properties={}
@@ -29,6 +31,6 @@ D.main(['check','--root',str(root),'--no-fetch','--state-dir',str(root/'check-st
     from org_workspace import OrgWorkspace, Query
 
     ws = OrgWorkspace()
-    ws.load(str(s / "org/inbox.org"))
+    ws.load(str(owner / "org/inbox.org"))
     items = [t for t in Query(ws).by_state("TODO") if "Unassigned work" in t.heading]
     assert len(items) == 1, "unassigned work was not filed once in the owner's inbox"
