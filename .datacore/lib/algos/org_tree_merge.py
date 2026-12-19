@@ -418,17 +418,99 @@ def _reconstruct_order(
     return out
 
 
-def _apply_parent_moves(
-    order: list[str],
+def _side_depth_delta(
+    nid: str,
+    parent: str,
+    par: dict[str, str | None],
+    nodes: dict[str, OrgNode],
+) -> int | None:
+    if par.get(nid) != parent or nid not in nodes or parent not in nodes:
+        return None
+    return max(1, len(nodes[nid].stars) - len(nodes[parent].stars))
+
+
+def _resolve_depth_delta(
+    nid: str,
+    parent: str,
     b_par: dict[str, str | None],
     o_par: dict[str, str | None],
     t_par: dict[str, str | None],
+    b_map: dict[str, OrgNode],
+    o_map: dict[str, OrgNode],
+    t_map: dict[str, OrgNode],
+) -> int:
+    b_d = _side_depth_delta(nid, parent, b_par, b_map)
+    o_d = _side_depth_delta(nid, parent, o_par, o_map)
+    t_d = _side_depth_delta(nid, parent, t_par, t_map)
+    if o_d is not None and t_d is not None:
+        return t_d if (o_d != t_d and b_d is not None and o_d == b_d) else o_d
+    for val in (o_d, t_d, b_d):
+        if val is not None:
+            return val
+    return 1
+
+
+def _resolve_star_levels(
+    order: list[str],
+    desired: dict[str, str | None],
     stars_of: dict[str, int],
+    b_par: dict[str, str | None],
+    o_par: dict[str, str | None],
+    t_par: dict[str, str | None],
+    b_map: dict[str, OrgNode],
+    o_map: dict[str, OrgNode],
+    t_map: dict[str, OrgNode],
+) -> dict[str, int]:
+    """Derive heading star levels from the resolved parent forest so Org re-parses the exact tree."""
+    resolved: dict[str, int] = {}
+    visiting: set[str] = set()
+
+    def _level(nid: str) -> int:
+        if nid in resolved:
+            return resolved[nid]
+        parent = desired.get(nid)
+        if parent is None or parent not in desired or parent in visiting:
+            resolved[nid] = stars_of.get(nid, 1)
+            return resolved[nid]
+        visiting.add(nid)
+        delta = _resolve_depth_delta(nid, parent, b_par, o_par, t_par, b_map, o_map, t_map)
+        resolved[nid] = _level(parent) + delta
+        visiting.discard(nid)
+        return resolved[nid]
+
+    for nid in order:
+        _level(nid)
+    return resolved
+
+
+def _relevel_block(block: str, stars: int) -> str:
+    """Rewrite a plain Org heading's leading stars to match its resolved tree depth."""
+    lines = block.splitlines()
+    if not lines:
+        return block
+    m = _HEADING_RE.match(lines[0])
+    if not m or len(m.group(1)) == stars:
+        return block
+    lines[0] = ("*" * stars) + lines[0][len(m.group(1)) :]
+    return "\n".join(lines)
+
+
+def _apply_parent_moves(
+    order: list[str],
+    b_map: dict[str, OrgNode],
+    o_map: dict[str, OrgNode],
+    t_map: dict[str, OrgNode],
+    stars_of: dict[str, int],
+    merged_blocks: dict[str, list[str]],
     conflicts: list[MergeConflict],
 ) -> None:
-    """Reconstruct linear Org order from the resolved 3-way parent forest."""
+    """Reconstruct linear Org order and heading depths from the resolved 3-way parent forest."""
+    b_par, o_par, t_par = _parent_map(b_map), _parent_map(o_map), _parent_map(t_map)
     desired, moved_ids = _resolve_forest(order, b_par, o_par, t_par, conflicts)
+    stars_of.update(_resolve_star_levels(order, desired, stars_of, b_par, o_par, t_par, b_map, o_map, t_map))
     order[:] = _reconstruct_order(order, desired, moved_ids, stars_of)
+    for nid in order:
+        merged_blocks[nid][0] = _relevel_block(merged_blocks[nid][0], stars_of[nid])
 
 
 def _merge_order(base_ids: list[str], ours_ids: list[str], theirs_ids: list[str]) -> list[str]:
@@ -467,7 +549,7 @@ def merge_org_trees(base: str, ours: str, theirs: str) -> tuple[str, list[MergeC
             m = _HEADING_RE.match(first)
             stars_of[nid] = len(m.group(1)) if m else 1
     surviving = [nid for nid in all_ids if nid in merged_blocks]
-    _apply_parent_moves(surviving, _parent_map(b_map), _parent_map(o_map), _parent_map(t_map), stars_of, conflicts)
+    _apply_parent_moves(surviving, b_map, o_map, t_map, stars_of, merged_blocks, conflicts)
     rendered = [block for nid in surviving for block in merged_blocks[nid]]
     parts = ([preamble] if preamble else []) + rendered
     return ("\n".join(parts) + ("\n" if parts else "")), conflicts
