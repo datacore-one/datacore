@@ -463,12 +463,12 @@ def _settings() -> dict[str, str]:
 
 
 def alert_command() -> str:
-    """This host's own alert command, or "": job_verify's lookup, reused --
-    $DATACORE_ALERT_COMMAND, else `command:` in ~/.datacore/alerts.yaml."""
+    """This host's own alert command, or "": $DATACORE_ALERT_COMMAND, else
+    `command:` in ~/.datacore/alerts.yaml."""
     try:
-        from job_verify import _alert_command
+        from alert_route import alert_command as _alert_command
         return _alert_command()
-    except Exception:  # noqa: BLE001 -- job_verify not importable here: the variable alone
+    except Exception:  # noqa: BLE001 -- alert_route not importable here: the variable alone
         return os.environ.get("DATACORE_ALERT_COMMAND", "").strip()
 
 

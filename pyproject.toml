@@ -36,6 +36,7 @@ datacore-jobcheck = "jobcheck:main"
 package-dir = { "" = ".datacore/lib" }
 py-modules = [
     "actor_identity",
+    "alert_route",
     "approvals_policy",
     "cadence_liveness",
     "check_diagnosis",

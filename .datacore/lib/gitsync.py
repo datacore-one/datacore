@@ -22,6 +22,8 @@ WHOLE_LINES = re.compile(r"^(ledger/[^/]+|log/.+)\.jsonl$")
 NET = {"GIT_SSH_COMMAND": "ssh -o ConnectTimeout=5 -o BatchMode=yes", "GIT_TERMINAL_PROMPT": "0",
        "GIT_LITERAL_PATHSPECS": "1"}  # a file named [a].md is that file, not a pattern
 CALM = {"synced", "current", "busy"}  # every other state is reported, once
+FAILURE_STATES = frozenset({"blocked", "offline", "unreachable", "refused"})
+COMPOSED_CONTEXT_NAMES = frozenset({"CLAUDE.MD", "AGENTS.MD", "GEMINI.MD"})
 NETWORK = ("could not resolve", "timed out", "connection refused", "network is", "no route to host", "host is down",
            "connection reset", "connection closed", "temporary failure", "could not connect", "unable to access",
            "hung up", "early eof", "rpc failed", "undefined error")
@@ -188,6 +190,26 @@ def status(repo):
     return rows
 
 
+def _is_private_composed(p: Path, data: bytes) -> bool:
+    if p.name.upper() not in COMPOSED_CONTEXT_NAMES:
+        return False
+    return b"<!-- AUTO-GENERATED" in data[:4000] and b"Layer: LOCAL" in data
+
+
+def _hold_file(p: Path) -> str:
+    try:  # a file can vanish or be unreadable between the listing and here (reviews 1 and 2)
+        if p.stat().st_size >= MAX_BYTES:
+            return "too large to share (50 MB or more)"
+        data = p.read_bytes()
+    except OSError as exc:
+        return f"cannot be read here ({exc.strerror})"
+    if _is_private_composed(p, data):
+        return "private (composed local layer)"
+    if re.search(rb"^<{7}( |$)", data, re.M) and re.search(rb"^>{7}( |$)", data, re.M):
+        return "conflict markers"
+    return ""
+
+
 def hold(repo, xy, path):
     """Why this change is never committed by the sync; '' to commit it."""
     p = Path(repo) / path
@@ -199,16 +221,7 @@ def hold(repo, xy, path):
         return "private (local layer)"
     if path.endswith("/") or (p / ".git").exists() or out(repo, "ls-files", "-s", "--", path).startswith("160000"):
         return "a submodule pointer"
-    if p.is_file():
-        try:  # a file can vanish or be unreadable between the listing and here (reviews 1 and 2)
-            if p.stat().st_size >= MAX_BYTES:
-                return "too large to share (50 MB or more)"
-            data = p.read_bytes()
-        except OSError as exc:
-            return f"cannot be read here ({exc.strerror})"
-        if re.search(rb"^<{7}( |$)", data, re.M) and re.search(rb"^>{7}( |$)", data, re.M):
-            return "conflict markers"
-    return ""
+    return _hold_file(p) if p.is_file() else ""
 
 
 def stage(repo, path):
@@ -697,6 +710,64 @@ def network_result(repo, branch, err, notes):
 res = result
 
 
+def _local_shrink(repo):
+    """Return description if any tracked modified file shrank below the loss guard, else ''."""
+    for xy, path in status(repo):
+        if "M" not in xy:
+            continue
+        p = Path(repo) / path
+        if not p.is_file() or p.is_symlink():
+            continue
+        try:
+            if p.stat().st_size >= MAX_BYTES:
+                continue
+            new = p.read_bytes().count(b"\n")
+        except OSError:
+            continue
+        old = blob(repo, f"HEAD:{path}").count(b"\n")
+        if old >= LOSS_LINES and new <= old * LOSS_KEEP:
+            return f"{path} cut from {old} to {new} lines"
+    return ""
+
+
+def _stranded_local_branches(repo, branch, max_age_s=86400):
+    """Return non-default local branches with unpushed commits older than max_age_s."""
+    r = git(repo, "for-each-ref", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads/")
+    if r.returncode != 0:
+        return []
+    now, stranded = time.time(), []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2 or parts[0] == branch:
+            continue
+        name, ts_raw = parts
+        try:
+            age = now - int(ts_raw)
+        except ValueError:
+            continue
+        if age < max_age_s:
+            continue
+        unpushed = int(out(repo, "rev-list", "--count", f"refs/heads/{name}", "--not", "--remotes") or 0)
+        if unpushed > 0:
+            stranded.append(name)
+    return stranded
+
+
+def _nightshift_lock_busy():
+    """Return True if an overnight run currently holds ~/.datacore/state/nightshift-run.lock."""
+    lock_path = Path.home() / ".datacore" / "state" / "nightshift-run.lock"
+    try:
+        with open(lock_path, "r") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fh, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
+
+
 def _preflight_space(repo, branch, online):
     from algos.sync_fsm import SyncAction
     decision = plan_sync(repo, branch)
@@ -705,6 +776,9 @@ def _preflight_space(repo, branch, online):
     why = unsafe(repo, branch)
     if why:
         return "blocked", why, []
+    shrink = _local_shrink(repo)
+    if shrink:
+        return "blocked", f"local shrink held for a person: {shrink}", []
     if not out(repo, "remote", "get-url", "origin"):
         return "current", "single host: no remote, nothing to do", []
     if str(LIB) not in sys.path:
@@ -751,6 +825,16 @@ def _fetch_and_plan(repo, branch, moved, notes):
     return None
 
 
+def _check_stranded(repo, branch, outcome):
+    if outcome["state"] not in ("synced", "current"):
+        return outcome
+    stranded = _stranded_local_branches(repo, branch)
+    if not stranded:
+        return outcome
+    return res(repo, "blocked", f"local-only branch not on origin: {', '.join(stranded)}",
+               outcome["notes"], committed=outcome["committed"])
+
+
 def sync_space(repo, file_task, resolve_ledger, online=True):
     n = 0
 
@@ -767,7 +851,7 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
     for _ in range(ATTEMPTS):
         early = _fetch_and_plan(repo, branch, moved, notes)
         if early is not None:
-            return result(repo, *early)
+            return _check_stranded(repo, branch, result(repo, *early))
         loss = incoming_loss(repo, branch)
         if loss:  # requirement 5: the hold says which command clears it
             return result(repo, "blocked", f"incoming loss held for a person: {loss}; after checking, take it with: "
@@ -782,11 +866,11 @@ def sync_space(repo, file_task, resolve_ledger, online=True):
             moved = True
         if not ahead(repo, branch):
             _save_last_tree(repo)
-            return result(repo, "synced" if moved else "current", "", notes)
+            return _check_stranded(repo, branch, result(repo, "synced" if moved else "current", "", notes))
         p = push(repo, branch)
         if p.returncode == 0:
             _save_last_tree(repo)
-            return result(repo, "synced", "", notes)
+            return _check_stranded(repo, branch, result(repo, "synced", "", notes))
         if not rejected(p.stderr):
             return network_result(repo, branch, p.stderr, notes)
     return result(repo, "blocked", f"the push was refused {ATTEMPTS} times", notes)
@@ -924,6 +1008,12 @@ def resolve_ledger_files(repo, paths):
         git(repo, "add", "--", p)
 
 
+def _sync_code_repo(repo, online):
+    if _nightshift_lock_busy():
+        return result(repo, "busy", "overnight run is in progress")
+    return result(repo, *take_updates(repo, "origin", online))
+
+
 def sync_repo(repo, category, *, online=True, wait=120.0, file_task=None, resolve_ledger=None):
     """Sync one repository under its lock. A dict: repo, name, state, why, notes."""
     repo = Path(repo)
@@ -932,7 +1022,7 @@ def sync_repo(repo, category, *, online=True, wait=120.0, file_task=None, resolv
     try:
         with lock(repo, wait):
             if category == "code":
-                return result(repo, *take_updates(repo, "origin", online))
+                return _sync_code_repo(repo, online)
             notes = []
             if category == "agent-personal" and out(repo, "remote", "get-url", "upstream"):
                 state, why, _ = take_updates(repo, "upstream", online, check=True)
@@ -977,11 +1067,11 @@ def repositories(root, also=()):
 
 
 def send_alert(text):
-    """Through this machine's alert route, the one the job check uses ($DATACORE_ALERT_COMMAND, else
-    `command:` in ~/.datacore/alerts.yaml)."""
+    """Through this machine's alert route ($DATACORE_ALERT_COMMAND, else
+    `command:` in ~/.datacore/alerts.yaml, else Telegram)."""
     sys.path.append(str(LIB))  # last, so a copy elsewhere never shadows the live helper
-    import job_verify as J
-    return J._send_command(text) if J._alert_command() else J._send_telegram(text)  # review 1: as the job check
+    import alert_route
+    return alert_route.send_alert(text)
 
 
 def report(results, state_dir=None, now=None, partial=False):
@@ -994,6 +1084,17 @@ def report(results, state_dir=None, now=None, partial=False):
     with open(state_dir / "sync-report.lock", "a") as held_lock:  # review 1: syncs on one machine report at once
         fcntl.flock(held_lock, fcntl.LOCK_EX)
         return _report(results, state_dir, now, partial)
+
+
+def _write_sync_status(results, state_dir, now):
+    counts = {s: sum(r["state"] == s for r in results) for s in sorted({r["state"] for r in results})}
+    blocked = [r["name"] for r in results if r["state"] == "blocked"]
+    failed = any(r["state"] in FAILURE_STATES for r in results)
+    text = f"{'FAIL' if failed else 'OK'} sync {now.strftime('%Y-%m-%dT%H:%M:%SZ')} repos={len(results)} " + \
+        " ".join(f"{k}={v}" for k, v in counts.items()) + (f" blocked: {', '.join(blocked)}" if blocked else "")
+    tmp = state_dir / "sync-status.txt.tmp"
+    tmp.write_text(text + "\n")
+    tmp.replace(state_dir / "sync-status.txt")
 
 
 def _report(results, state_dir, now, partial):
@@ -1017,15 +1118,8 @@ def _report(results, state_dir, now, partial):
     f.with_suffix(".tmp").write_text(json.dumps(seen, indent=1, sort_keys=True))
     f.with_suffix(".tmp").replace(f)
     (state_dir / "sync-attention.txt").write_text("".join(f"{l}\n" for l in sorted(seen)))  # for this machine's agent
-    if partial:
-        return
-    counts = {s: sum(r["state"] == s for r in results) for s in sorted({r["state"] for r in results})}
-    blocked = [r["name"] for r in results if r["state"] == "blocked"]
-    text = f"{'FAIL' if blocked else 'OK'} sync {now.strftime('%Y-%m-%dT%H:%M:%SZ')} repos={len(results)} " + \
-        " ".join(f"{k}={v}" for k, v in counts.items()) + (f" blocked: {', '.join(blocked)}" if blocked else "")
-    tmp = state_dir / "sync-status.txt.tmp"
-    tmp.write_text(text + "\n")
-    tmp.replace(state_dir / "sync-status.txt")
+    if not partial:
+        _write_sync_status(results, state_dir, now)
 
 
 def run(root, names=(), also=(), online=True, state_dir=None, person=False):
@@ -1047,7 +1141,7 @@ def run(root, names=(), also=(), online=True, state_dir=None, person=False):
                 results.append(result(path, "blocked", f"crashed: {type(exc).__name__}: {exc}"[:240]))
     finally:
         report(results, state_dir, partial=bool(names))
-    return 1 if any(r["state"] == "blocked" for r in results) else 0
+    return 1 if any(r["state"] in FAILURE_STATES for r in results) else 0
 
 
 def state_dir():

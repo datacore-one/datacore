@@ -179,8 +179,8 @@ def _save(path: Path, data: dict) -> None:
 
 
 def _send_default(text: str) -> bool:
-    import job_verify
-    return job_verify._send_command(text)
+    import alert_route
+    return alert_route.send_command(text)
 
 
 def run(space_dir, *, agents, state_path=DEFAULT_STATE, send: Callable[[str], bool] | None = None,

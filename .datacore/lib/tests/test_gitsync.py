@@ -1215,11 +1215,11 @@ def test_review2_a_file_that_vanishes_while_it_is_examined_is_not_a_crash(tmp_pa
 
 
 def test_review2_without_a_command_the_alert_takes_the_job_checks_telegram_route(tmp_path, monkeypatch):
-    import job_verify
+    import alert_route
     monkeypatch.delenv("DATACORE_ALERT_COMMAND")
     monkeypatch.setenv("DATACORE_ALERTS_FILE", str(tmp_path / "none.yaml"))
     sent = []
-    monkeypatch.setattr(job_verify, "_send_telegram", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(alert_route, "send_telegram", lambda text, **_: sent.append(text) or True)
     sync.report([blocked()], tmp_path / "state")
     assert sent and "2-datacore" in sent[0]
 
