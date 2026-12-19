@@ -18,8 +18,8 @@ Graded:
 - with HOME pointed somewhere else AFTER agent_emit was imported, an emitted
   event lands under the new HOME, not the one seen at import (paths resolve
   when the event is written);
-- running a real chief-of-staff test that emits (run_daily happy path) leaves
-  the stand-in operator home's activity stream untouched.
+- running the rebuilt sender through real attestation writes to its private
+  ledger and leaves the stand-in operator home's logs and stream untouched.
 """
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def test_the_chief_of_staff_suite_leaves_the_operators_stream_alone(tmp_path):
     env.pop("PROMISE_EVALS_ALL", None)
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         str(COS / "tests" / "test_service.py") + "::test_run_daily_happy_path"],
+         str(COS / "tests" / "_promise_send_probe.py") + "::test_real_sender_records_only_success[ok]"],
         cwd=str(COS), env=env, capture_output=True, text=True, timeout=300)
     assert "1 passed" in r.stdout, f"the chief-of-staff test itself did not run:\n{r.stdout[-1500:]}{r.stderr[-800:]}"
     leaked = _stream_files(home)
@@ -80,3 +80,4 @@ def test_the_chief_of_staff_suite_leaves_the_operators_stream_alone(tmp_path):
     assert not leaked, (
         f"a chief-of-staff test wrote {rows} event(s) into the operator's real activity "
         f"stream ({leaked[0].parent})")
+    assert not list(home.rglob("*.jsonl")), "the rebuilt sender test wrote into the operator's logs"

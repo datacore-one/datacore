@@ -24,12 +24,11 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LIB))
-# Winston's scripts live in the chief-of-staff module (server/lib), the copy git holds;
-# the box's setup installs them into .datacore/lib. Judge the source, not an install.
-sys.path.insert(0, str(LIB.parent / "modules" / "chief-of-staff" / "server" / "lib"))
+# Judge the rebuilt sender in its actual module, not a deployed legacy copy.
+sys.path.insert(0, str(LIB.parent / "modules" / "chief-of-staff"))
 
 ROOT_SENDERS = [  # (module, attribute path) -- each sends a message, email or post
-    ("winston_send", "_post"),                    # Telegram (Winston's messages)
+    ("cos.send", "telegram"),                    # Telegram (Winston's messages)
     ("oauth_health_check", "send_telegram"),      # Telegram alert
     ("x_post", "post"),                           # X post
     ("late_api_wrapper", "LateAPIClient._api_request"),  # social posts through Late
@@ -53,9 +52,21 @@ def test_every_module_declared_sender_is_recording_at_runtime():
     assert " 0 broken" in r.stdout, r.stdout[-600:]
 
 
+def test_rebuilt_sender_records_success_but_never_refused_or_failed_http(tmp_path):
+    import os
+    module = LIB.parent / "modules/chief-of-staff"
+    home = tmp_path / "operator-home"
+    home.mkdir()
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        str(module / "tests/_promise_send_probe.py")], cwd=module,
+                       env={**os.environ, "HOME": str(home), "PYTHONPATH": str(LIB)},
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0 and "3 passed" in r.stdout, r.stdout + r.stderr
+
+
 def test_an_agent_email_is_held_for_approval():
     import tool_policy as P
-    d = P.decide("miles", "Bash", {"command": "python3 ~/Data/.datacore/lib/winston_send.py --header x < report"})
+    d = P.decide("miles", "Bash", {"command": "python3 -m cos send x < report"})
     assert not d.allow and d.kind == "cosign", d
 
 
