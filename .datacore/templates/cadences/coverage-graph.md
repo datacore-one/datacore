@@ -33,7 +33,7 @@ placement targets. Owner decision, 21 Nov 2026: weekly on Sunday, so the result 
 5. **Push:** commit the run folder (not `cache/`); `git push`. The runner records the run.
 
 ## DELIVERY FORMAT (IMPORTANT)
-Your final response goes to Gregor on Telegram (and is read into Monday's briefing):
+Your final response goes to the owner on Telegram (and is read into Monday's briefing):
 
 - Title: "Who starts the stories — week of {date}"
 - 3 bullets: the top origin this week, any new hub worth pitching, one story PLUR could have joined

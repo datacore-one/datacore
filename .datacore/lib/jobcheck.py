@@ -462,21 +462,36 @@ def _clear_job_alerts(name, now, dry):
     job_alerts.observe_withheld(None, name, failed=False, withheld=False, now=now)
 
 
-def _emit_log_alert(notes, j, failures, reason, *, withheld=False, sig="", now=0.0):
+def ack_alerts(items, now=None):
+    """Mark relayed alerts as delivered ONLY after external delivery succeeded (MSG-3 / MSG-13)."""
     import job_alerts
-    if withheld:
-        job_alerts.mark_withheld_alerted(None, j["name"], now=now)
-    else:
-        if not job_alerts.is_alert_due(None, j["name"], now=now):
-            return
-        job_alerts.mark_alert_sent(None, j["name"], artifact_sig=sig, now=now)
+    ts = time.time() if now is None else now
+    count = 0
+    for item in items or []:
+        name = item.get("job") if isinstance(item, dict) else None
+        if not name:
+            continue
+        if item.get("withheld"):
+            job_alerts.mark_withheld_alerted(None, name, now=ts)
+        else:
+            job_alerts.mark_alert_sent(None, name, artifact_sig=item.get("sig", ""), now=ts)
+        count += 1
+    return count
+
+
+def _emit_log_alert(notes, j, failures, reason, *, withheld=False, sig="", now=0.0, pending_alerts=None):
+    import job_alerts
+    if not withheld and not job_alerts.is_alert_due(None, j["name"], now=now):
+        return
+    if pending_alerts is not None:
+        pending_alerts.append({"job": j["name"], "withheld": bool(withheld), "sig": sig})
     if notes is not None:
         notes.extend([f"job '{j['name']}' FAILED:", *(f"  - {f}" for f in failures),
                       f"alert: {reason}"])
 
 
 def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig="", withheld=False,
-                         now=0.0, dry=False, notes=None, relay_log=False):
+                         now=0.0, dry=False, notes=None, relay_log=False, pending_alerts=None):
     if dry:
         return
     if withheld:
@@ -487,7 +502,7 @@ def _queue_failure_alert(alert_items, j, failures, channel, *, reason="", sig=""
         if relay_log:
             _emit_log_alert(notes, j, failures,
                             reason or ("repair stalled" if withheld else "operator action required"),
-                            withheld=withheld, sig=sig, now=now)
+                            withheld=withheld, sig=sig, now=now, pending_alerts=pending_alerts)
         return
     item = {"job": j["name"], "channel": channel, "failures": failures, "reason": reason, "sig": sig}
     if withheld:
@@ -515,45 +530,50 @@ def _reassign_resident_repair(j, keyed, machine, roster, led, dry):
 
 
 def _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now, alert_items,
-                            notes=None, relay_log=False):
+                            notes=None, relay_log=False, pending_alerts=None):
     _reassign_resident_repair(j, keyed, machine, roster, led, dry)
     _, person = assignee(j, roster)
     if person:
         _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now),
-                             now=now, dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log,
+                             pending_alerts=pending_alerts)
         return
     waiting = next((t for t in keyed if t.get("state") == "WAITING"), None)
     if waiting is not None:
         reason = waiting.get("waiting_for") or "repair stalled"
         _queue_failure_alert(alert_items, j, failures, channel, reason=reason,
                              sig=_artifact_sig(j, now), withheld=True, now=now,
-                             dry=dry, notes=notes, relay_log=relay_log)
+                             dry=dry, notes=notes, relay_log=relay_log,
+                             pending_alerts=pending_alerts)
     elif not dry:
         import job_alerts
         job_alerts.observe_withheld(None, j["name"], failed=True, withheld=False, now=now)
 
 
 def _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space, manifest, notes,
-                        dry, channel, now, alert_items, relay_log=False):
+                        dry, channel, now, alert_items, relay_log=False, pending_alerts=None):
     name = j["name"]
     if dry:
         notes.extend([f"job '{name}' FAILED:", *(f"  - {f}" for f in failures)])
     if any(t["state"] != "DONE" for t in keyed):
         _handle_existing_repair(j, failures, keyed, machine, roster, led, dry, channel, now,
-                                alert_items, notes=notes, relay_log=relay_log)
+                                alert_items, notes=notes, relay_log=relay_log,
+                                pending_alerts=pending_alerts)
         return 0
     who, person = assignee(j, roster)
     if not who:
         notes.append(f"nobody to repair {name} on {machine}: reported, nothing filed")
         _queue_failure_alert(alert_items, j, failures, channel,
                              reason=f"no repairer for {name} on {machine}", sig=_artifact_sig(j, now),
-                             now=now, dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log,
+                             pending_alerts=pending_alerts)
         return 0
     if not dry:
         _file_repair(j, machine, failures, keyed, led, writer, who, person, space, manifest, notes)
     if person:
         _queue_failure_alert(alert_items, j, failures, channel, sig=_artifact_sig(j, now),
-                             now=now, dry=dry, notes=notes, relay_log=relay_log)
+                             now=now, dry=dry, notes=notes, relay_log=relay_log,
+                             pending_alerts=pending_alerts)
     return 1
 
 
@@ -575,7 +595,7 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
     mine = [j for j in jobs if j["machine"] == machine]
     pending = _first_seen_pending(mine, space, machine, now, dry)
     failing = filed = closed = 0
-    notes, alert_items = [], []
+    notes, alert_items, pending_alerts = [], [], []
     for j in mine:
         name = j["name"]
         if name in pending:
@@ -594,9 +614,10 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
         channel = alert or j.get("on_fail") or "log"
         filed += _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
                                      manifest, notes, dry, channel, now, alert_items,
-                                     relay_log=(alert == "log"))
+                                     relay_log=(alert == "log"), pending_alerts=pending_alerts)
     sent = _dispatch_run_alerts(machine, alert_items, now, dry, send_fn=send_fn)
     return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed, "alerts": sent,
+            "pending_alerts": pending_alerts,
             "lines": [f"OK {len(mine)} jobs {failing} failing {filed} filed {closed} closed", *notes]}
 
 
@@ -731,9 +752,12 @@ def _build_parser():
     sub.choices["run"].add_argument("--space")
     sub.choices["run"].add_argument("--dry", action="store_true")
     sub.choices["run"].add_argument("--alert", choices=("log", "telegram", "command"), default=None)
+    sub.choices["run"].add_argument("--pending-alerts", default=None)
     for flag in ("--job", "--contract"):
         sub.choices["check"].add_argument(flag, required=True)
     sub.choices["check"].add_argument("--task")
+    ack = sub.add_parser("ack-alerts")
+    ack.add_argument("path")
     return ap
 
 
@@ -747,22 +771,41 @@ def _resolve_manifest(manifest_arg):
     return _load_default_jobs()
 
 
+def _ack_alerts_file(path):
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    ack_alerts(payload.get("alerts") or [], now=payload.get("now"))
+    return 0
+
+
+def _write_pending_alerts(path, now, pending_alerts, dry):
+    if path and not dry:
+        Path(path).write_text(json.dumps({"now": now, "alerts": pending_alerts}), encoding="utf-8")
+
+
+def _run_cli_check(a, jobs, ignored):
+    if any(line.startswith("ignored: the job list") for line in ignored):
+        print("\n".join(ignored), file=sys.stderr)
+        return 1
+    return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
+                        pr_open=(lambda: _pr_open_for_task(a.task)) if a.task else None)
+
+
 def main(argv=None):
     a = _build_parser().parse_args(argv)
+    if a.cmd == "ack-alerts":
+        return _ack_alerts_file(a.path)
     manifest, jobs, ignored = _resolve_manifest(a.manifest)
-    roster = LiveRoster()
     if a.cmd == "check":
-        if any(line.startswith("ignored: the job list") for line in ignored):
-            print("\n".join(ignored), file=sys.stderr)
-            return 1
-        return check_repair(jobs, a.job, a.machine, a.contract, join=join_record(),
-                            pr_open=(lambda: _pr_open_for_task(a.task)) if a.task else None)
+        return _run_cli_check(a, jobs, ignored)
+    roster = LiveRoster()
     import spaces
     space = Path(a.space) if a.space else home_space(ROOT, spaces.space_for("system", ROOT, "0-personal"))
     if space is None:
         ignored.append(f"no space under {ROOT} runs the task ledger: verdicts and repairs not recorded")
-    out = run(jobs, a.machine, space or ROOT, roster, join=join_record(), dry=a.dry or space is None,
+    now, is_dry = time.time(), (a.dry or space is None)
+    out = run(jobs, a.machine, space or ROOT, roster, now=now, join=join_record(), dry=is_dry,
               manifest=manifest, alert=a.alert)
+    _write_pending_alerts(a.pending_alerts, now, out["pending_alerts"], is_dry)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
     unread = any(line.startswith("ignored: the job list") or line.startswith("no space under") for line in ignored)
     return 1 if out["failing"] or unread else 0  # a list nobody could read is a failure the wrapper relays

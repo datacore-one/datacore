@@ -14,15 +14,15 @@ REPO = LIB.parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
-import jobcheck
-import result_publish
-import taskledger as L
-import taskrun
-from algos.org_tree_merge import merge_org_trees
-from algos.resilience import TokenBucket
-from result_publish import Lease
-from policy import policy_engine as pe
-from policy.shell_ast import extract_commands, extract_network_targets
+import jobcheck  # noqa: E402
+import result_publish  # noqa: E402
+import taskledger as L  # noqa: E402
+import taskrun  # noqa: E402
+from algos.org_tree_merge import merge_org_trees  # noqa: E402
+from algos.resilience import TokenBucket  # noqa: E402
+from policy import policy_engine as pe  # noqa: E402
+from policy.shell_ast import extract_commands, extract_network_targets  # noqa: E402
+from result_publish import Lease  # noqa: E402
 
 
 # --- P0 #2: org_tree_merge parent moves ------------------------------------------------
@@ -94,6 +94,48 @@ def test_org_tree_merge_reports_mutual_parent_cycle_and_deleted_parent() -> None
     theirs_del = "* P1\n:PROPERTIES:\n:ID: p1\n:END:\n** T1\n:PROPERTIES:\n:ID: t1\n:END:\n"
     _, del_conflicts = merge_org_trees(base_del, ours_del, theirs_del)
     assert any(c.node_id == "t1" and c.field == "parent" for c in del_conflicts)
+
+
+def test_org_tree_merge_exhaustive_3node_one_sided_hierarchy_preserved() -> None:
+    """Every 3-node one-sided hierarchy restructure + concurrent peer body edit preserves exact parent map."""
+    import itertools
+    from algos.org_tree_merge import _parent_map, parse_org_nodes
+
+    def render(seq: list[tuple[str, int]], bodies: dict[str, str] | None = None) -> str:
+        lines = []
+        for nid, lvl in seq:
+            b = (bodies or {}).get(nid, "")
+            body_line = f"{b}\n" if b else ""
+            lines.append(f"{'*' * lvl} {nid}\n:PROPERTIES:\n:ID: {nid}\n:END:\n{body_line}")
+        return "".join(lines)
+
+    # All valid 3-node shapes (levels in 1..3 where first node is level 1 and each step increases by at most 1).
+    shapes: list[list[tuple[str, int]]] = []
+    for perm in itertools.permutations(("a", "b", "c")):
+        for l2 in (1, 2):
+            for l3 in range(1, l2 + 2):
+                shapes.append([(perm[0], 1), (perm[1], l2), (perm[2], l3)])
+
+    # Check exact Codex counterexample first.
+    base = render([("a", 1), ("b", 2), ("c", 2)])
+    ours = render([("a", 1), ("c", 2), ("b", 1)])
+    theirs = render([("a", 1), ("b", 2), ("c", 2)], bodies={"c": "peer edit"})
+    merged, conflicts = merge_org_trees(base, ours, theirs)
+    assert conflicts == []
+    assert _parent_map(parse_org_nodes(merged)) == {"a": None, "c": "a", "b": None}
+    assert "peer edit" in merged
+
+    # Exhaustive 900-case check: every (base_shape, ours_shape) with concurrent peer body edit on c.
+    mismatches = 0
+    for b_seq in shapes:
+        b_doc = render(b_seq)
+        t_doc = render(b_seq, bodies={"c": "peer body"})
+        for o_seq in shapes:
+            o_doc = render(o_seq)
+            m_doc, conf = merge_org_trees(b_doc, o_doc, t_doc)
+            if conf or _parent_map(parse_org_nodes(m_doc)) != _parent_map(parse_org_nodes(o_doc)):
+                mismatches += 1
+    assert mismatches == 0
 
 
 # --- P0 #4: jobcheck fail-closed on missing or explicit manifest -----------------------
@@ -405,13 +447,17 @@ def test_jobcheck_alert_log_enforces_cooldown_withheld_and_dry_output(tmp_path: 
     assert not any(line.startswith("alert:") for line in dry["lines"])
     assert not (tmp_path / "state" / "job-alert-cooldown.json").exists()
 
-    # Live --alert log emits alert once, then respects 24h MSG-3 cooldown.
+    # Live --alert log emits alert WITHOUT consuming cooldown until delivery is acknowledged.
     first = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0, alert="log")
     assert any(line.startswith("alert:") for line in first["lines"])
+    assert len(first["pending_alerts"]) == 1
+    retry_unacked = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0 + 1800.0, alert="log")
+    assert any(line.startswith("alert:") for line in retry_unacked["lines"])
+    assert jobcheck.ack_alerts(first["pending_alerts"], now=1_000_000.0) == 1
     second = jobcheck.run(jobs, "box", space, person_roster, now=1_000_000.0 + 1800.0, alert="log")
     assert not any(line.startswith("alert:") for line in second["lines"])
 
-    # Withheld WAITING repair past 24h alerts once via --alert log and marks alerted_at (MSG-13).
+    # Withheld WAITING repair past 24h retries until acked, then marks alerted_at once (MSG-13).
     agent_roster = _FakeRoster({}, {"box": "winston", "nightshift": "miles"})
     jobs_a = [{"name": "demo-agent", "machine": "box", "schedule": "0 * * * *",
                "artifacts": [{"path": str(missing), "check": "exists", "max_age_hours": 1}]}]
@@ -424,5 +470,31 @@ def test_jobcheck_alert_log_enforces_cooldown_withheld_and_dry_output(tmp_path: 
     assert not any(line.startswith("alert:") for line in r1["lines"])
     r2 = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0 + 90_000.0, alert="log")
     assert any("alert: needs creds" in line for line in r2["lines"])
+    assert len(r2["pending_alerts"]) == 1 and r2["pending_alerts"][0]["withheld"] is True
+    r2_retry = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0 + 90_900.0, alert="log")
+    assert any("alert: needs creds" in line for line in r2_retry["lines"])
+    assert jobcheck.ack_alerts(r2["pending_alerts"], now=2_000_000.0 + 90_900.0) == 1
     r3 = jobcheck.run(jobs_a, "box", space, agent_roster, now=2_000_000.0 + 91_800.0, alert="log")
     assert not any(line.startswith("alert:") for line in r3["lines"])
+
+
+def test_taskledger_enforces_principal_id_match_and_reappend_fence(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "space"
+    repo.mkdir()
+    led = L.Ledger(repo, "alice@host")
+    with pytest.raises(ValueError, match="principal_id"):
+        led.append("create", "t1", {"title": "x"}, extra={"principal_id": "bob"})
+    ev = led.append("create", "t2", {"title": "ok"}, extra={"principal_id": "alice"})
+    assert ev["principal_id"] == "alice"
+
+    bad_line = L.dump({**ev, "principal_id": "mallory"}) + "\n"
+    events, problems = L.parse(bad_line, "alice@host")
+    assert events == [] and any("principal_id" in p for p in problems)
+
+    fenced = tmp_path / "fenced"
+    fenced_repo = fenced / "5-test"
+    fenced_repo.mkdir(parents=True)
+    monkeypatch.setenv("DATACORE_LEDGER_WRITE_FENCE", str(fenced))
+    with pytest.raises(PermissionError):
+        L.reappend(fenced_repo, "alice@host", "", "")
+    assert not (fenced_repo / "ledger").exists()

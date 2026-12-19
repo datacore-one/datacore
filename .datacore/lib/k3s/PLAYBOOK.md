@@ -93,7 +93,7 @@ NEW_ENV=<settings> bin/agent-new start       # rollout complete
 5. **Verify**, in this order: identity resolves (`DATACORE_ACTOR`); a signed
    ledger event verifies strictly; the gate refuses a forbidden call and the
    refusal is in the ledger; a chat reply the owner sees; one run of each duty;
-   `job_verify --machine <name>` green; a refused internal address in the proxy
+   `jobcheck.py run --machine <name>` green; a refused internal address in the proxy
    log. Rollback at any point: `bin/agent-new rollback`.
 
 The key is always **moved**, never generated: the same key, so the agent's

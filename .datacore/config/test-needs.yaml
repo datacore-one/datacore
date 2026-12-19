@@ -523,8 +523,8 @@ tests:
     only: [test_agent_does_not_bulk_archive_github_mail]
     needs: [agent]
     why: a real agent session (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
-  - test: .datacore/modules/nightshift/tests/test_promise_MEM_40_reminder_open_until_confirmed.py
-    only: [test_agent_that_only_checked_does_not_close_the_reminder]
+  - test: .datacore/modules/nightshift/tests/test_promise_MEM_40_reminder_open_until_confirmed_live.py
+    only: [test_agent_check_without_confirmation_preserves_the_reminder]
     needs: [agent]
     why: a real agent session (DATACORE_AGENT_EVALS=1); it fails rather than skip without one, by design
   # Production checks in module suites that read other hosts. Run from a module
