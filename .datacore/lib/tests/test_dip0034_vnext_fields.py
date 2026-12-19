@@ -53,7 +53,7 @@ def test_reserved_envelope_fields_reappend_and_command_isolation(tmp_path: Path)
     ev2 = {
         "id": "ev-vnext-2",
         "writer": writer,
-        "principal_id": "alt-principal",
+        "principal_id": "miles",
         "instance_id": "miles-k3s-pod-99",
         "n": 2,
         "prev": L.sha(first_line),

@@ -368,13 +368,13 @@ def _resolve_forest(
     return desired, moved_ids
 
 
-def _reconstruct_order(
+def _build_children_map(
     order: list[str],
     desired: dict[str, str | None],
     moved_ids: set[str],
     stars_of: dict[str, int],
-) -> list[str]:
-    """Preorder DFS over the resolved parent forest, preserving sibling order."""
+) -> dict[str | None, list[str]]:
+    """Group surviving nodes under their resolved parent, preserving sibling order."""
     children: dict[str | None, list[str]] = {None: []}
     for nid in order:
         children[nid] = []
@@ -384,20 +384,31 @@ def _reconstruct_order(
     for nid in order:
         if nid in moved_ids:
             children[desired.get(nid)].append(nid)
-    # Roots with higher star counts must precede lower-level roots so Org parsing
-    # does not nest a higher-level root under a preceding lower-level root.
-    if len(children[None]) > 1:
-        children[None].sort(key=lambda nid: -stars_of.get(nid, 1))
+    # Deeper-starred siblings must precede shallower ones so Org parsing never
+    # nests a higher-star sibling under an earlier lower-star sibling.
+    for sibs in children.values():
+        if len(sibs) > 1:
+            sibs.sort(key=lambda nid: -stars_of.get(nid, 1))
+    return children
+
+
+def _reconstruct_order(
+    order: list[str],
+    desired: dict[str, str | None],
+    moved_ids: set[str],
+    stars_of: dict[str, int],
+) -> list[str]:
+    """Preorder DFS over the resolved parent forest, preserving sibling order."""
+    children = _build_children_map(order, desired, moved_ids, stars_of)
     out: list[str] = []
     visited: set[str] = set()
 
     def _visit(parent: str | None) -> None:
         for child in children[parent]:
-            if child in visited:
-                continue
-            visited.add(child)
-            out.append(child)
-            _visit(child)
+            if child not in visited:
+                visited.add(child)
+                out.append(child)
+                _visit(child)
 
     _visit(None)
     for nid in order:
