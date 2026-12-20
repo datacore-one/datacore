@@ -92,7 +92,7 @@
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-${DATACORE_ROOT:-$HOME/Data}}\"/.datacore/lib/datacore_sync.py sync --quiet",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-${DATACORE_ROOT:-$HOME/Data}}\"/.datacore/lib/gitsync.py run --root "${CLAUDE_PROJECT_DIR:-${DATACORE_ROOT:-$HOME/Data}}" --person >/dev/null 2>&1 || true",
             "timeout": 30
           }
         ]

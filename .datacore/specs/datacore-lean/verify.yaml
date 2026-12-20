@@ -19,7 +19,7 @@ models:
   - model: DatacoreSpec/Dates.lean
     covers: [.datacore/lib/date_utils.py, .datacore/lib/org_date_hook.py, .datacore/lib/org_date_validator.py, .datacore/lib/validate_org_dates.py, .datacore/lib/decay_and_review.py]
   - model: DatacoreSpec/NightshiftGates.lean
-    covers: [.datacore/lib/cadence_liveness.py, .datacore/lib/jobs/recurrence.py, .datacore/lib/jobs/awake.py, .datacore/lib/ai_task_gate.py, .datacore/lib/workflow_executor.py, .datacore/lib/delegation_requirements.py]
+    covers: [.datacore/lib/cadence_liveness.py, .datacore/lib/jobs/awake.py, .datacore/lib/ai_task_gate.py, .datacore/lib/workflow_executor.py, .datacore/lib/delegation_requirements.py]
   - model: DatacoreSpec/NightshiftLifecycle.lean
     covers: []
   - model: DatacoreSpec/Projector.lean
@@ -33,10 +33,11 @@ models:
   - model: DatacoreSpec/GitFleet.lean
     covers: [.datacore/lib/git_relay.py, .datacore/lib/git_branch_hygiene.py, .datacore/lib/cron_install.py, .datacore/lib/visitor_join.py, .datacore/lib/actor_identity.py]
   - model: DatacoreSpec/Reconcile.lean
-    covers: [.datacore/lib/gh_reconcile.py, .datacore/lib/sync/conflict.py]
+    covers: [.datacore/lib/gh_reconcile.py]
   - model: DatacoreSpec/Detectors.lean
     covers: [.datacore/lib/detectors/actor_presence.py, .datacore/lib/detectors/seq_gap.py, .datacore/lib/detectors/id_churn.py, .datacore/lib/reliability_scoreboard.py, .datacore/lib/today_registry.py]
   - model: DatacoreSpec/Knowledge.lean
     covers: [.datacore/lib/context_merge.py, .datacore/lib/prune_learning_buffer.py, .datacore/lib/agent_stream_store.py, .datacore/lib/rotate_learning_backup.py]
   - model: DatacoreSpec/Research.lean
-    covers: [.datacore/modules/research/lib/research_orchestrator.py, .datacore/modules/research/lib/research_router.py, .datacore/modules/research/lib/migrate_research_props.py]
+    # Research module extracted to standalone datacore-one/datacore-research in v3.0 PR #576.
+    covers: []
