@@ -113,17 +113,17 @@ You are the **auditor and maintainer**. You:
 
 ## Execution
 
-Use the Python implementation in `.datacore/lib/structural_integrity.py`:
+Use the Python implementation in `.datacore/modules/dev/lib/structural_integrity.py`:
 
 ```bash
 # Quick check (all spaces)
-python3 .datacore/lib/structural_integrity.py --quick
+python3 .datacore/modules/dev/lib/structural_integrity.py --quick
 
 # Full check (single space)
-python3 .datacore/lib/structural_integrity.py 0-personal
+python3 .datacore/modules/dev/lib/structural_integrity.py 0-personal
 
 # Full check (all spaces)
-python3 .datacore/lib/structural_integrity.py
+python3 .datacore/modules/dev/lib/structural_integrity.py
 ```
 
 **Programmatic usage:**

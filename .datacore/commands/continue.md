@@ -75,9 +75,9 @@ they are phantom tools. Until they are wired into the datacore MCP server, acces
 
 2. **CLI adapter** (for specific operations):
    ```bash
-   python3 .datacore/lib/org_workspace_adapter.py list --file [path] --tags continuation --states TODO
-   python3 .datacore/lib/org_workspace_adapter.py agenda --file [path] --days 7
-   python3 .datacore/lib/org_workspace_adapter.py ensure-ids --file [path]
+   python3 .datacore/modules/gtd/lib/org_workspace_adapter.py list --file [path] --tags continuation --states TODO
+   python3 .datacore/modules/gtd/lib/org_workspace_adapter.py agenda --file [path] --days 7
+   python3 .datacore/modules/gtd/lib/org_workspace_adapter.py ensure-ids --file [path]
    ```
 
 **Why not grep?** Grep fails silently on glob mismatches, can't parse properties/tags/state,
@@ -149,7 +149,7 @@ Analyzing current session...
 0. **Archive the session — FIRST, before anything else:**
 
    ```bash
-   python3 ~/Data/.datacore/lib/session_archive.py --json
+   python3 ~/Data/.datacore/modules/gtd/lib/session_archive.py --json
    ```
 
    Copies this session's transcript and every subagent transcript into
@@ -305,7 +305,7 @@ python3 ~/Data/.datacore/lib/focus_mode.py detect
 2. Find the contributor's `## @{contributor}` section
 3. Extract the `**Continuation:**` block
 4. Present continuation context to the user
-5. Also run `.datacore/venv/bin/python .datacore/lib/continuation_tasks.py --json` and keep the parent space's tasks assigned to the contributor (ledger first, then inbox — see below)
+5. Also run `.datacore/venv/bin/python .datacore/modules/gtd/lib/continuation_tasks.py --json` and keep the parent space's tasks assigned to the contributor (ledger first, then inbox — see below)
 
 **If `mode: full` or `mode: none`:**
 - Proceed as normal (current behavior — scan personal org files)
@@ -322,7 +322,7 @@ Scanning for continuation tasks...
 **Search the ledger first, then the inbox files — one command, NEVER grep raw org files:**
 
 ```bash
-.datacore/venv/bin/python .datacore/lib/continuation_tasks.py [search_term] --json
+.datacore/venv/bin/python .datacore/modules/gtd/lib/continuation_tasks.py [search_term] --json
 ```
 
 Tasks live in each space's ledger (DIP-0046). `org/next_actions.org` is only its

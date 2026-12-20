@@ -177,11 +177,11 @@ python3 ~/Data/.datacore/lib/focus_mode.py detect
 **After context recovery**, start the run's checklist with the Datacore step tracker. It writes one `- [ ]` line per spec step into today's personal journal, so it works in every harness (Claude Code with or without its task tools, any MCP client, Hermes/OpenClaw agents, unattended runs):
 
 ```bash
-python3 .datacore/lib/command_steps.py resume wrap-up    # an unfinished wrap-up from earlier today? continue it
-python3 .datacore/lib/command_steps.py start wrap-up     # otherwise: one "- [ ]" per "### N." step below
-python3 .datacore/lib/command_steps.py tick <run_id> 3   # the moment step 3 completes
-python3 .datacore/lib/command_steps.py tick <run_id> 1 --note "not-answered"   # the §12 status, when not "run ✓"
-python3 .datacore/lib/command_steps.py status <run_id>   # done / pending, plus the 12 `checklist` rows
+python3 .datacore/modules/gtd/lib/command_steps.py resume wrap-up    # an unfinished wrap-up from earlier today? continue it
+python3 .datacore/modules/gtd/lib/command_steps.py start wrap-up     # otherwise: one "- [ ]" per "### N." step below
+python3 .datacore/modules/gtd/lib/command_steps.py tick <run_id> 3   # the moment step 3 completes
+python3 .datacore/modules/gtd/lib/command_steps.py tick <run_id> 1 --note "not-answered"   # the §12 status, when not "run ✓"
+python3 .datacore/modules/gtd/lib/command_steps.py status <run_id>   # done / pending, plus the 12 `checklist` rows
 ```
 
 (Over MCP: `datacore_command_steps` with `op: resume | start | tick | status`.) Keep the `run_id` from `start`. **Optional mirror:** if your harness has a checklist tool (Claude Code's TaskCreate/TaskUpdate), you may mirror the 12 steps there for the on-screen view; the journal checklist stays the record, and a mirror never replaces a `tick`.
@@ -361,7 +361,7 @@ anything else — nothing downstream depends on it.
 ### 2. Preflight — one call, not two hundred
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py preflight
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py preflight
 ```
 
 Returns one JSON object. **Read it once and carry it through the whole run** — every field below feeds a later step, and re-deriving any of it with ad-hoc `ps`/`git`/`ls` calls is the thing this replaces.
@@ -382,7 +382,7 @@ Returns one JSON object. **Read it once and carry it through the whole run** —
 
 > **Always call the mechanics with an absolute path.** The Bash working directory
 > persists across tool calls, so any earlier `cd <space> && git …` leaves the
-> shell there and a later `python3 .datacore/lib/wrap_up_mechanics.py` resolves
+> shell there and a later `python3 .datacore/modules/gtd/lib/wrap_up_mechanics.py` resolves
 > against `<space>/.datacore/lib/` and dies with `No such file or directory`.
 > This happened twice inside a single run on 2026-08-17. Use
 > `python3 ~/Data/.datacore/lib/…` in every step, and prefer `git -C <path>`
@@ -792,7 +792,7 @@ earlier `0-personal/content/podcasts/queue/done/*-topics.json`. Winston builds t
 **Get the counters from the archive, not from memory:**
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py meta
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py meta
 ```
 
 Returns `turns`, `user_turns`, `tool_calls`, `tool_breakdown`, `agents_spawned`, `output_tokens`, `subagent_output_tokens`, `billable_tokens`, `files_modified`, `spaces_touched` — computed from this session's archived transcript.
@@ -885,7 +885,7 @@ If found, add a TODO to inbox.org tagged `:datacore:dip:` with the gap descripti
 ### 8. Finalize — push, and index the journal
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py finalize
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py finalize
 ```
 
 **Session-scoped by default.** It commits and pushes ONLY the files this session
@@ -942,10 +942,10 @@ locally; `/tomorrow` retries.
 **Then index the session to the knowledge database (DIP-0004):**
 
 ```bash
-python3 ~/Data/.datacore/lib/journal_parser.py --sync --space personal
+python3 ~/Data/.datacore/modules/datacortex/lib/journal_parser.py --sync --space personal
 ```
 
-> This was §11. Its command read `~/.datacore/lib/journal_parser.py` — a path
+> This was §11. Its command read `~/.datacore/modules/datacortex/lib/journal_parser.py` — a path
 > that does not exist; the file lives under `~/Data/.datacore/lib/`. Paired
 > with its own "if index fails, warn and continue", the step could not have
 > worked and was built not to say so. Corrected above. If it fails now, report
@@ -955,7 +955,7 @@ python3 ~/Data/.datacore/lib/journal_parser.py --sync --space personal
 **Then remove this session's own worktrees (§8b):**
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py worktrees            # --dry-run to preview
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py worktrees            # --dry-run to preview
 ```
 
 A worktree is this session's when its path carries the session id (scratch
@@ -974,7 +974,7 @@ after `finalize`, so the session's own commits are pushed first.
 ### 9. Audit — asserted, not eyeballed
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py audit
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py audit
 ```
 
 Returns `checks[]`, `passed`, `total`, `failed[]`. It asserts, against the filesystem and git, that:
@@ -1006,7 +1006,7 @@ Each check has `status`: `pass`, `fail`, or `n/a` (cannot be judged in this harn
 Every model reinterpreted this template when asked to re-type it. Across 168
 archived reports, Opus 5 used this banner-and-rules form 62 times and dropped the
 section rules 77 times. Opus 5.5 switched to markdown headings. Fable kept it every
-time. The shape now comes from code, `.datacore/lib/wrap_up_report.py`, and is
+time. The shape now comes from code, `.datacore/modules/gtd/lib/wrap_up_report.py`, and is
 identical in Claude Code, Codex, Cursor and any other harness that can run Python.
 
 1. **As you work through steps 1-9**, keep brief notes (e.g. "Continuation: 1 task
@@ -1027,7 +1027,7 @@ identical in Claude Code, Codex, Cursor and any other harness that can run Pytho
 
 3. **Render it, and persist it in the same call:**
    ```bash
-   python3 ~/Data/.datacore/lib/wrap_up_mechanics.py report --input <file>.json --journal
+   python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py report --input <file>.json --journal
    ```
    A missing required field is a refusal (exit 2, fields named). Fill it and re-run;
    never hand-write a thinner report instead. Missing mechanics data renders as
@@ -1204,7 +1204,7 @@ Run this command to read the current session's transcript and produce
 exact counts (no estimation, no vibes):
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py meta
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py meta
 ```
 
 The output gives you `output_tokens`, `subagent_output_tokens` and
@@ -1518,13 +1518,13 @@ vouch for it.
 **The audit rows are rendered, not typed.** They are the `checklist` array in the §10 narrative JSON, and `report --journal` writes them. Then run the final audit, which works in every harness:
 
 ```bash
-python3 ~/Data/.datacore/lib/wrap_up_mechanics.py audit --final
+python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py audit --final
 ```
 
 It asserts that the rendered report (by its marker) and the three required sections are in today's journal. In Claude Code the hook below enforces the same thing. Codex, Cursor and other harnesses have no PreToolUse hook, so there `audit --final` IS the gate. Report its `failed[]` verbatim. When it passes, `command_steps.py tick <run_id> 12`; `status <run_id>` must then say `"complete": true`.
 
 **Hook behavior (Claude Code only):**
-- File: `~/Data/.datacore/lib/hooks/wrap_up_checklist_check.py`
+- File: `~/Data/.datacore/modules/gtd/lib/hooks/wrap_up_checklist_check.py`
 - Trigger: PreToolUse on `mcp__plur__plur_session_end`
 - Required journal sections: `Wrap-up Checklist Audit`, `Token Cost`, `Session Meta-Analysis`
 - If any missing → `{"decision": "block", "reason": "..."}` returned on stdout

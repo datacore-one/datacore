@@ -134,8 +134,8 @@ through this workflow is one run, recorded in today's personal journal so an una
 or interrupted pass stays visible:
 
 ```bash
-python3 .datacore/lib/command_steps.py start ai-task-executor --file .datacore/agents/ai-task-executor.md
-python3 .datacore/lib/command_steps.py tick <run_id> 4 --note "3 tasks executed, 1 failed"
+python3 .datacore/modules/gtd/lib/command_steps.py start ai-task-executor --file .datacore/agents/ai-task-executor.md
+python3 .datacore/modules/gtd/lib/command_steps.py tick <run_id> 4 --note "3 tasks executed, 1 failed"
 ```
 
 Start the run after Step 1 finds at least one task (tick 1 right away); a pass that finds

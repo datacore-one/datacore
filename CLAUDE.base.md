@@ -188,9 +188,9 @@ is the user's action: flag what needs rotating, do not rotate it.
 
 ```bash
 # CLI adapter (12 commands):
-python3 .datacore/lib/org_workspace_adapter.py list --file [path] --tags continuation --states TODO
-python3 .datacore/lib/org_workspace_adapter.py agenda --file [path] --days 7
-python3 .datacore/lib/org_workspace_adapter.py ensure-ids --file [path]
+python3 .datacore/modules/gtd/lib/org_workspace_adapter.py list --file [path] --tags continuation --states TODO
+python3 .datacore/modules/gtd/lib/org_workspace_adapter.py agenda --file [path] --days 7
+python3 .datacore/modules/gtd/lib/org_workspace_adapter.py ensure-ids --file [path]
 ```
 
 ```python

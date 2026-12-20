@@ -251,7 +251,7 @@ state — the prose form alone cannot carry that signal.
 - The Standup block lives **between** the contributor narrative sections and
   the `## Session Metadata` block.
 
-This block is the input for `python3 .datacore/lib/standup_sync.py carryover`,
+This block is the input for `python3 .datacore/modules/meetings/lib/standup_sync.py carryover`,
 which reads `<!-- :ID: ... -->` comments to cross-reference org-mode state and
 detects unchecked `#### Today` items as carry-over candidates.
 

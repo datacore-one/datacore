@@ -556,7 +556,7 @@ Issues found: [count]
 
 Optionally use the validation script for consistent results:
 ```bash
-python3 .datacore/lib/validate_module.py <module-path>
+python3 .datacore/modules/dev/lib/validate_module.py <module-path>
 ```
 
 This tool automates all validation checks and provides formatted output.
@@ -660,8 +660,8 @@ egress, and missed `x_poster`, a second live X-posting path that had been
 publishing unattested.
 
 ```bash
-python3 .datacore/lib/egress_scan.py            # report-only, all modules
-python3 .datacore/lib/egress_scan.py --enforce  # non-zero if an opted-in module drifted
+python3 .datacore/modules/dev/lib/egress_scan.py            # report-only, all modules
+python3 .datacore/modules/dev/lib/egress_scan.py --enforce  # non-zero if an opted-in module drifted
 ```
 
 Read `EGRESS SCAN` output as four distinct populations, and do not merge them:
@@ -730,7 +730,7 @@ confirmation, module by module.
 - [ ] Every listed function carries `@attests(...)` in code
 - [ ] Outbound calls that are reads, inference, or operator notifications are listed under `exempt:` **with a reason** — never left undeclared
 - [ ] The module imports `from datacore.ledger import attest, attests` and does **not** hand-roll `sys.path.insert` to find the core
-- [ ] `python3 .datacore/lib/egress_scan.py --enforce` passes
+- [ ] `python3 .datacore/modules/dev/lib/egress_scan.py --enforce` passes
 
 Why this is a required item and not a nicety: a missing attestation has no
 symptom. There is no error, no gap, and no anomaly — an unrecorded post is
@@ -812,8 +812,8 @@ replaced, service senders included.**
 ### Before any module is made public
 
 ```bash
-python3 .datacore/lib/module_publish_scrub.py <module>            # dry run: review the mapping
-python3 .datacore/lib/module_publish_scrub.py <module> --apply
+python3 .datacore/modules/dev/lib/module_publish_scrub.py <module>            # dry run: review the mapping
+python3 .datacore/modules/dev/lib/module_publish_scrub.py <module> --apply
 ```
 
 It rewrites **tracked files only** — which is what publishes. Scanning the

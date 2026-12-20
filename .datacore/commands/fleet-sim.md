@@ -31,7 +31,7 @@ down for hours mid-job, repeated reboots, out of memory mid-task (the process,
 and the whole run), a full disk, clock skew, GitHub unreachable, a rotated
 credential on one machine, a second writer in the overnight host's checkout,
 a slow and a rate-limited model. Run it as
-`python3 .datacore/lib/fleet_week_sim.py docker --days 7 --harsh --min-interval 7200`
+`python3 .datacore/modules/dev/lib/fleet_week_sim.py docker --days 7 --harsh --min-interval 7200`
 (about two hours). The report opens with what the owner would have had each
 night: was the delegated task completed, did the briefing and its audio go out.
 
@@ -48,11 +48,11 @@ Not scheduled. The owner decides a cadence later; run it by hand.
 2. **Run.** From the install root, in the background (it takes 50–75 min for 7 nights):
 
    ```bash
-   python3 .datacore/lib/fleet_week_sim.py docker --days N
+   python3 .datacore/modules/dev/lib/fleet_week_sim.py docker --days N
    ```
 
    `N` is the argument, default 7. For `selftest`:
-   `python3 .datacore/lib/fleet_week_sim.py docker --selftest` (no report, no compare).
+   `python3 .datacore/modules/dev/lib/fleet_week_sim.py docker --selftest` (no report, no compare).
 
 3. **Where the output lands.** Without `--out`, every run gets its own folder:
    `~/.datacore/state/fleet-sim/<YYYY-MM-DD>-<N>d/` (a `-2`, `-3` suffix for a
@@ -70,7 +70,7 @@ Not scheduled. The owner decides a cadence later; run it by hand.
    changed. To compare two chosen runs:
 
    ```bash
-   python3 .datacore/lib/fleet_week_sim.py compare <run-folder> [--prev <earlier-run-folder>]
+   python3 .datacore/modules/dev/lib/fleet_week_sim.py compare <run-folder> [--prev <earlier-run-folder>]
    ```
 
 5. **Report back** in plain language: counts per class against the previous

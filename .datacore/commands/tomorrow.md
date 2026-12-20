@@ -101,9 +101,9 @@ there to answer. In this mode:
 **Before doing anything else**, start the run's checklist with the Datacore step tracker. This prevents step skipping in end-of-day processing, and it works in every harness because the checklist lives in today's personal journal:
 
 ```bash
-python3 .datacore/lib/command_steps.py resume tomorrow    # an unfinished run from earlier? continue it
-python3 .datacore/lib/command_steps.py start tomorrow     # otherwise: one "- [ ]" per "### N." step below
-python3 .datacore/lib/command_steps.py tick <run_id> 4b   # the moment a step completes (--note "reason" if it did not run)
+python3 .datacore/modules/gtd/lib/command_steps.py resume tomorrow    # an unfinished run from earlier? continue it
+python3 .datacore/modules/gtd/lib/command_steps.py start tomorrow     # otherwise: one "- [ ]" per "### N." step below
+python3 .datacore/modules/gtd/lib/command_steps.py tick <run_id> 4b   # the moment a step completes (--note "reason" if it did not run)
 ```
 
 (Over MCP: `datacore_command_steps` with `op: resume | start | tick | status`.) **Optional mirror:** if your harness has a checklist tool (Claude Code's TaskCreate/TaskUpdate), you may mirror the steps there; the journal checklist stays the record.
@@ -747,8 +747,8 @@ Winston's 05:30 UTC research run builds them (`cos_research.sh`, Stage 1b).
 **Before the closing message, archive the session:**
 
 ```bash
-python3 ~/Data/.datacore/lib/session_archive.py --json
-python3 ~/Data/.datacore/lib/session_learning_sweep.py --status | tail -2
+python3 ~/Data/.datacore/modules/gtd/lib/session_archive.py --json
+python3 ~/Data/.datacore/modules/datacortex/lib/session_learning_sweep.py --status | tail -2
 ```
 
 Outside Claude Code the archive returns `status: not-applicable` (no Claude transcript exists): report it as not applicable, not as a failure.

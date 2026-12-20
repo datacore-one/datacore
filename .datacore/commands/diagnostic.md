@@ -433,7 +433,7 @@ Database Status: [OPTIMAL / MAINTENANCE REQUIRED / CRITICAL]
 
 **If issues detected:**
 - Stale DB: "Knowledge database needs sync. Run: python ~/.datacore/lib/datacore_sync.py sync"
-- High unresolved: "Many unresolved links. Run: python ~/.datacore/lib/zettel_processor.py --create-stubs"
+- High unresolved: "Many unresolved links. Run: python ~/.datacore/modules/datacortex/lib/zettel_processor.py --create-stubs"
 - Failed writes: "Write-back failures detected. Check pending_writes table."
 
 ### 11. External Sync Health (DIP-0010)

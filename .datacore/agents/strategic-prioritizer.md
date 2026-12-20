@@ -45,7 +45,7 @@ Engrams encode learned behavioral patterns that improve task quality.
 ## Behavior
 
 1. Receive task title, description, and tags
-2. Load **all four priority layers** via `.datacore/lib/priority_score.py`
+2. Load **all four priority layers** via `.datacore/modules/gtd/lib/priority_score.py`
 3. Score content (title/tags) and container (space directory) separately
 4. Apply tag bonuses
 5. Apply multi-parent bonus if applicable

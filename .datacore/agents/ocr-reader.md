@@ -27,7 +27,7 @@ tools:
 | Who calls me? | `file-reader`, `pdf-extractor` |
 | What do I return? | Extracted text as plain string + metadata |
 | My model? | haiku (fast extraction) |
-| MCP server? | `ocr` (python3 .datacore/lib/ocr-server/server.py) |
+| MCP server? | `ocr` (python3 .datacore/modules/research/lib/ocr-server/server.py) |
 
 ### Related Agents
 

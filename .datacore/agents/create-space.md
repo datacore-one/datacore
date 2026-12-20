@@ -406,8 +406,8 @@ DROP is a success. The expensive outcome is re-deriving the same no three times.
 Bi-weekly, not weekly — most weeks produce nothing worth a decision, and a
 review that usually has no input stops being attended.
 
-    python3 .datacore/lib/idea_promote.py          # awaiting a verdict
-    python3 .datacore/lib/idea_promote.py --due    # WATCH items due
+    python3 .datacore/modules/gtd/lib/idea_promote.py          # awaiting a verdict
+    python3 .datacore/modules/gtd/lib/idea_promote.py --due    # WATCH items due
 
 ## Inbox — awaiting a verdict
 
