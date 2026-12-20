@@ -246,10 +246,10 @@ Then rebuild: `python .datacore/lib/context_merge.py rebuild --path .`
 
 ```bash
 # Initialize knowledge database
-python .datacore/lib/zettel_db.py init-all
+python .datacore/modules/datacortex/lib/zettel_db.py init-all
 
 # Process existing notes (if any)
-python .datacore/lib/zettel_processor.py --full-process
+python .datacore/modules/datacortex/lib/zettel_processor.py --full-process
 ```
 
 ### Step 7: Install Pre-commit Hook
@@ -502,7 +502,7 @@ git pull origin main
 python .datacore/lib/context_merge.py rebuild --path .
 
 # Reinitialize databases if schema changed
-python .datacore/lib/zettel_db.py init-all
+python .datacore/modules/datacortex/lib/zettel_db.py init-all
 ```
 
 ## Troubleshooting
@@ -533,7 +533,7 @@ or random. Different clients may use different configuration locations. See the
 ```bash
 # Reinitialize databases
 rm .datacore/knowledge.db
-python .datacore/lib/zettel_db.py init-all
+python .datacore/modules/datacortex/lib/zettel_db.py init-all
 ```
 
 ### Sync issues

@@ -35,8 +35,8 @@ from, and never deletions), then push.
 
 ```bash
 git -C ~/Data/<space> branch --no-merged origin/main --list 'nightshift/run-*'
-python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data
-python3 ~/Data/.datacore/lib/nightshift_recover_stranded.py ~/Data --execute
+python3 ~/Data/.datacore/modules/nightshift/lib/nightshift_recover_stranded.py ~/Data
+python3 ~/Data/.datacore/modules/nightshift/lib/nightshift_recover_stranded.py ~/Data --execute
 python3 ~/Data/.datacore/lib/gitsync.py check ~/Data
 ```
 
