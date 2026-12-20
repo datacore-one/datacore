@@ -564,3 +564,39 @@ def test_who_created_a_task_cannot_be_changed_later(tmp_path):
     state, problems = L.state_of(tmp_path)
     assert state[t]["author"] == "gregor"
     assert any("author cannot be set" in p for p in problems)
+
+
+def test_commit_own_skips_gitignored_nightshift_view(tmp_path):
+    """Spaces whose .gitignore excludes org/nightshift.org must still sync their ledger and logs."""
+    L.git(tmp_path, "init", "-q")
+    L.git(tmp_path, "config", "user.email", "t@example.invalid")
+    L.git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / ".gitignore").write_text("org/nightshift.org\n", encoding="utf-8")
+    L.git(tmp_path, "add", ".gitignore")
+    L.git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "org").mkdir()
+    (tmp_path / "org" / "nightshift.org").write_text("# Generated from the ledger\n", encoding="utf-8")
+    L.Log(tmp_path, "nightshift@dayshift").write("run.started", {"job": "overnight"})
+    res = L.commit_own(tmp_path, "nightshift@dayshift")
+    assert res["refused"] == []
+    committed = L.git(tmp_path, "ls-files").stdout.splitlines()
+    assert "org/nightshift.org" not in committed
+    assert any(p.startswith("log/nightshift@dayshift/") for p in committed)
+
+
+def test_commit_own_keeps_updating_tracked_even_if_gitignored_nightshift_view(tmp_path):
+    """If org/nightshift.org is already tracked, git add still updates it cleanly."""
+    L.git(tmp_path, "init", "-q")
+    L.git(tmp_path, "config", "user.email", "t@example.invalid")
+    L.git(tmp_path, "config", "user.name", "Test")
+    (tmp_path / "org").mkdir()
+    (tmp_path / "org" / "nightshift.org").write_text("# Generated from the ledger\nold\n", encoding="utf-8")
+    L.git(tmp_path, "add", "org/nightshift.org")
+    L.git(tmp_path, "commit", "-qm", "track view")
+    (tmp_path / ".gitignore").write_text("org/nightshift.org\n", encoding="utf-8")
+    L.git(tmp_path, "add", ".gitignore")
+    L.git(tmp_path, "commit", "-qm", "ignore view later")
+    (tmp_path / "org" / "nightshift.org").write_text("# Generated from the ledger\nnew\n", encoding="utf-8")
+    res = L.commit_own(tmp_path, "nightshift@dayshift")
+    assert res["refused"] == []
+    assert "new" in L.git(tmp_path, "show", "HEAD:org/nightshift.org").stdout
