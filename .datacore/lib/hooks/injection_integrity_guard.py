@@ -64,6 +64,8 @@ Every failure path exits 0 (allow). A guard that bricks a session on its own
 bug is worse than the leak it prevents. Set DATACORE_SKIP_INJECTION_GUARD=1
 to disable entirely.
 """
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -95,90 +97,129 @@ _NUM = re.compile(r"^[+-]?\d+$")
 _SED_PRINT = re.compile(r"^(?:\d+|\$)(?:,(?:\d+|\$))?p$")
 
 
-def _opts_ok(prog: str, args: list[str]) -> tuple[bool, list[str]]:
-    """Consume the options `prog` may take; return (ok, the remaining operands)."""
+_HEAD_TAIL_OPT = re.compile(r"^(?:-[nc][+-]?\d+|-\d+)$")
+_GREP_OPT = re.compile(r"^(?:-[ABCm]\d+|-[nicvwxFEoHhl]+)$")
+_SIMPLE_FLAG_PATS = {
+    "cat": re.compile(r"^-[nbsAvetE]+$"),
+    "wc": re.compile(r"^-[lwcm]+$"),
+    "less": re.compile(r"^-[NRS]+$"),
+}
+
+
+def _opts_sed(args: list[str]) -> tuple[bool, list[str]]:
+    rest: list[str] = []
+    sed_script = False
+    for i, a in enumerate(args):
+        if a == "-n":
+            continue
+        if a.startswith("-"):
+            return False, []
+        if not sed_script:
+            if not _SED_PRINT.match(a) or "-n" not in args[:i]:
+                return False, []
+            sed_script = True
+            continue
+        rest.append(a)
+    return (True, rest) if sed_script else (False, [])
+
+
+def _opts_head_tail(args: list[str]) -> tuple[bool, list[str]]:
     rest: list[str] = []
     i = 0
-    need_pattern = prog == "grep"
-    sed_script = False
     while i < len(args):
         a = args[i]
-        if prog == "sed":
-            if a == "-n":
-                i += 1
-                continue
-            if a.startswith("-"):
+        if a in ("-n", "-c"):
+            if i + 1 >= len(args) or not _NUM.match(args[i + 1]):
                 return False, []
-            if not sed_script:
-                if not _SED_PRINT.match(a) or "-n" not in args[:i]:
-                    return False, []
-                sed_script = True
-                i += 1
-                continue
-        elif prog in ("head", "tail"):
-            if a in ("-n", "-c"):
-                if i + 1 >= len(args) or not _NUM.match(args[i + 1]):
-                    return False, []
-                i += 2
-                continue
-            if re.match(r"^-[nc][+-]?\d+$", a) or re.match(r"^-\d+$", a):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False, []
-        elif prog == "grep":
-            if a in ("-A", "-B", "-C", "-m"):
-                if i + 1 >= len(args) or not args[i + 1].isdigit():
-                    return False, []
-                i += 2
-                continue
-            if re.match(r"^-[ABCm]\d+$", a) or re.match(r"^-[nicvwxFEoHhl]+$", a):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False, []
-            if need_pattern:
-                need_pattern = False
-                i += 1
-                continue
-        elif prog == "cat":
-            if re.match(r"^-[nbsAvetE]+$", a):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False, []
-        elif prog == "wc":
-            if re.match(r"^-[lwcm]+$", a):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False, []
-        elif prog == "less":
-            if re.match(r"^-[NRS]+$", a):
-                i += 1
-                continue
-            if a.startswith("-"):
-                return False, []
+            i += 2
+            continue
+        if _HEAD_TAIL_OPT.match(a):
+            i += 1
+            continue
+        if a.startswith("-"):
+            return False, []
         rest.append(a)
         i += 1
-    if need_pattern or (prog == "sed" and not sed_script):
-        return False, []
     return True, rest
+
+
+def _opts_grep(args: list[str]) -> tuple[bool, list[str]]:
+    rest: list[str] = []
+    i = 0
+    need_pattern = True
+    while i < len(args):
+        a = args[i]
+        if a in ("-A", "-B", "-C", "-m"):
+            if i + 1 >= len(args) or not args[i + 1].isdigit():
+                return False, []
+            i += 2
+            continue
+        if _GREP_OPT.match(a):
+            i += 1
+            continue
+        if a.startswith("-"):
+            return False, []
+        if need_pattern:
+            need_pattern = False
+        else:
+            rest.append(a)
+        i += 1
+    return (False, []) if need_pattern else (True, rest)
+
+
+def _opts_flags(args: list[str], flag_pat: re.Pattern) -> tuple[bool, list[str]]:
+    rest: list[str] = []
+    for a in args:
+        if flag_pat.match(a):
+            continue
+        if a.startswith("-"):
+            return False, []
+        rest.append(a)
+    return True, rest
+
+
+_OPT_PARSERS = {
+    "sed": _opts_sed,
+    "head": _opts_head_tail,
+    "tail": _opts_head_tail,
+    "grep": _opts_grep,
+}
+
+
+def _opts_ok(prog: str, args: list[str]) -> tuple[bool, list[str]]:
+    """Consume the options `prog` may take; return (ok, the remaining operands)."""
+    parser = _OPT_PARSERS.get(prog)
+    if parser is not None:
+        return parser(args)
+    flag_pat = _SIMPLE_FLAG_PATS.get(prog)
+    if flag_pat is not None:
+        return _opts_flags(args, flag_pat)
+    return True, list(args)
 
 
 READ_ONLY_PROGS = ("cat", "head", "tail", "sed", "grep", "wc", "less")
 
 
-def bash_reads_only(command: str, spill: str) -> bool:
-    """True iff `command` is one read-only program whose only file operand is
-    the spill file. Anything unparseable is False (denied)."""
-    if not isinstance(command, str) or not spill or any(c in _SHELL_META for c in command):
-        return False
+def _split_plain_command(command: str) -> list[str] | None:
+    """Split a single plain read-only command with no shell metacharacters."""
+    if not isinstance(command, str) or _SHELL_META.intersection(command):
+        return None
     try:
         argv = shlex.split(command)
     except ValueError:
-        return False
+        return None
     if not argv or argv[0] not in READ_ONLY_PROGS:
+        return None
+    return argv
+
+
+def bash_reads_only(command: str, spill: str) -> bool:
+    """True iff `command` is one read-only program whose only file operand is
+    the spill file. Anything unparseable is False (denied)."""
+    if not spill:
+        return False
+    argv = _split_plain_command(command)
+    if not argv:
         return False
     ok, operands = _opts_ok(argv[0], argv[1:])
     if not ok or len(operands) != 1:
@@ -220,6 +261,48 @@ def mark(data: dict) -> None:
             return
 
 
+def _deny_payload(st: dict, p: Path) -> dict:
+    """Build the PreToolUse deny response while the memory gate is armed."""
+    path = st.get("path", "the spilled injection file")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                "MEMORY INJECTION TRUNCATED — you do not have your memory yet.\n\n"
+                f"plur_session_start spilled to:\n  {path}\n\n"
+                "You have read only the pointer, not the payload. Engrams that "
+                "constrain what you may SAY — client names, demo-mode redaction, "
+                "credential handling — live in the middle of that file, not at its "
+                "head or tail. Reading the first and last few KB is how a redaction "
+                "rule gets skipped (2026-09-07).\n\n"
+                "Read the complete file using the Read tool. If it is too large "
+                "for one Read, page through it with offset/limit.\n\n"
+                f"{_long_line_advice(st)}"
+                f"{_unshown_note(st, p)}"
+                f"{_missing_note(st)}"
+                "This gate lifts automatically once every line of that file "
+                "has been shown in full by the Read tool. Until then Bash runs only a "
+                "read-only command on that one file (cat, head, tail, sed -n "
+                "'N,Mp', grep, wc, less), with no pipe, redirection, `;`, `&&` "
+                "or `||`. A Bash read does not lift the gate."
+            ),
+        }
+    }
+
+
+def _tool_allowed_while_armed(data: dict, spill_path: str) -> bool:
+    """True when a tool call is permitted to inspect the spill file."""
+    tool = data.get("tool_name")
+    if tool in READERS:
+        return True
+    if tool == "Bash":
+        ti = data.get("tool_input")
+        cmd = ti.get("command") if isinstance(ti, dict) else None
+        return bash_reads_only(cmd, spill_path)
+    return False
+
+
 def check(data: dict) -> None:
     p = _state(data.get("session_id", ""))
     if not p.exists():
@@ -236,44 +319,9 @@ def check(data: dict) -> None:
         # as `clear` does for a vanished file (FAIL-SAFE above).
         p.unlink(missing_ok=True)
         return
-    tool = data.get("tool_name")
-    if tool in READERS:
+    if _tool_allowed_while_armed(data, st.get("path", "")):
         return
-    path = st.get("path", "the spilled injection file")
-    if tool == "Bash":
-        ti = data.get("tool_input")
-        cmd = ti.get("command") if isinstance(ti, dict) else None
-        if bash_reads_only(cmd, st.get("path", "")):
-            return
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": (
-                        "MEMORY INJECTION TRUNCATED — you do not have your memory yet.\n\n"
-                        f"plur_session_start spilled to:\n  {path}\n\n"
-                        "You have read only the pointer, not the payload. Engrams that "
-                        "constrain what you may SAY — client names, demo-mode redaction, "
-                        "credential handling — live in the middle of that file, not at its "
-                        "head or tail. Reading the first and last few KB is how a redaction "
-                        "rule gets skipped (2026-09-07).\n\n"
-                        "Read the complete file using the Read tool. If it is too large "
-                        "for one Read, page through it with offset/limit.\n\n"
-                        f"{_long_line_advice(st)}"
-                        f"{_unshown_note(st, p)}"
-                        f"{_missing_note(st)}"
-                        "This gate lifts automatically once every line of that file "
-                        "has been shown in full by the Read tool. Until then Bash runs only a "
-                        "read-only command on that one file (cat, head, tail, sed -n "
-                        "'N,Mp', grep, wc, less), with no pipe, redirection, `;`, `&&` "
-                        "or `||`. A Bash read does not lift the gate."
-                    ),
-                }
-            }
-        )
-    )
+    print(json.dumps(_deny_payload(st, p)))
     sys.exit(0)
 
 
@@ -423,18 +471,25 @@ def _runs(ns) -> list:
     return out
 
 
+def _shown_text_ranges(resp: str, lines: list[str], start: int, end: int) -> list:
+    """Ranges of numbered lines in a plain-text Read reply that match `lines`."""
+    hits = set()
+    for row in resp.split("\n"):
+        m = _NUMBERED.match(row)
+        if not m:
+            continue
+        lineno = int(m.group(1))
+        if start <= lineno <= end and m.group(2).rstrip() == lines[lineno - 1].rstrip():
+            hits.add(lineno)
+    return _runs(sorted(hits))
+
+
 def _shown_ranges(resp, lines: list[str], start: int, limit: int) -> list:
     """The ranges of requested lines this reply showed to their end. Only text
     the reply holds counts, never the request (D7)."""
     end = min(start + limit - 1, len(lines))
     if isinstance(resp, str):
-        hits = set()
-        for row in resp.split("\n"):
-            m = _NUMBERED.match(row)
-            if m and start <= int(m.group(1)) <= end and \
-                    m.group(2).rstrip() == lines[int(m.group(1)) - 1].rstrip():
-                hits.add(int(m.group(1)))
-        return _runs(sorted(hits))
+        return _shown_text_ranges(resp, lines, start, end)
     if not (isinstance(resp, dict) and isinstance(resp.get("file"), dict)):
         return []       # {}, {"type": "text"}, a file_unchanged stub: no text shown
     content = resp["file"].get("content")
@@ -455,15 +510,44 @@ _UNIT = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9}
 _NO_ROOM = "more than fits in the context you have left this turn"
 
 
-def _refused(p: Path, st: dict, target: str, ti: dict, err) -> None:
-    """A Read of the spill that the harness refused (PostToolUseFailure)."""
-    if not isinstance(err, str) or ti.get("allow_large") is not True:
-        return
+def _refused_single_line(ti: dict) -> int | None:
+    """Return the 1-based line number of an allow_large single-line Read, or None."""
+    if ti.get("allow_large") is not True:
+        return None
     try:
         n = max(1, int(ti.get("offset") or 1))
         if int(ti.get("limit") or 0) != 1:
-            return
+            return None
     except (TypeError, ValueError):
+        return None
+    return n
+
+
+def _record_unshown(p: Path, st: dict, lines: list[str], n: int, m: re.Match) -> None:
+    """Count a line that exceeds what any Read can return, lifting if complete."""
+    # The harness names the size it refused; a line smaller than that is not it.
+    if len(lines[n - 1].encode("utf-8")) < float(m.group(1)) * _UNIT[m.group(2)]:
+        return
+    ranges = _ranges(st) + [[n, n]]
+    raw_unshown = st.get("unshown")
+    prior = {x for x in raw_unshown if isinstance(x, int)} if isinstance(raw_unshown, list) else set()
+    st.update(covered=ranges, unshown=sorted(prior | {n}))
+    if n not in prior:
+        _told(p).unlink(missing_ok=True)    # a new line: say it (again) once
+    if _covered(ranges, len(lines)):
+        _lift(p, st, "PostToolUseFailure")
+        return
+    if st.get("no_room") == n:
+        st.pop("no_room")
+    atomic_write_json(p, st)
+
+
+def _refused(p: Path, st: dict, target: str, ti: dict, err) -> None:
+    """A Read of the spill that the harness refused (PostToolUseFailure)."""
+    if not isinstance(err, str):
+        return
+    n = _refused_single_line(ti)
+    if n is None:
         return
     try:
         lines = _file_lines(target)
@@ -474,46 +558,73 @@ def _refused(p: Path, st: dict, target: str, ti: dict, err) -> None:
         return
     m = _NO_READ_FITS.match(err)
     if m:
-        # The harness names the size it refused; a line smaller than that is not it.
-        if len(lines[n - 1].encode("utf-8")) < float(m.group(1)) * _UNIT[m.group(2)]:
-            return
-        ranges = _ranges(st) + [[n, n]]
-        prior = st.get("unshown") if isinstance(st.get("unshown"), list) else []
-        prior = {x for x in prior if isinstance(x, int)}
-        st.update(covered=ranges, unshown=sorted(prior | {n}))
-        if n not in prior:
-            _told(p).unlink(missing_ok=True)    # a new line: say it (again) once
-        if _covered(ranges, len(lines)):
-            _lift(p, st, "PostToolUseFailure")
-            return
-        if st.get("no_room") == n:
-            st.pop("no_room")
-        atomic_write_json(p, st)
+        _record_unshown(p, st, lines, n, m)
         return
     if _REFUSAL.match(err) and _NO_ROOM in err:
         st["no_room"] = n
         atomic_write_json(p, st)
 
 
-def clear(data: dict) -> None:
-    p = _state(data.get("session_id", ""))
+def _load_clear_state(p: Path) -> tuple[dict, str] | None:
+    """Load gate state for `clear`, unlinking corrupt or pathless state."""
     if not p.exists():
-        return
+        return None
     try:
         st = json.loads(p.read_text())
     except Exception:
         p.unlink(missing_ok=True)
-        return
+        return None
     target = st.get("path", "")
     if not target:
         p.unlink(missing_ok=True)
-        return
+        return None
+    return st, target
+
+
+def _read_input_for_target(data: dict, target: str) -> dict | None:
+    """Return tool_input iff `data` is a Read event targeting `target`."""
     if data.get("tool_name") != "Read":
-        return
+        return None
     ti = data.get("tool_input")
     if not isinstance(ti, dict) or not isinstance(ti.get("file_path"), str):
-        return
+        return None
     if os.path.realpath(ti["file_path"]) != os.path.realpath(target):
+        return None
+    return ti
+
+
+def _read_window(ti: dict) -> tuple[int, int] | None:
+    """Return (start, limit) for a Read call, or None when invalid."""
+    try:
+        start = max(1, int(ti.get("offset") or 1))
+        limit = int(ti.get("limit") or READ_DEFAULT_LIMIT)
+    except (TypeError, ValueError):
+        return None
+    if limit < 1:
+        return None
+    return start, limit
+
+
+def _apply_shown(p: Path, st: dict, total: int, shown: list) -> None:
+    """Merge newly shown ranges into state, lifting the gate if all lines are covered."""
+    ranges = _ranges(st) + shown
+    if _covered(ranges, total):
+        _lift(p, st, "PostToolUse")
+        return
+    if any(a <= st.get("no_room", 0) <= b for a, b in shown):
+        st.pop("no_room")
+    st["covered"] = ranges
+    atomic_write_json(p, st)
+
+
+def clear(data: dict) -> None:
+    p = _state(data.get("session_id", ""))
+    loaded = _load_clear_state(p)
+    if loaded is None:
+        return
+    st, target = loaded
+    ti = _read_input_for_target(data, target)
+    if ti is None:
         return
     if data.get("hook_event_name") == "PostToolUseFailure":
         _refused(p, st, target, ti, data.get("error"))
@@ -527,22 +638,11 @@ def clear(data: dict) -> None:
         # a guard that bricks a session on its own state is worse (docstring).
         p.unlink(missing_ok=True)
         return
-    try:
-        start = max(1, int(ti.get("offset") or 1))
-        limit = int(ti.get("limit") or READ_DEFAULT_LIMIT)
-    except (TypeError, ValueError):
+    window = _read_window(ti)
+    if window is None:
         return
-    if limit < 1:
-        return
-    shown = _shown_ranges(data.get("tool_response", ""), lines, start, limit)
-    ranges = _ranges(st) + shown
-    if _covered(ranges, len(lines)):
-        _lift(p, st, "PostToolUse")
-        return
-    if any(a <= st.get("no_room", 0) <= b for a, b in shown):
-        st.pop("no_room")
-    st["covered"] = ranges
-    atomic_write_json(p, st)
+    shown = _shown_ranges(data.get("tool_response", ""), lines, *window)
+    _apply_shown(p, st, len(lines), shown)
 
 
 def main() -> None:

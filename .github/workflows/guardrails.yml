@@ -26,6 +26,8 @@ jobs:
           .datacore/lib/context .datacore/lib/cred_broker .datacore/lib/hooks/restricted_hosts
           .datacore/lib/context_merge.py .datacore/lib/credential_access.py .datacore/lib/creds.py
           .datacore/lib/hooks/restricted_hosts_guard.py .datacore/lib/space_catalog.py
+          .datacore/lib/tool_policy.py .datacore/lib/tool_containment.py
+          .datacore/lib/hooks/injection_integrity_guard.py
       - name: Run full core test suite (zero-red gate)
         run: pytest -q .datacore/lib/tests/
       - name: Fresh-install packaging smoke test

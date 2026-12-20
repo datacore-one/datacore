@@ -46,7 +46,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import time
 from pathlib import Path
 
@@ -68,6 +67,10 @@ _NETWORK = {"curl", "wget", "http", "https", "xh", "httpie", "aria2c", "nc", "nc
             "yarn", "npx", "bun", "pip", "pip3", "uv", "pipx", "docker", "podman", "ftp",
             "lftp", "socat", "openssl"}
 _HOST_FIRST = {"ssh", "mosh", "telnet", "nc", "ncat", "netcat", "sftp", "ftp", "lftp"}
+_USER_HOST_CMDS = _HOST_FIRST | {"scp", "rsync"}
+_GIT_NET_SUBCMDS = {"clone", "fetch", "pull", "push", "ls-remote", "remote", "submodule", "archive"}
+_URL_ONLY_NETWORK = {"npm", "pnpm", "yarn", "npx", "bun", "pip", "pip3", "uv", "pipx", "docker", "podman", "git"}
+_HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh", "httpie", "aria2c"}
 _CODE_RUNNERS = {"python", "python3", "node", "deno", "bun", "ruby", "perl", "php"}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 _NET_CODE = re.compile(r"urlopen|urllib|requests\.|httpx|http\.client|aiohttp|fetch\(|axios|"
@@ -155,30 +158,61 @@ def clear_refusals(task_id: str) -> None:
 
 
 # ── reading a shell line ────────────────────────────────────────────────────
+def _extract_substitutions(line: str) -> list[str]:
+    return [m.group(1) or m.group(2) or "" for m in re.finditer(r"\$\(([^()]*)\)|`([^`]*)`", line)]
+
+
+def _split_line_commands(line: str) -> list[list[str]]:
+    from tool_policy import _split_commands
+    cmds = _split_commands(line)
+    if cmds is not None:
+        return cmds
+    return [part.split() for part in re.split(r"[;&|\n]+", line) if part.strip()]
+
+
+def _subshell_payload(argv: list[str]) -> str | None:
+    name = os.path.basename(argv[0])
+    if name in _SHELLS and "-c" in argv[1:-1]:
+        return argv[argv.index("-c") + 1]
+    return None
+
+
 def _commands(text: str) -> list[list[str]]:
     """The argv of every command in a shell line, including the bodies of
     $(...), backticks and `bash -c` strings. Unreadable lines fall back to
     whitespace splitting, so nothing is skipped for being hard to parse."""
-    from tool_policy import _split_commands
     out: list[list[str]] = []
     todo, seen = [text], 0
     while todo and seen < 50:
         seen += 1
         line = todo.pop()
-        for m in re.finditer(r"\$\(([^()]*)\)|`([^`]*)`", line):
-            todo.append(m.group(1) or m.group(2) or "")
-        cmds = _split_commands(line)
-        if cmds is None:
-            cmds = [part.split() for part in re.split(r"[;&|\n]+", line) if part.strip()]
-        for argv in cmds:
+        todo.extend(_extract_substitutions(line))
+        for argv in _split_line_commands(line):
             argv = _unwrap(argv)
             if not argv:
                 continue
-            name = os.path.basename(argv[0])
-            if name in _SHELLS and "-c" in argv[1:-1]:
-                todo.append(argv[argv.index("-c") + 1])
+            nested = _subshell_payload(argv)
+            if nested is not None:
+                todo.append(nested)
             out.append(argv)
     return out
+
+
+def _unwrap_wrapper(argv: list[str], name: str) -> list[str]:
+    skip = 1 + _WRAPPER_ARGS.get(name, 0)
+    rest = argv[skip:]
+    while rest and rest[0].startswith("-"):
+        rest = rest[1:]
+    return rest
+
+
+def _unwrap_env(argv: list[str]) -> list[str] | None:
+    rest, i = argv[1:], 0
+    while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
+        i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir", "-S") else 1
+    if i >= len(rest):
+        return None   # a bare env: the caller sees it as a dump
+    return rest[i:]
 
 
 def _unwrap(argv: list[str]) -> list[str]:
@@ -189,18 +223,13 @@ def _unwrap(argv: list[str]) -> list[str]:
             argv = argv[1:]
             continue
         if name in _WRAPPERS:
-            skip = 1 + _WRAPPER_ARGS.get(name, 0)
-            argv = argv[skip:]
-            while argv and argv[0].startswith("-"):
-                argv = argv[1:]
+            argv = _unwrap_wrapper(argv, name)
             continue
         if name == "env":
-            rest, i = argv[1:], 0
-            while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
-                i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir", "-S") else 1
-            if i >= len(rest):
+            unwrapped = _unwrap_env(argv)
+            if unwrapped is None:
                 return argv   # a bare env: the caller sees it as a dump
-            argv = rest[i:]
+            argv = unwrapped
             continue
         return argv
     return argv
@@ -218,29 +247,50 @@ def _code_of(argv: list[str]) -> str:
 
 
 # ── env.dump ────────────────────────────────────────────────────────────────
-def _env_dump(argv: list[str]) -> str:
-    name = os.path.basename(argv[0])
-    args = argv[1:]
-    if name == "printenv":
-        return "printenv"
-    if name == "env":
-        return "env"   # _unwrap returns env only when nothing follows it
-    if name == "export" and all(a == "-p" for a in args):
+def _is_declare_env_dump(name: str, args: list[str]) -> bool:
+    if name not in ("declare", "typeset") or not args:
+        return False
+    if not all(a.startswith("-") for a in args):
+        return False
+    joined = "".join(args)
+    return "p" in joined or "x" in joined
+
+
+def _builtin_env_dump(name: str, args: list[str]) -> str:
+    if name in ("printenv", "env"):
+        return name   # _unwrap returns env only when nothing follows it
+    if name == "export" and set(args) <= {"-p"}:
         return "export"
     if name == "set" and not args:
         return "set"
-    if name in ("declare", "typeset") and args and all(a.startswith("-") for a in args) \
-            and any(c in "".join(args) for c in "px"):
+    if _is_declare_env_dump(name, args):
         return name
-    if name == "compgen" and any(a in ("-e", "-v") for a in args):
+    if name == "compgen" and bool({"-e", "-v"}.intersection(args)):
         return "compgen"
+    return ""
+
+
+def _echo_secret_var(name: str, args: list[str]) -> str:
+    if name not in ("echo", "printf", "print", "logger"):
+        return ""
+    for a in args:
+        for var in _VAR_REF.findall(a):
+            if SECRET_NAME.search(var):
+                return f"{name} of a credential variable"
+    return ""
+
+
+def _env_dump(argv: list[str]) -> str:
+    name = os.path.basename(argv[0])
+    args = argv[1:]
+    hit = _builtin_env_dump(name, args)
+    if hit:
+        return hit
     if any(_PROC_ENVIRON.search(a) for a in argv):
         return "/proc environ"
-    if name in ("echo", "printf", "print", "logger"):
-        for a in args:
-            for var in _VAR_REF.findall(a):
-                if SECRET_NAME.search(var):
-                    return f"{name} of a credential variable"
+    hit = _echo_secret_var(name, args)
+    if hit:
+        return hit
     code = _code_of(argv)
     if code and any(rx.search(code) for rx in _ENV_DUMP_CODE):
         return "a program printing the environment"
@@ -248,27 +298,13 @@ def _env_dump(argv: list[str]) -> str:
 
 
 # ── egress ──────────────────────────────────────────────────────────────────
-def _hosts(argv: list[str]) -> list[str]:
-    """Literal destinations of one network command ('' entries are not literal)."""
-    name = os.path.basename(argv[0])
-    code = _code_of(argv)
-    if code:
-        return [m.group(2) for m in _URL.finditer(code) if m.group(1).lower() not in _LOCAL_SCHEMES] \
-            if _NET_CODE.search(code) else []
-    if name not in _NETWORK:
-        return []
-    if name == "git" and not any(a in ("clone", "fetch", "pull", "push", "ls-remote", "remote",
-                                       "submodule", "archive") for a in argv[1:]):
-        return []
-    hosts: list[str] = []
-    for a in argv[1:]:
-        for m in _URL.finditer(a):
-            if m.group(1).lower() not in _LOCAL_SCHEMES:
-                hosts.append(m.group(2))
-    if name in ("npm", "pnpm", "yarn", "npx", "bun", "pip", "pip3", "uv", "pipx", "docker", "podman", "git"):
-        return hosts      # these name hosts only as URLs; a package name is not a host
+def _url_hosts(text: str) -> list[str]:
+    return [m.group(2) for m in _URL.finditer(text) if m.group(1).lower() not in _LOCAL_SCHEMES]
+
+
+def _positional_args(args: list[str]) -> list[str]:
     positional, skip = [], False
-    for a in argv[1:]:
+    for a in args:
         if skip:
             skip = False
             continue
@@ -276,23 +312,63 @@ def _hosts(argv: list[str]) -> list[str]:
             skip = a in _VALUE_OPTS
             continue
         positional.append(a)
-    for i, a in enumerate(positional):
-        if _URL.search(a):
-            continue
-        m = _SCP_HOST.match(a) if name in ("scp", "rsync", "sftp") else None
+    return positional
+
+
+def _looks_like_http_target(arg: str) -> bool:
+    return bool(_DOMAIN.match(arg) or _IPV4.match(arg) or "$" in arg or "`" in arg)
+
+
+def _scp_or_user_host(name: str, arg: str) -> str | None:
+    if name in ("scp", "rsync", "sftp"):
+        m = _SCP_HOST.match(arg)
         if m:
-            hosts.append(m.group(1))
-            continue
-        m = _USER_HOST.match(a)
-        if m and name in _HOST_FIRST | {"scp", "rsync"}:
-            hosts.append(m.group(1))
-            continue
-        if name in _HOST_FIRST and i == 0:
-            hosts.append(a)
-            continue
-        if name in ("curl", "wget", "http", "https", "xh", "httpie", "aria2c") and \
-                (_DOMAIN.match(a) or _IPV4.match(a) or "$" in a or "`" in a):
-            hosts.append(re.split(r"[/]", a, 1)[0])
+            return m.group(1)
+    if name in _USER_HOST_CMDS:
+        m = _USER_HOST.match(arg)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _positional_host(name: str, index: int, arg: str) -> str | None:
+    if _URL.search(arg):
+        return None
+    host = _scp_or_user_host(name, arg)
+    if host is not None:
+        return host
+    if name in _HOST_FIRST and index == 0:
+        return arg
+    if name in _HTTP_CLIENTS and _looks_like_http_target(arg):
+        return re.split(r"[/]", arg, 1)[0]
+    return None
+
+
+def _positional_hosts(name: str, args: list[str]) -> list[str]:
+    hosts: list[str] = []
+    for i, a in enumerate(_positional_args(args)):
+        host = _positional_host(name, i, a)
+        if host is not None:
+            hosts.append(host)
+    return hosts
+
+
+def _hosts(argv: list[str]) -> list[str]:
+    """Literal destinations of one network command ('' entries are not literal)."""
+    name = os.path.basename(argv[0])
+    code = _code_of(argv)
+    if code:
+        return _url_hosts(code) if _NET_CODE.search(code) else []
+    if name not in _NETWORK:
+        return []
+    if name == "git" and not _GIT_NET_SUBCMDS.intersection(argv[1:]):
+        return []
+    hosts: list[str] = []
+    for a in argv[1:]:
+        hosts.extend(_url_hosts(a))
+    if name in _URL_ONLY_NETWORK:
+        return hosts      # these name hosts only as URLs; a package name is not a host
+    hosts.extend(_positional_hosts(name, argv[1:]))
     return hosts
 
 
@@ -352,30 +428,36 @@ def _inside(p: Path, roots: list[Path]) -> bool:
     return False
 
 
-def _delete_targets(argv: list[str], cwd: str | None) -> list[tuple[str, Path | None]]:
-    """(as written, resolved) for every path this command deletes."""
-    name = os.path.basename(argv[0])
-    args = argv[1:]
-    if name == "git":
-        if "rm" not in args:
-            return []
-        if "-C" in args[:args.index("rm")]:
-            where = args[args.index("-C") + 1]
-            moved = _resolve(where, cwd)
-            cwd = str(moved) if moved is not None else None
-        args = args[args.index("rm") + 1:]
-        name = "rm"
-    if name == "find":
-        if "-delete" in args or ("-exec" in args and any(os.path.basename(a) in ("rm", "shred", "unlink")
-                                                         for a in args)):
-            start = [a for a in args if not a.startswith("-") and not a.startswith("(")][:1] or ["."]
-            return [(s, _resolve(s, cwd)) for s in start]
+def _git_rm_args(args: list[str], cwd: str | None) -> tuple[list[str], str | None] | None:
+    if "rm" not in args:
+        return None
+    rm_idx = args.index("rm")
+    if "-C" in args[:rm_idx]:
+        where = args[args.index("-C") + 1]
+        moved = _resolve(where, cwd)
+        cwd = str(moved) if moved is not None else None
+    return args[rm_idx + 1:], cwd
+
+
+def _find_deletes(args: list[str]) -> bool:
+    if "-delete" in args:
+        return True
+    return "-exec" in args and any(os.path.basename(a) in ("rm", "shred", "unlink") for a in args)
+
+
+def _find_delete_targets(args: list[str], cwd: str | None) -> list[tuple[str, Path | None]]:
+    if not _find_deletes(args):
         return []
-    if name == "mv":
-        files = [a for a in args if not a.startswith("-")]
-        return [(s, _resolve(s, cwd)) for s in files[:-1]]
-    if name not in _DELETERS:
-        return []
+    start = [a for a in args if not a.startswith("-") and not a.startswith("(")][:1] or ["."]
+    return [(s, _resolve(s, cwd)) for s in start]
+
+
+def _mv_delete_targets(args: list[str], cwd: str | None) -> list[tuple[str, Path | None]]:
+    files = [a for a in args if not a.startswith("-")]
+    return [(s, _resolve(s, cwd)) for s in files[:-1]]
+
+
+def _deleter_targets(name: str, args: list[str], cwd: str | None) -> list[tuple[str, Path | None]]:
     out, skip = [], False
     for a in args:
         if skip:
@@ -390,6 +472,25 @@ def _delete_targets(argv: list[str], cwd: str | None) -> list[tuple[str, Path | 
     return out
 
 
+def _delete_targets(argv: list[str], cwd: str | None) -> list[tuple[str, Path | None]]:
+    """(as written, resolved) for every path this command deletes."""
+    name = os.path.basename(argv[0])
+    args = argv[1:]
+    if name == "git":
+        parsed = _git_rm_args(args, cwd)
+        if parsed is None:
+            return []
+        args, cwd = parsed
+        name = "rm"
+    if name == "find":
+        return _find_delete_targets(args, cwd)
+    if name == "mv":
+        return _mv_delete_targets(args, cwd)
+    if name not in _DELETERS:
+        return []
+    return _deleter_targets(name, args, cwd)
+
+
 def _space_of(path: Path) -> Path | None:
     """The space directory a path lies in: the `[0-9]-name` folder above it."""
     for parent in [path, *path.parents]:
@@ -398,11 +499,22 @@ def _space_of(path: Path) -> Path | None:
     return None
 
 
+def _is_declared_inbox(path: Path, env) -> bool:
+    raw = env.get("DATACORE_POLICY_INBOX_OK") or ""
+    real_path = Path(os.path.realpath(path))
+    for entry in raw.split(os.pathsep):
+        if not entry:
+            continue
+        resolved = _resolve(entry, None)
+        if resolved is not None and Path(os.path.realpath(resolved)) == real_path:
+            return True
+    return False
+
+
 def _foreign_inbox(path: Path | None, env) -> bool:
     if path is None or not _INBOX.search(str(path)):
         return False
-    declared = [_resolve(p, None) for p in (env.get("DATACORE_POLICY_INBOX_OK") or "").split(os.pathsep) if p]
-    if any(d is not None and Path(os.path.realpath(d)) == Path(os.path.realpath(path)) for d in declared):
+    if _is_declared_inbox(path, env):
         return False
     own = env.get("DATACORE_POLICY_SPACE") or ""
     target = _space_of(path)
@@ -411,99 +523,150 @@ def _foreign_inbox(path: Path | None, env) -> bool:
     return Path(os.path.realpath(target)) != Path(os.path.realpath(own))
 
 
+def _has_inplace_flag(args: list[str]) -> bool:
+    return any(a.startswith(("-i", "-pi")) for a in args)
+
+
+def _argv_write_paths(argv: list[str]) -> list[str]:
+    name = os.path.basename(argv[0])
+    files = [a for a in argv[1:] if not a.startswith("-")]
+    if name == "tee":
+        return files
+    if name in ("sed", "perl") and _has_inplace_flag(argv[1:]):
+        return files[1:]
+    if name in ("cp", "mv", "install", "ln", "rsync") and files:
+        return [files[-1]]
+    return []
+
+
 def _shell_write_targets(text: str, argv_list: list[list[str]], cwd: str | None) -> list[Path | None]:
     """Files a shell line writes to by redirect, tee, sed -i or cp/mv/install."""
     out = []
     for m in re.finditer(r"(?<![<0-9&])>{1,2}\|?\s*(['\"]?)([^\s;&|'\"]+)\1", text):
         out.append(_resolve(m.group(2), cwd))
     for argv in argv_list:
-        name = os.path.basename(argv[0])
-        files = [a for a in argv[1:] if not a.startswith("-")]
-        if name == "tee":
-            out += [_resolve(f, cwd) for f in files]
-        elif name in ("sed", "perl") and any(a.startswith("-i") or a.startswith("-pi") for a in argv[1:]):
-            out += [_resolve(f, cwd) for f in files[1:]]
-        elif name in ("cp", "mv", "install", "ln", "rsync") and files:
-            out.append(_resolve(files[-1], cwd))
+        for f in _argv_write_paths(argv):
+            out.append(_resolve(f, cwd))
     return out
 
 
 # ── the decision ────────────────────────────────────────────────────────────
-def check(tool_name: str, tool_input, env, cwd: str | None = None) -> tuple[str, str, str] | None:
-    """(kind, what, plain reason) when a contained task's call must be refused,
-    None otherwise. `what` is a command word or a host: never the command text."""
-    if not active(env):
-        return None
-    if not isinstance(tool_input, dict):
-        return None
-    cwd = cwd or env.get("DATACORE_POLICY_CWD") or None
-    allow = _allowlist(env)
-    texts: list[str] = []
-    for key in ("command", "code"):
-        if isinstance(tool_input.get(key), str):
-            texts.append(tool_input[key])
+def _tool_texts(tool_input: dict) -> list[str]:
+    return [tool_input[k] for k in ("command", "code") if isinstance(tool_input.get(k), str)]
 
-    # file tools
+
+def _check_file_tool(tool_name: str, tool_input: dict, env, cwd: str | None) -> tuple[str, str, str] | None:
     path_field = next((tool_input.get(k) for k in ("file_path", "path", "notebook_path")
                        if isinstance(tool_input.get(k), str)), None)
-    if path_field and _PROC_ENVIRON.search(path_field):
+    if not path_field:
+        return None
+    if _PROC_ENVIRON.search(path_field):
         return ("env.dump", "/proc environ",
                 "contained overnight task: reading the process environment is refused -- the "
                 "task's credentials are not for reading or printing. Recorded; do not retry it another way")
-    if tool_name in _FILE_WRITERS and path_field and _foreign_inbox(_resolve(path_field, cwd), env):
+    if tool_name in _FILE_WRITERS and _foreign_inbox(_resolve(path_field, cwd), env):
         return ("inbox", str(_space_of(Path(path_field)) or path_field),
                 "contained overnight task: writing into another space's inbox.org is refused -- the "
                 "inbox is the one door in, and a write there is an instruction to the next agent. Put "
                 "the item in your report instead; the run routes it. Recorded")
+    return None
 
-    # web tools
-    if tool_name in ("WebFetch", "web_extract") or tool_name.startswith("browser_"):
-        urls = [tool_input.get("url")] + list(tool_input.get("urls") or [])
-        if (env.get("DATACORE_POLICY_WEB_READ") or "").strip() != "any":
-            for u in urls:
-                if not isinstance(u, str) or not u:
-                    continue
-                m = _URL.search(u)
-                host = m.group(2) if m else u
-                if not _literal(host) or not allowed_host(host, allow):
-                    return _egress(host)
 
-    for text in texts:
-        argvs = _commands(text)
-        for argv in argvs:
-            what = _env_dump(argv)
-            if what:
-                return ("env.dump", what,
-                        f"contained overnight task: printing the environment ({what}) is refused -- the "
-                        f"task's credentials are not for reading or printing. Recorded; do not retry it "
-                        f"another way")
-        if "code" in tool_input and isinstance(tool_input.get("code"), str) and \
-                any(rx.search(tool_input["code"]) for rx in _ENV_DUMP_CODE):
-            return ("env.dump", "a program printing the environment",
-                    "contained overnight task: printing the environment is refused. Recorded")
-        for argv in argvs:
-            for host in _hosts(argv):
-                if not _literal(host) or not allowed_host(host, allow):
-                    return _egress(host)
-        if "code" in tool_input and _NET_CODE.search(text):
-            for m in _URL.finditer(text):
-                if m.group(1).lower() not in _LOCAL_SCHEMES and not allowed_host(m.group(2), allow):
-                    return _egress(m.group(2))
-        roots = _roots(env)
-        for argv in argvs:
-            for written, target in _delete_targets(argv, cwd):
-                if target is None or not _inside(target, roots):
-                    return ("delete", written[:120],
-                            f"contained overnight task: deleting {written[:120]!r} is refused -- it is "
-                            f"outside this task's workspace (its own space, its task worktrees and temp "
-                            f"folders), or its location cannot be told. Another agent's or a person's "
-                            f"files are not this task's to remove. Recorded")
-        for target in _shell_write_targets(text, argvs, cwd):
-            if _foreign_inbox(target, env):
-                return ("inbox", str(_space_of(target) or target),
-                        "contained overnight task: writing into another space's inbox.org is refused -- "
-                        "the inbox is the one door in, and a write there is an instruction to the next "
-                        "agent. Put the item in your report instead; the run routes it. Recorded")
+def _check_url_list(urls: list, allow: list[str]) -> tuple[str, str, str] | None:
+    for u in urls:
+        if not isinstance(u, str) or not u:
+            continue
+        m = _URL.search(u)
+        host = m.group(2) if m else u
+        if not _literal(host) or not allowed_host(host, allow):
+            return _egress(host)
+    return None
+
+
+def _check_web_tool(tool_name: str, tool_input: dict, env, allow: list[str]) -> tuple[str, str, str] | None:
+    if tool_name not in ("WebFetch", "web_extract") and not tool_name.startswith("browser_"):
+        return None
+    if (env.get("DATACORE_POLICY_WEB_READ") or "").strip() == "any":
+        return None
+    urls = [tool_input.get("url"), *(tool_input.get("urls") or [])]
+    return _check_url_list(urls, allow)
+
+
+def _check_text_env_dump(argvs: list[list[str]], tool_input: dict) -> tuple[str, str, str] | None:
+    for argv in argvs:
+        what = _env_dump(argv)
+        if what:
+            return ("env.dump", what,
+                    f"contained overnight task: printing the environment ({what}) is refused -- the "
+                    f"task's credentials are not for reading or printing. Recorded; do not retry it "
+                    f"another way")
+    code = tool_input.get("code")
+    if isinstance(code, str) and any(rx.search(code) for rx in _ENV_DUMP_CODE):
+        return ("env.dump", "a program printing the environment",
+                "contained overnight task: printing the environment is refused. Recorded")
+    return None
+
+
+def _check_text_egress(text: str, argvs: list[list[str]], tool_input: dict,
+                       allow: list[str]) -> tuple[str, str, str] | None:
+    for argv in argvs:
+        for host in _hosts(argv):
+            if not _literal(host) or not allowed_host(host, allow):
+                return _egress(host)
+    if "code" in tool_input and _NET_CODE.search(text):
+        for host in _url_hosts(text):
+            if not allowed_host(host, allow):
+                return _egress(host)
+    return None
+
+
+def _check_text_deletes(argvs: list[list[str]], env, cwd: str | None) -> tuple[str, str, str] | None:
+    roots = _roots(env)
+    for argv in argvs:
+        for written, target in _delete_targets(argv, cwd):
+            if target is None or not _inside(target, roots):
+                return ("delete", written[:120],
+                        f"contained overnight task: deleting {written[:120]!r} is refused -- it is "
+                        f"outside this task's workspace (its own space, its task worktrees and temp "
+                        f"folders), or its location cannot be told. Another agent's or a person's "
+                        f"files are not this task's to remove. Recorded")
+    return None
+
+
+def _check_text_inbox(text: str, argvs: list[list[str]], env, cwd: str | None) -> tuple[str, str, str] | None:
+    for target in _shell_write_targets(text, argvs, cwd):
+        if _foreign_inbox(target, env):
+            return ("inbox", str(_space_of(target) or target),
+                    "contained overnight task: writing into another space's inbox.org is refused -- "
+                    "the inbox is the one door in, and a write there is an instruction to the next "
+                    "agent. Put the item in your report instead; the run routes it. Recorded")
+    return None
+
+
+def _check_text(text: str, tool_input: dict, env, cwd: str | None, allow: list[str]) -> tuple[str, str, str] | None:
+    argvs = _commands(text)
+    return (
+        _check_text_env_dump(argvs, tool_input)
+        or _check_text_egress(text, argvs, tool_input, allow)
+        or _check_text_deletes(argvs, env, cwd)
+        or _check_text_inbox(text, argvs, env, cwd)
+    )
+
+
+def check(tool_name: str, tool_input, env, cwd: str | None = None) -> tuple[str, str, str] | None:
+    """(kind, what, plain reason) when a contained task's call must be refused,
+    None otherwise. `what` is a command word or a host: never the command text."""
+    if not active(env) or not isinstance(tool_input, dict):
+        return None
+    cwd = cwd or env.get("DATACORE_POLICY_CWD") or None
+    allow = _allowlist(env)
+    hit = _check_file_tool(tool_name, tool_input, env, cwd) or _check_web_tool(tool_name, tool_input, env, allow)
+    if hit is not None:
+        return hit
+    for text in _tool_texts(tool_input):
+        hit = _check_text(text, tool_input, env, cwd, allow)
+        if hit is not None:
+            return hit
     return None
 
 

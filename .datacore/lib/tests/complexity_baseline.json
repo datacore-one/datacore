@@ -223,30 +223,6 @@
     "mccabe": 31,
     "span": 41
   },
-  "hooks/injection_integrity_guard.py::_opts_ok": {
-    "mccabe": 35,
-    "span": 69
-  },
-  "hooks/injection_integrity_guard.py::_refused": {
-    "mccabe": 19,
-    "span": 38
-  },
-  "hooks/injection_integrity_guard.py::_shown_ranges": {
-    "mccabe": 11,
-    "span": 20
-  },
-  "hooks/injection_integrity_guard.py::bash_reads_only": {
-    "mccabe": 11,
-    "span": 18
-  },
-  "hooks/injection_integrity_guard.py::check": {
-    "mccabe": 10,
-    "span": 55
-  },
-  "hooks/injection_integrity_guard.py::clear": {
-    "mccabe": 18,
-    "span": 48
-  },
   "hooks/space_policy_guard.py::_category_and_path": {
     "mccabe": 17,
     "span": 23
@@ -494,81 +470,5 @@
   "taskrun.py::stop_left_running": {
     "mccabe": 13,
     "span": 27
-  },
-  "tool_containment.py::_commands": {
-    "mccabe": 13,
-    "span": 24
-  },
-  "tool_containment.py::_delete_targets": {
-    "mccabe": 25,
-    "span": 36
-  },
-  "tool_containment.py::_env_dump": {
-    "mccabe": 26,
-    "span": 27
-  },
-  "tool_containment.py::_foreign_inbox": {
-    "mccabe": 12,
-    "span": 11
-  },
-  "tool_containment.py::_hosts": {
-    "mccabe": 29,
-    "span": 46
-  },
-  "tool_containment.py::_shell_write_targets": {
-    "mccabe": 14,
-    "span": 15
-  },
-  "tool_containment.py::_unwrap": {
-    "mccabe": 12,
-    "span": 23
-  },
-  "tool_containment.py::check": {
-    "mccabe": 49,
-    "span": 76
-  },
-  "tool_policy.py::_classify_one": {
-    "mccabe": 15,
-    "span": 16
-  },
-  "tool_policy.py::_decide_one": {
-    "mccabe": 17,
-    "span": 35
-  },
-  "tool_policy.py::_load_scripts": {
-    "mccabe": 16,
-    "span": 19
-  },
-  "tool_policy.py::_push_destinations": {
-    "mccabe": 35,
-    "span": 61
-  },
-  "tool_policy.py::_read_only_run": {
-    "mccabe": 12,
-    "span": 28
-  },
-  "tool_policy.py::_runs_script": {
-    "mccabe": 21,
-    "span": 29
-  },
-  "tool_policy.py::_views": {
-    "mccabe": 28,
-    "span": 28
-  },
-  "tool_policy.py::evaluate_hook": {
-    "mccabe": 15,
-    "span": 34
-  },
-  "tool_policy.py::limits_for": {
-    "mccabe": 11,
-    "span": 18
-  },
-  "tool_policy.py::load_effects": {
-    "mccabe": 28,
-    "span": 47
-  },
-  "tool_policy.py::standing_grant_covers": {
-    "mccabe": 17,
-    "span": 18
   }
 }
