@@ -694,12 +694,12 @@ jobs:
     # Recovery window 14-18 UTC: when the scheduler was dead at the morning
     # window, the first catch-up after it comes back recovers (2026-12-06).
     schedule: "45 6-10,14-18 * * *"
-    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/server/lib/cos_morning_run.py catch-up >> ~/.datacore/cos/morning-catchup.log 2>&1"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos morning-catch-up >> ~/.datacore/cos/morning-catchup.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/morning-catchup.log"
         check: last_line_regex
-        arg: 'morning catch-up: (done|running|re-run finished rc=0)'
+        arg: '(morning catch-up: (done|running|re-run finished rc=0)|^(current|refreshed|no reading)$)'
         max_age_hours: 26
 
   - name: box-inbox
@@ -780,12 +780,12 @@ jobs:
     cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos morning-check >> ~/.datacore/cos/verify.log 2>&1"
     on_fail: telegram
     artifacts:
-      # cos_verify_morning.py prints "<date>: all checks passed" or
-      # "<date>: FAILED: ..." as its last line every run; the morning check
-      # alerts on its own FAILED, so this contract only asks that it ran.
+      # cos morning-check prints "ok: the morning of YYYY-MM-DD was delivered"
+      # or "RED ..." lines (and alerts on RED itself), so this contract checks
+      # that the v3 check ran and wrote a valid verdict.
       - path: "~/.datacore/cos/verify.log"
         check: last_line_regex
-        arg: '^\d{4}-\d{2}-\d{2}: (all checks passed|FAILED)'
+        arg: '^(ok: the morning of \d{4}-\d{2}-\d{2} was delivered|RED |\d{4}-\d{2}-\d{2}: (all checks passed|FAILED))'
         max_age_hours: 26
 
   - name: box-restore-check

@@ -740,7 +740,7 @@ box's briefing first, then render it:
 
 ```bash
 python3 .datacore/modules/dev/lib/artifact_sync.py --role client
-python3 .datacore/modules/chief-of-staff/server/lib/cos_journal.py
+PYTHONPATH=.datacore/modules/chief-of-staff python3 -m cos journal-stub
 ```
 
 The box writes the briefing every morning, and it can exist while the journal
