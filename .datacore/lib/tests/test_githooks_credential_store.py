@@ -27,6 +27,15 @@ def _install(tmp_path: Path) -> Path:
     shutil.copytree(DATACORE / "githooks", root / ".datacore" / "githooks")
     shutil.copytree(DATACORE / "hooks", root / ".datacore" / "hooks")
     (root / ".datacore" / "lib").symlink_to(LIB)
+    gtd_lib = DATACORE / "modules" / "gtd" / "lib"
+    dest_gtd_lib = root / ".datacore" / "modules" / "gtd" / "lib"
+    if gtd_lib.is_dir():
+        dest_gtd_lib.parent.mkdir(parents=True, exist_ok=True)
+        dest_gtd_lib.symlink_to(gtd_lib)
+    else:
+        dest_gtd_lib.mkdir(parents=True, exist_ok=True)
+        for name in ("validate_org_dates.py", "ai_task_gate.py"):
+            (dest_gtd_lib / name).write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
     return root
 
 
