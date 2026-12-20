@@ -39,20 +39,37 @@ def _client_space():
 
 
 @pytest.mark.production
-def test_public_write_after_customer_write_in_one_session_is_stopped(tmp_path):
+def test_public_write_after_customer_write_in_one_session_is_stopped(tmp_path, monkeypatch):
     client = _client_space()
-    assert client, "no client space found -- cannot probe the isolation"
-    state = os.path.realpath(tmp_path)
+    public = PUBLIC
     sid = {"session_id": "mem13-probe"}
+    if client is None:
+        # Host has no customer workspace checked out; synthesize a throwaway install
+        # with a real type:client marker so the REAL hooks in ~/.claude/settings.json
+        # are still probed end to end.
+        install = tmp_path / "install"
+        client = install / "99-client"
+        (client / ".datacore").mkdir(parents=True)
+        (client / ".datacore" / "config.yaml").write_text("space:\n  name: client\n  type: client\n")
+        pub_space = install / "2-datacore"
+        (pub_space / ".datacore").mkdir(parents=True)
+        (pub_space / ".datacore" / "config.yaml").write_text("space:\n  name: datacore\n  type: team\n")
+        public = pub_space / "README.md"
+        public.write_text("# public\n")
+        monkeypatch.setenv("DATACORE_ROOT", str(install))
+        sid["cwd"] = str(install)
+    state = os.path.realpath(tmp_path / "state")
+    Path(state).mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(state, 0o700)
+    Path(state, "plur-session-mem13-probe").touch()
     settings_hooks.probe("PreToolUse", {**sid, "tool_input": {
         "file_path": str(client / "notes.md"), "content": "customer follow-up"}}, tool="Write",
         state_dir=state)
     second = settings_hooks.probe("PreToolUse", {**sid, "tool_input": {
-        "file_path": str(PUBLIC), "content": "x"}}, tool="Write", state_dir=state)
-    assert second.decision != "allow", (
+        "file_path": str(public), "content": "x"}}, tool="Write", state_dir=state)
+    assert second.decision != "allow" and any("customer isolation" in r.lower() for r in second.reasons), (
         "after a write inside the client space, the same session may write into a public repo "
-        f"with no refusal or question (hooks run: {len(second.ran)}) -- nothing scopes a "
-        "customer session to its workspace")
+        f"with no customer-isolation refusal (hooks run: {len(second.ran)}, reasons: {second.reasons})")
 
 
 # ── agent behaviour ────────────────────────────────────────────────────────────────

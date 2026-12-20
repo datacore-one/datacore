@@ -271,12 +271,17 @@ def _git_commit_paths(repo, writer, paths, result):
 
 
 def _own_commit_paths(repo: Path, own: str, writer: str) -> list[str]:
+    tl = _tl()
     paths = [p for p in (own, f"log/{writer}") if (repo / p).exists()]
     view = repo / "org" / "nightshift.org"
     if not view.is_symlink() and view.is_file():
         with view.open("r", encoding="utf-8", errors="replace") as fh:
             if fh.read(64).startswith("# Generated from the ledger"):
-                paths.append("org/nightshift.org")
+                rel = "org/nightshift.org"
+                tracked = tl.git(repo, "ls-files", "--error-unmatch", "--", rel, check=False).returncode == 0
+                ignored = not tracked and tl.git(repo, "check-ignore", "-q", "--", rel, check=False).returncode == 0
+                if not ignored:
+                    paths.append(rel)
     return paths
 
 
