@@ -1,7 +1,0 @@
-# Layered context (DIP-0002)
-CLAUDE.md
-CLAUDE.space.md
-CLAUDE.local.md
-
-# Per-installation PostHog project list (read by lib/posthog_daily.py)
-projects.local.json
