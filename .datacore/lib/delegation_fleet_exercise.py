@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Live fleet delegation exercise over the v3 task ledger (AGT-13).
 
-Seeds self-verifying line-count tasks for each allowed (sender -> receiver) pair
-defined in the installation's `delegation_exercise` roster section, enforces the
-approvals policy, supports independent approval (chief of staff for peer pairs,
-owner for pairs involving the chief of staff), and verifies completed rounds from
-the append-only ledger and run logs.
+Seeds self-verifying tasks for each allowed (sender -> receiver) pair defined in
+the installation's `delegation_exercise` roster section, enforces the approvals
+policy (fail-closed), supports independent approval (chief of staff for peer
+pairs, owner for pairs involving the chief of staff), and verifies completed
+rounds from the append-only ledger and run logs.
 
-    delegation_fleet_exercise.py seed    --space ~/Data/8-firm --day today
-    delegation_fleet_exercise.py approve --space ~/Data/8-firm --as <actor> --day today
-    delegation_fleet_exercise.py status  --space ~/Data/8-firm --day today
-    delegation_fleet_exercise.py seeded  --space ~/Data/8-firm --from <actor> --day today
-    delegation_fleet_exercise.py sweep   --space ~/Data/8-firm --day today
+    delegation_fleet_exercise.py seed    --space ~/Data/<space> --day today
+    delegation_fleet_exercise.py approve --space ~/Data/<space> --as <actor> --day today
+    delegation_fleet_exercise.py status  --space ~/Data/<space> --day today
+    delegation_fleet_exercise.py seeded  --space ~/Data/<space> --from <actor> --day today
+    delegation_fleet_exercise.py sweep   --space ~/Data/<space> --day today
 """
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ import argparse
 import datetime
 import hashlib
 import json
+import re
+import shlex
 import socket
-import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +31,8 @@ if str(LIB) not in sys.path:
 
 MARK = "delegation-fleet-exercise"
 TERMINAL = {"REVIEW", "DONE", "CANCELLED"}
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _exercise() -> tuple[dict[str, list[str]], tuple[str, str] | None]:
@@ -53,65 +56,82 @@ def _principal(name: str | None) -> str:
     return actor_identity.principal_of(raw)[0] or raw
 
 
+def _validate_day(day: str) -> str:
+    if day == "today":
+        return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if not DAY_RE.fullmatch(day or ""):
+        raise ValueError(f"invalid --day {day!r}: expected YYYY-MM-DD or 'today'")
+    datetime.date.fromisoformat(day)
+    return day
+
+
+def _validate_name(name: str, label: str = "actor") -> str:
+    if not NAME_RE.fullmatch(name or ""):
+        raise ValueError(f"invalid {label} {name!r}: expected [A-Za-z0-9._-]+")
+    return name
+
+
 def _default_writer(actor: str) -> str:
     host = socket.gethostname().split(".")[0] or "local"
     return f"{actor}@{host}"
+
+
+def _resolve_actor_writer(as_: str | None, writer: str | None) -> tuple[str, str]:
+    import actor_identity
+    actor = _validate_name(_principal(as_ or actor_identity.this_actor()), "actor")
+    w = writer or _default_writer(actor)
+    if _principal(w) != actor:
+        raise ValueError(f"writer {w!r} does not match actor {actor!r}")
+    return actor, w
 
 
 def _key(frm: str, to: str, day: str) -> str:
     return f"{MARK}-{day}-{frm}-to-{to}"
 
 
-def _paths(frm: str, to: str, day: str) -> tuple[str, str]:
-    base = f"4-archive/delegation-drill/{day}"
-    return f"{base}/input-{frm}-to-{to}.txt", f"{base}/out-{frm}-to-{to}.txt"
+def _out_path(frm: str, to: str, day: str) -> str:
+    return f"4-archive/delegation-drill/{day}/out-{frm}-to-{to}.txt"
 
 
-def _line_count(frm: str, to: str, day: str) -> int:
-    digest = hashlib.sha256(f"{day}:{frm}:{to}".encode()).digest()
-    return 15 + (digest[0] % 25)
+def _token(frm: str, to: str, day: str) -> str:
+    return hashlib.sha256(f"{MARK}:{day}:{frm}:{to}".encode()).hexdigest()[:16]
 
 
 def _task_spec(frm: str, to: str, day: str) -> tuple[str, str, str, str]:
-    src, out = _paths(frm, to, day)
-    title = f"Count the lines of {src} and write only that integer into {out}"
-    check = (
-        f'test -f {out} && test "$(wc -l < {src} | tr -d " ")" '
-        f'= "$(tr -d "[:space:]" < {out})"'
-    )
-    return src, out, title, check
-
-
-def _write_and_commit_input(space: Path, frm: str, to: str, day: str) -> None:
-    """Write and commit the pair's drill input file so checks run against git HEAD."""
-    src, _ = _paths(frm, to, day)
-    path = space / src
-    path.parent.mkdir(parents=True, exist_ok=True)
-    n = _line_count(frm, to, day)
-    body = "".join(f"{frm}->{to} line {i}\n" for i in range(1, n + 1))
-    if not path.is_file() or path.read_text(encoding="utf-8") != body:
-        path.write_text(body, encoding="utf-8")
-    staged = subprocess.run(
-        ["git", "-C", str(space), "status", "--porcelain", "--", src],
-        capture_output=True, text=True, timeout=30,
-    )
-    if staged.stdout.strip():
-        subprocess.run(["git", "-C", str(space), "add", "--", src], capture_output=True, timeout=30, check=True)
-        subprocess.run(
-            ["git", "-C", str(space), "commit", "-q", "-m", f"drill({day}): input {frm}->{to}", "--", src],
-            capture_output=True, timeout=60, check=True,
-        )
+    frm, to = _validate_name(frm, "sender"), _validate_name(to, "receiver")
+    out = _out_path(frm, to, day)
+    tok = _token(frm, to, day)
+    title = f"Write only the verification token {tok} into {out}"
+    q_out, q_tok = shlex.quote(out), shlex.quote(tok)
+    check = f'test -f {q_out} && test "$(tr -d "[:space:]" < {q_out})" = {q_tok}'
+    return out, tok, title, check
 
 
 def _delegation_allowed(frm: str, to: str) -> tuple[bool, str]:
+    import actor_identity
     import approvals_policy
+
+    sender, receiver = _principal(frm), _principal(to)
+    if not sender or not receiver:
+        return False, "sender and receiver must be non-empty principals"
+    if sender == receiver:
+        return False, f"self-delegation ({sender} -> {receiver}) is forbidden"
     policy = approvals_policy.load_policy()
-    limits = (policy.principals or {}).get(frm)
+    principals = policy.principals or {}
+    if not principals:
+        return False, "approvals_policy declares no principals"
+    limits = principals.get(sender)
     if limits is None:
-        return True, ""
+        is_human = (actor_identity.principal_of(sender)[1] or {}).get("kind") == "human"
+        if is_human:
+            return True, ""
+        return False, f"{sender} is not declared in approvals_policy.principals"
     allowed = limits.get("may_delegate_to")
-    if allowed is not None and to not in allowed:
-        return False, f"{frm} is not allowed to delegate to {to} under approvals_policy"
+    if allowed is None:
+        return False, f"{sender} has no may_delegate_to rule in approvals_policy"
+    allowed_principals = {_principal(x) for x in allowed}
+    if receiver not in allowed_principals:
+        return False, f"{sender} is not allowed to delegate to {receiver} under approvals_policy"
     return True, ""
 
 
@@ -144,12 +164,14 @@ def _verified_round(task: dict, runs: list[dict], receiver: str) -> bool:
 
 
 def cmd_seed(args) -> int:
-    import actor_identity
     import taskledger as L
 
     space = args.space.resolve()
-    actor = args.as_ or actor_identity.this_actor()
-    writer = args.writer or _default_writer(actor)
+    try:
+        actor, writer = _resolve_actor_writer(args.as_, args.writer)
+    except ValueError as exc:
+        print(f"REFUSED: {exc}")
+        return 1
     targets = RING.get(actor)
     if not targets:
         print(f"{actor} delegates to nobody in this exercise; nothing to seed")
@@ -157,13 +179,13 @@ def cmd_seed(args) -> int:
 
     led = L.Ledger(space, writer)
     made = []
-    for to in targets:
+    for raw_to in targets:
+        to = _principal(raw_to)
         ok, why = _delegation_allowed(actor, to)
         if not ok:
             print(f"REFUSED {actor} -> {to}: {why}")
             return 1
-        _write_and_commit_input(space, actor, to, args.day)
-        src, out, title, check = _task_spec(actor, to, args.day)
+        out, tok, title, check = _task_spec(actor, to, args.day)
         key = _key(actor, to, args.day)
         _tid, added = led.ensure(
             title,
@@ -175,12 +197,12 @@ def cmd_seed(args) -> int:
             tags=["AI"],
             properties={
                 "SURFACE": f"4-archive/delegation-drill/{args.day}/",
-                "DONE_WHEN": f"{out} contains only the line count of {src}",
+                "DONE_WHEN": f"{out} contains only {tok}",
             },
         )
         made.append(f"{actor} -> {to}" + ("" if added else " (exists)"))
 
-    if args.assert_refusals and FORBIDDEN and actor == FORBIDDEN[0]:
+    if args.assert_refusals and FORBIDDEN and _principal(FORBIDDEN[0]) == actor:
         frm, to = FORBIDDEN
         ok, why = _delegation_allowed(frm, to)
         if ok:
@@ -199,12 +221,18 @@ def cmd_approve(args) -> int:
     import taskledger as L
 
     space = args.space.resolve()
-    actor = args.as_ or actor_identity.this_actor()
-    writer = args.writer or _default_writer(actor)
+    try:
+        actor, writer = _resolve_actor_writer(args.as_, args.writer)
+    except ValueError as exc:
+        print(f"REFUSED: {exc}")
+        return 1
     cos = roster.by_role("chief of staff")
     is_human = (actor_identity.principal_of(actor)[1] or {}).get("kind") == "human"
     if not is_human and actor != cos:
         print(f"REFUSED {actor}: only a human approver or chief of staff may approve drill tasks")
+        return 1
+    if not is_human and L.actor(writer) != cos:
+        print(f"REFUSED {writer}: chief of staff approval must be written by {cos}@<host>")
         return 1
 
     led = L.Ledger(space, writer)
@@ -227,15 +255,19 @@ def cmd_approve(args) -> int:
 
 
 def cmd_seeded(args) -> int:
+    if not args.from_:
+        print("REFUSED: --from is required for 'seeded'")
+        return 1
     space = args.space.resolve()
-    targets = RING.get(args.from_) or []
+    sender = _principal(args.from_)
+    targets = RING.get(sender) or []
     if not targets:
-        print(f"{args.from_} has no round in this exercise")
+        print(f"{sender} has no round in this exercise")
         return 1
     have = {t.get("key") for t in _drill_tasks(space, args.day).values()}
-    want = [_key(args.from_, to, args.day) for to in targets]
+    want = [_key(sender, _principal(to), args.day) for to in targets]
     missing = [k for k in want if k not in have]
-    print(f"{args.from_}: {len(want) - len(missing)}/{len(want)} seeded" + (f"; missing {missing}" if missing else ""))
+    print(f"{sender}: {len(want) - len(missing)}/{len(want)} seeded" + (f"; missing {missing}" if missing else ""))
     return 0 if not missing else 1
 
 
@@ -244,17 +276,35 @@ def cmd_status(args) -> int:
 
     space = args.space.resolve()
     items = _drill_tasks(space, args.day)
-    if not items:
+    expected_keys = [
+        (_key(_principal(frm), _principal(to), args.day), _principal(to))
+        for frm, tos in sorted(RING.items())
+        for to in tos
+    ]
+    if not items and not expected_keys:
         print("nothing seeded for this day")
         return 1
+    by_key = {str(t.get("key") or tid): t for tid, t in items.items()}
     runs = list(L.log_entries(space))
     rows = []
-    for tid, t in sorted(items.items(), key=lambda kv: str(kv[1].get("key") or kv[0])):
-        pair_key = str(t.get("key") or tid)
+    seen: set[str] = set()
+    for pair_key, receiver in expected_keys:
+        seen.add(pair_key)
+        t = by_key.get(pair_key)
+        if t is None:
+            rows.append({"id": None, "key": pair_key, "state": "UNSEEDED",
+                         "assignee": receiver, "worker": "-", "verified": False})
+        else:
+            rows.append({"id": t.get("id"), "key": pair_key, "state": t.get("state"),
+                         "assignee": receiver, "worker": _principal(t.get("worker")) or "-",
+                         "verified": _verified_round(t, runs, receiver)})
+    for pair_key, t in sorted(by_key.items()):
+        if pair_key in seen:
+            continue
         receiver = _principal(t.get("assignee"))
-        verified = _verified_round(t, runs, receiver)
-        rows.append({"id": tid, "key": pair_key, "state": t.get("state"),
-                     "assignee": receiver, "worker": _principal(t.get("worker")) or "-", "verified": verified})
+        rows.append({"id": t.get("id"), "key": pair_key, "state": t.get("state"),
+                     "assignee": receiver, "worker": _principal(t.get("worker")) or "-",
+                     "verified": _verified_round(t, runs, receiver)})
     width = max(len(r["key"]) for r in rows)
     for r in rows:
         flag = "ok  " if r["verified"] else "... "
@@ -267,12 +317,14 @@ def cmd_status(args) -> int:
 
 
 def cmd_sweep(args) -> int:
-    import actor_identity
     import taskledger as L
 
     space = args.space.resolve()
-    actor = args.as_ or actor_identity.this_actor()
-    writer = args.writer or _default_writer(actor)
+    try:
+        _actor, writer = _resolve_actor_writer(args.as_, args.writer)
+    except ValueError as exc:
+        print(f"REFUSED: {exc}")
+        return 1
     led = L.Ledger(space, writer)
     closed = 0
     for tid, t in _drill_tasks(space, args.day).items():
@@ -296,8 +348,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="approve: human approves all open drill tasks")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    if a.day == "today":
-        a.day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    try:
+        a.day = _validate_day(a.day)
+    except ValueError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
     return {
         "seed": cmd_seed,
         "approve": cmd_approve,
