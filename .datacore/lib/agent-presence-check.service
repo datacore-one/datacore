@@ -8,13 +8,13 @@
 # this host's own route (~/.datacore/alerts.yaml `command:`).
 #
 # On a cron host the same line, every 6 hours:
-#   17 */6 * * * cd $HOME/Data && python3 .datacore/lib/agent_presence_check.py check --space $HOME/Data/<space> --agents miles,tris,data,winston
+#   17 */6 * * * cd $HOME/Data && python3 .datacore/modules/dev/lib/agent_presence_check.py check --space $HOME/Data/<space> --agents miles,tris,data,winston
 
 [Unit]
 Description=Name any agent that stopped checking in to the space's log
-Documentation=file:.datacore/lib/agent_presence_check.py
+Documentation=file:.datacore/modules/dev/lib/agent_presence_check.py
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/Data
-ExecStart=/usr/bin/python3 %h/Data/.datacore/lib/agent_presence_check.py check --space %h/Data/<space> --agents miles,tris,data,winston
+ExecStart=/usr/bin/python3 %h/Data/.datacore/modules/dev/lib/agent_presence_check.py check --space %h/Data/<space> --agents miles,tris,data,winston

@@ -78,7 +78,7 @@ def verdict(repo: Path, root: Path, env=None) -> str:
         f"  Overnight code work is delivered as a task branch and a pull request the owner merges;\n"
         f"  agents never commit to or merge into a default branch.\n"
         f"  Do this instead (your staged changes stay staged here; move them with git stash):\n"
-        f"    python3 .datacore/lib/agent_workspace.py ensure --source {repo} --task-id {task}\n"
+        f"    python3 .datacore/modules/dev/lib/agent_workspace.py ensure --source {repo} --task-id {task}\n"
         f"  then edit, test and commit in the printed workspace, on its agent/<task-id> branch.\n"
         f"  The run pushes that branch and opens the pull request.\n")
 

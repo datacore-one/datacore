@@ -18,14 +18,14 @@
 [Unit]
 Description=Datacore Agent Stream Relay
 After=network.target
-Documentation=file://<HOME>/Data/.datacore/lib/agent_stream_relay.py
+Documentation=file://<HOME>/Data/.datacore/modules/dev/lib/agent_stream_relay.py
 
 [Service]
 Type=simple
 User=deploy
 Group=deploy
 WorkingDirectory=<HOME>
-ExecStart=/usr/bin/python3 <HOME>/Data/.datacore/lib/agent_stream_relay.py
+ExecStart=/usr/bin/python3 <HOME>/Data/.datacore/modules/dev/lib/agent_stream_relay.py
 Restart=always
 RestartSec=5
 Environment=PORT=18891

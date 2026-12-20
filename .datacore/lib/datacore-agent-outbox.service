@@ -7,7 +7,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=<HOME>/.datacore/agent-stream-relay.env
-ExecStart=/usr/bin/python3 <HOME>/Data/.datacore/lib/agent_emit.py --flush
+ExecStart=/usr/bin/python3 <HOME>/Data/.datacore/modules/dev/lib/agent_emit.py --flush
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
