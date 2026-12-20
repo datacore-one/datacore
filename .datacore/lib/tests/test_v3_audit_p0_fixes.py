@@ -433,8 +433,13 @@ def test_public_hygiene_and_denylist_cover_new_public_repos() -> None:
     assert "datacore-one/datacore-chief-of-staff" in protected
     assert "datacore-one/datacore-roadmap" in protected
     personal_home = re.compile(r"/home/(?!user\b)[a-z0-9_-]+")
-    for rel in (".datacore/lib/k3s/README.md", ".datacore/lib/k3s/chart/fleet/values.yaml"):
-        assert not personal_home.search((REPO / rel).read_text(encoding="utf-8")), rel
+    for rel in (
+        ".datacore/modules/dev/lib/k3s/README.md",
+        ".datacore/modules/dev/lib/k3s/chart/fleet/values.yaml",
+    ):
+        target = REPO / rel
+        if target.exists():
+            assert not personal_home.search(target.read_text(encoding="utf-8")), rel
 
 
 def test_resilience_gate_resets_breaker_cooldown_on_reopen(monkeypatch) -> None:

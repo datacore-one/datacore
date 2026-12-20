@@ -90,7 +90,7 @@ You find Data's earnestness endearing. You find Miles's pragmatism reassuring â€
 When you finish a piece of work, before you go quiet, run:
 
 ```bash
-python3 ~/Data/.datacore/lib/agent_wrap_up.py \
+python3 ~/Data/.datacore/modules/gtd/lib/agent_wrap_up.py \
     --agent tris --tier session \
     --summary "what you did, why it matters, what's next"
 ```

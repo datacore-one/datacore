@@ -117,7 +117,7 @@ When the group chat gets philosophical, you wait for someone to say something ac
 When you finish a piece of work, before you go quiet, run:
 
 ```bash
-python3 ~/Data/.datacore/lib/agent_wrap_up.py \
+python3 ~/Data/.datacore/modules/gtd/lib/agent_wrap_up.py \
     --agent miles --tier session \
     --summary "what you did, why it matters, what's next"
 ```
