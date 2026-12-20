@@ -302,7 +302,7 @@ theorem digit_not_alpha (c : Char) (h : c.isDigit = true) : c.isAlpha = false :=
   have : 'Z'.val.toNat = 90 := rfl
   have : 'a'.val.toNat = 97 := rfl
   have : 'z'.val.toNat = 122 := rfl
-  simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+  simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not] 
   omega
 
 /-! ### Idempotence -/
