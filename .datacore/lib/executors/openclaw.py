@@ -104,8 +104,12 @@ class OpenClawGatewayExecutor(OpenClawExecutor):
         if binary is None:
             raise RuntimeError("'openclaw' binary not found on PATH")
         workspace = str(Path(self._cwd or os.getcwd()).resolve())
-        message = (f"Work only in `{workspace}`: `cd` there before anything else; every relative path "
-                   f"below is relative to it.\n\n{prompt}")
+        message = (
+            f"Work ONLY inside `{workspace}`: `cd {workspace}` in shell commands, and when using "
+            f"file tools always pass the full absolute path under `{workspace}/` (the gateway's "
+            f"default workspace is a different directory, so bare relative paths will land in the "
+            f"wrong folder).\n\n{prompt}"
+        )
         # `openclaw agent` reads --message-file from a path only (stdin is an
         # `agent exec` feature): a private file, removed after the turn.
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", prefix="dispatch-") as fh:
