@@ -75,9 +75,14 @@ RC=$?
 # Whichever is used, a failure to DELIVER is recorded as undelivered (MSG-10):
 # one JSON line in ~/.datacore/state/undelivered-alerts.jsonl, which the
 # morning sweep reads -- not only "RELAY FAILED" in a local log nobody reads.
+TG_FORMAT="$RUNNER/.datacore/modules/telegram/lib/tg_format.py"
+[ -f "$TG_FORMAT" ] || TG_FORMAT="$RUNNER/.datacore/lib/tg_format.py"
+ALERT_FILTER="$RUNNER/.datacore/modules/dev/lib/job_verify_alert_filter.py"
+[ -f "$ALERT_FILTER" ] || ALERT_FILTER="$RUNNER/.datacore/lib/job_verify_alert_filter.py"
+
 _undelivered() {  # reason, text
   printf 'RELAY FAILED: %s\n' "$1" >> "$LOG"
-  printf '%s\n' "$2" | "$PY_BIN" "$RUNNER/.datacore/lib/tg_format.py" --undelivered job_verify_notify "$1" \
+  printf '%s\n' "$2" | "$PY_BIN" "$TG_FORMAT" --undelivered job_verify_notify "$1" \
     >/dev/null 2>&1 || printf 'RELAY FAILED: and the failure could not be recorded as undelivered\n' >> "$LOG"
   return 1
 }
@@ -96,7 +101,7 @@ _deliver() {
     # (tg_format.deliver) holds that rule, takes HTTP 200 as the only proof of
     # delivery and records what it could not deliver; this only logs it.
     local why
-    why="$(printf '%s' "$msg" | "$PY_BIN" "$RUNNER/.datacore/lib/tg_format.py" --deliver job_verify_notify 2>&1 >/dev/null)" && return 0
+    why="$(printf '%s' "$msg" | "$PY_BIN" "$TG_FORMAT" --deliver job_verify_notify 2>&1 >/dev/null)" && return 0
     printf 'RELAY FAILED: direct telegram send failed (%s)\n' "${why:-no reason given}" >> "$LOG"
     return 1
   fi
@@ -111,7 +116,7 @@ _deliver() {
   # winston_send --alert records its own delivery failures on the relay host.
   [ -n "$RELAY_HOST" ] || { _undelivered "no relay host: set roles.always_on in .datacore/registry/infrastructure.yaml or JOB_VERIFY_RELAY_HOST" "$msg"; return 1; }
   printf '%s\n' "$msg" | ssh -o ConnectTimeout=15 -o BatchMode=yes "$RELAY_HOST" \
-    'python3 ~/Data/.datacore/modules/chief-of-staff/server/lib/winston_send.py --alert' \
+    'PYTHONPATH=~/Data/.datacore/modules/chief-of-staff python3 -m cos send --alert' \
     >>"$LOG" 2>&1 && return 0
   _undelivered "could not deliver via $RELAY_HOST" "$msg"; return 1
 }
@@ -124,7 +129,7 @@ _deliver() {
 # decision line is `alert:` (the operator is the reader) and anything that is
 # not job_verify's own vocabulary (the verifier itself failing).
 if [ "$RC" -ne 0 ] && [ -n "$OUT" ]; then
-  RELAY="$(printf '%s\n' "$OUT" | "$PY_BIN" "$RUNNER/.datacore/lib/job_verify_alert_filter.py")"
+  RELAY="$(printf '%s\n' "$OUT" | "$PY_BIN" "$ALERT_FILTER")"
   if [ -z "$RELAY" ]; then
     printf 'relay: nothing operator-facing in this run (withheld / delegated / suppressed only)\n' >> "$LOG"
   else
@@ -132,14 +137,14 @@ if [ "$RC" -ne 0 ] && [ -n "$OUT" ]; then
     # The formatting skill's rules and one phone screen (tg_format.py, MSG-4):
     # the first failures, then a pointer to this run in the log. Ten failing
     # jobs were a 40-line message. If the formatter fails, send as-is.
-    FMT="$(printf '%s\n' "$MSG" | "$PY_BIN" "$RUNNER/.datacore/lib/tg_format.py" --fit \
+    FMT="$(printf '%s\n' "$MSG" | "$PY_BIN" "$TG_FORMAT" --fit \
       --more "$LOG on $(hostname -s)" 2>/dev/null)"
     [ -n "$FMT" ] && MSG="$FMT"
     if _deliver "$MSG"; then
       if [ -s "$PENDING" ]; then
         "$PY_BIN" "$RUNNER/.datacore/lib/jobcheck.py" ack-alerts "$PENDING" >/dev/null 2>&1 || true
       fi
-      printf '%s\n' "$MSG" | "$PY_BIN" "$RUNNER/.datacore/lib/tg_format.py" --sent job_verify_notify \
+      printf '%s\n' "$MSG" | "$PY_BIN" "$TG_FORMAT" --sent job_verify_notify \
         >/dev/null 2>&1 || true
     fi
   fi

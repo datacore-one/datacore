@@ -40,9 +40,13 @@ python3 "$ledger_gate" --repo "$repo_root" --staged || exit 1
 # A venture's hypotheses board lands only if the heartbeat can read it (2026-10-23:
 # one invalid-YAML board and one unknown lane each stopped a venture for weeks).
 # Exits at once when no board is staged; refuses when it cannot check one.
-hyp_gate="$data_root/.datacore/lib/hooks/hypotheses_write_gate.py"
+hyp_gate="$data_root/.datacore/modules/ventures/lib/hooks/hypotheses_write_gate.py"
+[ -f "$hyp_gate" ] || hyp_gate="$data_root/.datacore/lib/hooks/hypotheses_write_gate.py"
 if [ -f "$hyp_gate" ]; then
   python3 "$hyp_gate" --repo "$repo_root" --root "$data_root" --staged || exit 1
+elif git diff --cached --name-only | grep -qE '(^|/)hypotheses\.yaml$'; then
+  echo "pre-commit: BLOCKED — hypotheses.yaml staged but hypotheses_write_gate.py not found under $data_root" >&2
+  exit 1
 fi
 # An overnight task never commits onto a default branch of code (2026-09-27, 93f3879 on
 # the root's main). Only under NIGHTSHIFT_RUN=1; fails CLOSED if the guard cannot run.
@@ -85,7 +89,13 @@ case "$repo_root" in
     # Every module, not only those that already declare: a module that never
     # declared could otherwise grow its first network call unseen (MOD-5).
     if [ -f "$data_root/.datacore/modules/$mod/module.yaml" ]; then
-      if ! python3 "$data_root/.datacore/lib/egress_scan.py" --enforce --module "$mod" >/tmp/egress-precommit.$$ 2>&1; then
+      egress_scan="$data_root/.datacore/modules/dev/lib/egress_scan.py"
+      [ -f "$egress_scan" ] || egress_scan="$data_root/.datacore/lib/egress_scan.py"
+      if [ ! -f "$egress_scan" ]; then
+        echo "pre-commit: BLOCKED — required egress scanner $egress_scan not found" >&2
+        exit 1
+      fi
+      if ! python3 "$egress_scan" --enforce --modules "$data_root/.datacore/modules" --module "$mod" >/tmp/egress-precommit.$$ 2>&1; then
         grep -A6 "UNDECLARED" /tmp/egress-precommit.$$ >&2
         printf '\nDeclare it under egress: (it acts) or exempt: (read-only) in %s/module.yaml.\n' "$mod" >&2
         rm -f /tmp/egress-precommit.$$

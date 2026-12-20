@@ -50,18 +50,37 @@ def send_command(message: str) -> bool:
     return result.returncode == 0
 
 
-def _default_sender(root: Path | None) -> Path:
+def _candidate_roots(root: Path | None) -> list[Path]:
     if root is not None:
-        bases = [Path(root)]
-    else:
-        env_root = os.environ.get("DATACORE_ROOT", "").strip()
-        bases = ([Path(env_root)] if env_root else []) + [ROOT, Path.home() / "Data"]
-    rel = Path(".datacore/modules/chief-of-staff/server/lib/winston_send.py")
+        return [Path(root)]
+    env_root = os.environ.get("DATACORE_ROOT", "").strip()
+    return ([Path(env_root)] if env_root else []) + [ROOT, Path.home() / "Data"]
+
+
+def _default_sender(root: Path | None) -> Path:
+    bases = _candidate_roots(root)
+    rel_candidates = (
+        Path(".datacore/modules/chief-of-staff/cos/send.py"),
+        Path(".datacore/modules/telegram/lib/tg_format.py"),
+        Path(".datacore/modules/chief-of-staff/server/lib/winston_send.py"),
+    )
     for base in bases:
-        cand = base / rel
-        if cand.exists():
-            return cand
-    return bases[0] / rel
+        for rel in rel_candidates:
+            cand = base / rel
+            if cand.exists():
+                return cand
+    return bases[0] / rel_candidates[0]
+
+
+def _telegram_cmd(target: Path) -> tuple[list[str], dict[str, str] | None]:
+    if target.name == "send.py" and target.parent.name == "cos":
+        env = dict(os.environ)
+        cos_root = str(target.parents[1])
+        env["PYTHONPATH"] = f"{cos_root}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else cos_root
+        return [sys.executable, "-m", "cos", "send", "--alert"], env
+    if target.name == "tg_format.py":
+        return [sys.executable, str(target), "--deliver", "alert_route"], None
+    return [sys.executable, str(target), "--alert"], None
 
 
 def send_telegram(
@@ -70,16 +89,18 @@ def send_telegram(
     root: Path | None = None,
     sender: Path | None = None,
 ) -> bool:
-    """Best-effort Telegram alert via winston_send.py --alert."""
+    """Best-effort Telegram group alert via cos send --alert, tg_format --deliver, or custom sender."""
     target = sender if sender is not None else _default_sender(root)
     if not target.exists():
         return False
+    cmd, env = _telegram_cmd(target)
     try:
         result = subprocess.run(
-            [sys.executable, str(target), "--alert"],
+            cmd,
             input=message,
             capture_output=True,
             text=True,
+            env=env,
             timeout=60,
         )
     except (OSError, subprocess.SubprocessError):

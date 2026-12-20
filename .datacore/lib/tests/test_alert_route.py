@@ -57,6 +57,22 @@ def test_send_telegram_respects_datacore_root(tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8") == "via env root"
 
 
+def test_send_telegram_prefers_v3_cos_send_alert(tmp_path, monkeypatch):
+    out = tmp_path / "cos-alert.txt"
+    cos_dir = tmp_path / ".datacore/modules/chief-of-staff/cos"
+    cos_dir.mkdir(parents=True)
+    (cos_dir / "__init__.py").write_text("", encoding="utf-8")
+    (cos_dir / "send.py").write_text("", encoding="utf-8")
+    (cos_dir / "__main__.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"Path({str(out)!r}).write_text(' '.join(sys.argv[1:]) + ':' + sys.stdin.read())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    assert alert_route.send_telegram("v3 alert") is True
+    assert out.read_text(encoding="utf-8") == "send --alert:v3 alert"
+
+
 def test_alert_command_handles_malformed_yaml(tmp_path, monkeypatch):
     bad = tmp_path / "bad.yaml"
     bad.write_text("command: [unclosed\n", encoding="utf-8")
