@@ -79,7 +79,7 @@ The owner makes decisions on a page, not in chat. This skill covers only present
 ## Reading choices back
 
 1. When the owner says they've saved, file the answers first:
-   `python3 .datacore/lib/decision_board_collect.py --only <slug>`. This moves
+   `python3 .datacore/modules/gtd/lib/decision_board_collect.py --only <slug>`. This moves
    `~/Downloads/<slug>.decisions.json` to the default answers folder,
    `$DATACORE_STATE/decision-boards/answers/<YYYY-MM-DD>-<slug>.decisions.json`
    (owner-only, next to the boards, covered by the machine backup). Then read the

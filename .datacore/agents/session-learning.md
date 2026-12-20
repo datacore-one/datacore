@@ -669,7 +669,7 @@ User can skip with "none" or provide input.
 
 6. **Pre-write rotation (mandatory).** Before writing to any `.datacore/learning/*.md` file, rotate the current file to a timestamped backup:
    ```bash
-   python3 .datacore/lib/rotate_learning_backup.py "<filepath>"
+   python3 .datacore/modules/datacortex/lib/rotate_learning_backup.py "<filepath>"
    ```
    This copies the file to `.datacore/state/learning-backups/`, keeping the 7 most recent backups per file. If the file does not yet exist, the command is a no-op. If rotation exits non-zero, **abort the write** and report the error — do not proceed.
 

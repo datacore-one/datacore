@@ -28,8 +28,8 @@ The main conversation agent repeatedly compresses /wrap-up when context gets dee
 
 1. **Execute ALL steps.** No exceptions. No "catching up later." No "the critical pieces landed."
 2. **Step 0b is MANDATORY FIRST.** Start the checklist with the Datacore step tracker BEFORE any other work:
-   `python3 .datacore/lib/command_steps.py resume wrap-up` (continue an unfinished run), else
-   `python3 .datacore/lib/command_steps.py start wrap-up`. It writes all 12 steps as `- [ ]` lines into today's personal journal. Keep the `run_id`.
+   `python3 .datacore/modules/gtd/lib/command_steps.py resume wrap-up` (continue an unfinished run), else
+   `python3 .datacore/modules/gtd/lib/command_steps.py start wrap-up`. It writes all 12 steps as `- [ ]` lines into today's personal journal. Keep the `run_id`.
 3. **Tick each step the moment it completes:** `command_steps.py tick <run_id> <step>`, with `--note "<§12 status>"` when the status is not `run ✓`. The tracker works without any harness checklist tool; TaskCreate/TaskUpdate are an optional mirror for the on-screen view, never the record.
 4. **Step 10 (consolidated report) is the ENTIRE POINT.** Output it as a single unbroken text block.
 5. **If a step fails, document the failure, tick it with the failure as its note, and move on. Never skip silently.**

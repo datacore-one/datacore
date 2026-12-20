@@ -615,7 +615,7 @@ STRUCTURAL INTEGRITY AUDIT
 
 Running full audit...
 
-[Execute: python ~/.datacore/lib/structural_integrity.py]
+[Execute: python ~/.datacore/modules/dev/lib/structural_integrity.py]
 
 **By Space:**
 
@@ -866,7 +866,7 @@ Files with frontmatter `tags: [array]` (should be inline #tags):
 Total: X files need migration
 
 [If any found:]
-"Run tag migrator: python .datacore/lib/tag_migrator.py migrate [path] --apply"
+"Run tag migrator: python .datacore/modules/datacortex/lib/tag_migrator.py migrate [path] --apply"
 
 **Unregistered Tags Found:**
 

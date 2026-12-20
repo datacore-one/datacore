@@ -48,10 +48,10 @@ no new terminal window, no subprocess that does it for you.
 
 3. **Record every file this session wrote**, including files written through
    Bash, which the transcript does not count:
-   `python3 ~/Data/.datacore/lib/wrap_up_mechanics.py files --add <path>...`
+   `python3 ~/Data/.datacore/modules/gtd/lib/wrap_up_mechanics.py files --add <path>...`
 
 4. **Checkpoint:**
-   `python3 ~/Data/.datacore/lib/handover.py checkpoint --topic "<3-6 words>" --mode <mode> --inflight <json file>`
+   `python3 ~/Data/.datacore/modules/gtd/lib/handover.py checkpoint --topic "<3-6 words>" --mode <mode> --inflight <json file>`
 
    It commits and pushes the session's files with `/wrap-up`'s rules
    (session files only, default branch only, others' changes reported and

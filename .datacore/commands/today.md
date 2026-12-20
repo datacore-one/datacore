@@ -88,9 +88,9 @@ task tools, any MCP client, Hermes/OpenClaw agents, unattended runs), because th
 checklist lives in today's personal journal, not in the harness.
 
 ```bash
-python3 .datacore/lib/command_steps.py resume today     # an unfinished run from earlier today? continue it
-python3 .datacore/lib/command_steps.py start today      # otherwise: writes every "## Step N" below as "- [ ]"
-python3 .datacore/lib/command_steps.py tick <run_id> 1  # this step is done
+python3 .datacore/modules/gtd/lib/command_steps.py resume today     # an unfinished run from earlier today? continue it
+python3 .datacore/modules/gtd/lib/command_steps.py start today      # otherwise: writes every "## Step N" below as "- [ ]"
+python3 .datacore/modules/gtd/lib/command_steps.py tick <run_id> 1  # this step is done
 ```
 
 (Over MCP: `datacore_command_steps` with `op: resume | start | tick | status`.)
@@ -113,7 +113,7 @@ python3 .datacore/lib/command_steps.py tick <run_id> 1  # this step is done
 Check if today's briefing already exists, and whether it is a real one:
 
 ```bash
-python3 .datacore/lib/briefing_state.py      # NO_FILE | NO_BRIEFING | STUB | EXISTS
+python3 .datacore/modules/chief-of-staff/lib/briefing_state.py      # NO_FILE | NO_BRIEFING | STUB | EXISTS
 ```
 
 `STUB` is a `## Daily Briefing` without its narrative sections (Good Morning,
@@ -301,7 +301,7 @@ gh api notifications --jq '.[] | select(.unread)' 2>/dev/null
 Then check sprint files against their PRs, for every space that has sprints:
 
 ```bash
-python3 .datacore/lib/sprint_files.py health --space <space>   # each space with sprints
+python3 .datacore/modules/roadmap/lib/sprint_files.py health --space <space>   # each space with sprints
 ```
 
 **The nightly GitHub triage board.** The executor agent runs the `github-triage`
@@ -401,7 +401,7 @@ Show the commit messages (abbreviated) so the user knows WHAT changed, not just 
 ## Step 8b: Check the Overnight Learning Sweep
 
 ```bash
-python3 ~/Data/.datacore/lib/session_learning_sweep.py --status | tail -4
+python3 ~/Data/.datacore/modules/datacortex/lib/session_learning_sweep.py --status | tail -4
 tail -3 ~/.datacore/state/session-learning.log
 ```
 
@@ -426,7 +426,7 @@ This step exists because its absence was a real bug. Wrap-up §6 deferred engram
 
 ## Step 8c: Read the week this day belongs to
 
-    python3 .datacore/lib/weekly_plan_fragment.py read
+    python3 .datacore/modules/gtd/lib/weekly_plan_fragment.py read
 
 The briefing has always started from tasks and the calendar, as if no week had
 been planned. On 2026-09-09 a week was planned in detail — priorities, sequencing
@@ -508,7 +508,7 @@ arrive in `[N]-trading/0-inbox/reports/`, are included in this briefing, and are
 then filed (owner decision 2026-10-18):
 
 ```bash
-python3 .datacore/lib/inbox_reports.py list --space [N]-trading
+python3 .datacore/modules/gtd/lib/inbox_reports.py list --space [N]-trading
 ```
 
 The market phase analysis is one of them. The `nightshift-market-phase` timer on
@@ -525,7 +525,7 @@ Once the briefing is written to the journal, file exactly the reports you
 listed (a report that arrived meanwhile waits for tomorrow):
 
 ```bash
-python3 .datacore/lib/inbox_reports.py file --space [N]-trading --to 1-tracks/trading/reports <each listed path>
+python3 .datacore/modules/gtd/lib/inbox_reports.py file --space [N]-trading --to 1-tracks/trading/reports <each listed path>
 ```
 
 **Learning-loop wake reports.** An agent with a nightly learning loop writes a wake
@@ -739,7 +739,7 @@ The section comes from the one generator, rendered by chief-of-staff. Pull the
 box's briefing first, then render it:
 
 ```bash
-python3 .datacore/lib/artifact_sync.py --role client
+python3 .datacore/modules/dev/lib/artifact_sync.py --role client
 python3 .datacore/modules/chief-of-staff/server/lib/cos_journal.py
 ```
 
@@ -783,7 +783,7 @@ For each team space where the user is a contributor:
 
 1. Run carryover sync:
    ```bash
-   python3 .datacore/lib/standup_sync.py carryover \
+   python3 .datacore/modules/meetings/lib/standup_sync.py carryover \
      --space [space_path] \
      --contributor [user]
    ```
@@ -848,7 +848,7 @@ happens. Read the prompt and follow it.
 
 ## Step 19: Verify Completion
 
-Run `python3 .datacore/lib/command_steps.py status <run_id>`. Every step except
+Run `python3 .datacore/modules/gtd/lib/command_steps.py status <run_id>`. Every step except
 this one must be in `done`; go back and finish any that is `pending`, then
 `tick <run_id> 19`. Print console summary of top 3 priorities.
 

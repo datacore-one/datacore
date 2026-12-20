@@ -302,7 +302,7 @@ Task(
 ### Step 5b: Build Standup Block Inputs (deterministic helper)
 
 Before spawning the team-space journal-entry-writer, call the helper script
-`.datacore/lib/standup_inputs.py` to derive the three Standup-block fields.
+`.datacore/modules/meetings/lib/standup_inputs.py` to derive the three Standup-block fields.
 This is a **deterministic substitute** for in-prompt logic — do not
 re-implement scoring, matching, or filtering yourself.
 
@@ -322,7 +322,7 @@ re-implement scoring, matching, or filtering yourself.
 2. Invoke the helper:
 
    ```bash
-   python3 .datacore/lib/standup_inputs.py \
+   python3 .datacore/modules/meetings/lib/standup_inputs.py \
      --space {space} \
      --contributor {contributor} \
      --accomplishments-file "$ACCS" \

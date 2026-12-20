@@ -74,11 +74,11 @@ Engrams encode learned behavioral patterns that improve task quality.
 When auditing the system, run the recall-coverage check as a first-class step:
 
 ```bash
-python3 .datacore/lib/audit_recall_coverage.py
+python3 .datacore/modules/datacortex/lib/audit_recall_coverage.py
 # Machine-readable:
-python3 .datacore/lib/audit_recall_coverage.py --json
+python3 .datacore/modules/datacortex/lib/audit_recall_coverage.py --json
 # Strict (exit 1 on drift):
-python3 .datacore/lib/audit_recall_coverage.py --strict
+python3 .datacore/modules/datacortex/lib/audit_recall_coverage.py --strict
 ```
 
 The audit reports three drift categories:
@@ -91,7 +91,7 @@ The audit reports three drift categories:
 
 Triage rules:
 - Missing or empty: add a default block via
-  `python3 .datacore/lib/migrate_recall.py --paths <path>`
+  `python3 .datacore/modules/datacortex/lib/migrate_recall.py --paths <path>`
 - Failure-mode uncovered: ALWAYS surface to the user. These are engrams the
   command should explicitly declare; auto-fix is unsafe because false positives
   on tag matches happen.
