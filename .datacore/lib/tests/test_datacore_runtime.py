@@ -32,6 +32,31 @@ def test_load_optional_module_skips_empty_pycache_namespace_shadow(tmp_path, mon
         sys.modules.pop("shadow_pkg", None)
 
 
+def test_load_optional_module_prepends_even_when_lib_dir_already_after_shadow(tmp_path, monkeypatch):
+    """If module lib is already on sys.path AFTER the shadow dir, prepend still wins (including dotted names)."""
+    shadow_root = tmp_path / "core_lib"
+    (shadow_root / "dotted_pkg" / "__pycache__").mkdir(parents=True)
+
+    mod_lib_root = tmp_path / ".datacore" / "modules" / "demo" / "lib"
+    pkg = mod_lib_root / "dotted_pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "sub.py").write_text("TAG = 'ok'\n", encoding="utf-8")
+
+    # Place shadow_root BEFORE mod_lib_root on sys.path
+    monkeypatch.setattr(sys, "path", [str(shadow_root), str(mod_lib_root), *sys.path])
+    for name in ("dotted_pkg.sub", "dotted_pkg"):
+        sys.modules.pop(name, None)
+    try:
+        loaded = runtime.load_optional_module("dotted_pkg.sub", owner_module="demo", root=tmp_path)
+        assert loaded is not None
+        assert getattr(loaded, "TAG", None) == "ok"
+        assert sys.path[0] == str(shadow_root)  # restored cleanly
+    finally:
+        for name in ("dotted_pkg.sub", "dotted_pkg"):
+            sys.modules.pop(name, None)
+
+
 def test_openclaw_gateway_prompt_requires_absolute_paths_under_workspace(tmp_path, monkeypatch):
     seen = {}
 
