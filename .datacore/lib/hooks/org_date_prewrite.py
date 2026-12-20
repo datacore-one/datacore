@@ -21,6 +21,30 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from date_utils import find_mismatches  # noqa: E402
 
 
+def _extract_new_text(tool_input: dict) -> str:
+    """Gather new text being written by Edit, Write, or MultiEdit."""
+    if "new_string" in tool_input:
+        return tool_input.get("new_string", "") or ""
+    if "content" in tool_input:
+        return tool_input.get("content", "") or ""
+    if "edits" in tool_input:
+        return "\n".join(edit.get("new_string") or "" for edit in tool_input.get("edits", []))
+    return ""
+
+
+def _format_block_message(file_path: str, mismatches: list[dict]) -> str:
+    lines = [f"BLOCKED: Wrong day-of-week name(s) in write to {os.path.basename(file_path)}:"]
+    for mm in mismatches[:10]:
+        lines.append(f"  {mm['date']} claimed {mm['claimed']}, actual is {mm['actual']}")
+    if len(mismatches) > 10:
+        lines.append(f"  ... and {len(mismatches) - 10} more")
+    lines.append(
+        "Use .datacore/lib/date_utils.py (or the datacore.date MCP tool) to get "
+        "correct day names. Never type day-of-week from memory."
+    )
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     raw = sys.stdin.read(2 * 1024 * 1024)
     try:
@@ -30,43 +54,13 @@ def main() -> None:
 
     tool_input = data.get("tool_input", {})
     file_path = tool_input.get("file_path", "") or tool_input.get("file", "")
-    if not file_path or not file_path.endswith((".org", ".md")):
-        sys.stdout.write(raw)
-        sys.exit(0)
-
-    # Gather new content from Edit or Write
-    new_text = ""
-    if "new_string" in tool_input:
-        new_text = tool_input.get("new_string", "") or ""
-    elif "content" in tool_input:
-        new_text = tool_input.get("content", "") or ""
-    elif "edits" in tool_input:  # MultiEdit
-        for edit in tool_input.get("edits", []):
-            new_text += "\n" + (edit.get("new_string") or "")
-
-    if not new_text:
-        sys.stdout.write(raw)
-        sys.exit(0)
-
-    mismatches = find_mismatches(new_text)
+    new_text = _extract_new_text(tool_input) if file_path.endswith((".org", ".md")) else ""
+    mismatches = find_mismatches(new_text) if new_text else []
     if not mismatches:
         sys.stdout.write(raw)
         sys.exit(0)
 
-    lines = [
-        f"BLOCKED: Wrong day-of-week name(s) in write to {os.path.basename(file_path)}:",
-    ]
-    for mm in mismatches[:10]:
-        lines.append(
-            f"  {mm['date']} claimed {mm['claimed']}, actual is {mm['actual']}"
-        )
-    if len(mismatches) > 10:
-        lines.append(f"  ... and {len(mismatches) - 10} more")
-    lines.append(
-        "Use .datacore/lib/date_utils.py (or the datacore.date MCP tool) to get "
-        "correct day names. Never type day-of-week from memory."
-    )
-    sys.stderr.write("\n".join(lines) + "\n")
+    sys.stderr.write(_format_block_message(file_path, mismatches))
     sys.exit(2)
 
 
