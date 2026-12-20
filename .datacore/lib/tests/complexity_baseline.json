@@ -51,46 +51,6 @@
     "mccabe": 16,
     "span": 49
   },
-  "delegation.py::_finding": {
-    "mccabe": 19,
-    "span": 26
-  },
-  "delegation.py::filing_problem": {
-    "mccabe": 22,
-    "span": 28
-  },
-  "delegation.py::main": {
-    "mccabe": 35,
-    "span": 67
-  },
-  "delegation.py::outcomes.count": {
-    "mccabe": 12,
-    "span": 11
-  },
-  "delegation.py::report_requests": {
-    "mccabe": 12,
-    "span": 31
-  },
-  "delegation.py::request_stages": {
-    "mccabe": 25,
-    "span": 27
-  },
-  "delegation.py::review": {
-    "mccabe": 20,
-    "span": 20
-  },
-  "delegation.py::tell": {
-    "mccabe": 22,
-    "span": 31
-  },
-  "delegation.py::who.rows": {
-    "mccabe": 11,
-    "span": 14
-  },
-  "delegation.py::who_text": {
-    "mccabe": 11,
-    "span": 15
-  },
   "env_utils.py::parse_env_file": {
     "mccabe": 15,
     "span": 46
@@ -179,26 +139,6 @@
     "mccabe": 40,
     "span": 78
   },
-  "jobcheck.py::check_artifact": {
-    "mccabe": 11,
-    "span": 21
-  },
-  "jobcheck.py::load": {
-    "mccabe": 26,
-    "span": 24
-  },
-  "jobcheck.py::main": {
-    "mccabe": 11,
-    "span": 19
-  },
-  "jobcheck.py::run": {
-    "mccabe": 13,
-    "span": 35
-  },
-  "jobcheck.py::type_error": {
-    "mccabe": 30,
-    "span": 42
-  },
   "jobs/awake.py::_asl_log": {
     "mccabe": 14,
     "span": 44
@@ -210,26 +150,6 @@
   "jobs/awake.py::in_dark_wake": {
     "mccabe": 13,
     "span": 41
-  },
-  "jobs/manifest.py::_build_artifact": {
-    "mccabe": 16,
-    "span": 43
-  },
-  "jobs/manifest.py::_build_job": {
-    "mccabe": 32,
-    "span": 99
-  },
-  "jobs/manifest.py::_cli": {
-    "mccabe": 21,
-    "span": 22
-  },
-  "jobs/manifest.py::known_machines": {
-    "mccabe": 13,
-    "span": 22
-  },
-  "jobs/manifest.py::overlay": {
-    "mccabe": 15,
-    "span": 15
   },
   "ledger_attest.py::_identity": {
     "mccabe": 12,
@@ -290,37 +210,5 @@
   "secret_http.py::urlopen": {
     "mccabe": 15,
     "span": 28
-  },
-  "spaces.py::_configuration": {
-    "mccabe": 24,
-    "span": 31
-  },
-  "spaces.py::_folder_for": {
-    "mccabe": 14,
-    "span": 27
-  },
-  "spaces.py::_from_marker": {
-    "mccabe": 11,
-    "span": 23
-  },
-  "spaces.py::_plain_roles": {
-    "mccabe": 15,
-    "span": 29
-  },
-  "spaces.py::_role_values": {
-    "mccabe": 17,
-    "span": 27
-  },
-  "spaces.py::_validate_remote_block": {
-    "mccabe": 18,
-    "span": 21
-  },
-  "spaces.py::_walk": {
-    "mccabe": 12,
-    "span": 23
-  },
-  "spaces.py::discover_spaces": {
-    "mccabe": 25,
-    "span": 96
   }
 }

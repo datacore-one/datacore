@@ -71,27 +71,36 @@ def roster_path() -> Path:
     return Path.home() / "Data" / _REL
 
 
+def _is_valid_machine_name(value: object) -> bool:
+    return isinstance(value, str) and bool(_MACHINE_RE.fullmatch(value))
+
+
+def _roster_entry_names(host: object, cfg: object) -> list[str]:
+    if not _is_valid_machine_name(host) or not isinstance(cfg, dict):
+        raise ManifestError("invalid machine roster entry")
+    names = [host]
+    alias = cfg.get("manifest_machine")
+    if alias is not None:
+        if not _is_valid_machine_name(alias):
+            raise ManifestError("invalid manifest_machine alias")
+        names.append(alias)
+    return names
+
+
 def known_machines(path: Path | None = None) -> frozenset[str] | None:
     """Absent installation config permits shape-only validation; invalid does not."""
-    path = path or roster_path()
+    target = path or roster_path()
     try:
-        data = yaml.safe_load(path.read_text())
+        data = yaml.safe_load(target.read_text())
     except FileNotFoundError:
         return None
     except (OSError, yaml.YAMLError) as error:
         raise ManifestError("cannot read a valid machine roster") from error
     if not isinstance(data, dict) or not isinstance(data.get("servers"), dict):
         raise ManifestError("machine roster must contain a servers mapping")
-    names = set()
+    names: set[str] = set()
     for host, cfg in data["servers"].items():
-        if not isinstance(host, str) or not _MACHINE_RE.fullmatch(host) or not isinstance(cfg, dict):
-            raise ManifestError("invalid machine roster entry")
-        names.add(host)
-        alias = cfg.get("manifest_machine")
-        if alias is not None:
-            if not isinstance(alias, str) or not _MACHINE_RE.fullmatch(alias):
-                raise ManifestError("invalid manifest_machine alias")
-            names.add(alias)
+        names.update(_roster_entry_names(host, cfg))
     return frozenset(names)
 
 
@@ -191,24 +200,40 @@ def role(name: str, path: Path | None = None) -> str | None:
     return found[0] if found else None
 
 
+def _cli_jobs(args: list[str]) -> list[str]:
+    # The effective job list, one `name<TAB>machine<TAB>cmd` per line: what
+    # this install runs, tracked and local together.
+    doc = effective_doc(Path(args[0]) if args else OWN_TRACKED)
+    rows: list[str] = []
+    for job in doc.get("jobs") or []:
+        if isinstance(job, dict):
+            rows.append(f"{job.get('name')}\t{job.get('machine')}\t{job.get('cmd')}")
+    return rows
+
+
+def _cli_role_ssh(args: list[str]) -> list[str]:
+    aliases = (ssh_alias(m) for m in role_all(args[0]))
+    return [alias for alias in aliases if alias]
+
+
+def _cli_dispatch(cmd: str, args: list[str]) -> list[str] | None:
+    handlers = {
+        ("ssh-hosts", 0): lambda a: ssh_hosts(),
+        ("ssh-alias", 1): lambda a: [ssh_alias(a[0]) or ""],
+        ("role", 1): lambda a: role_all(a[0]),
+        ("role-ssh", 1): _cli_role_ssh,
+        ("jobs", 0): _cli_jobs,
+        ("jobs", 1): _cli_jobs,
+    }
+    handler = handlers.get((cmd, len(args)))
+    return handler(args) if handler is not None else None
+
+
 def _cli(argv: list[str]) -> int:
     """For shell callers: `manifest.py ssh-alias MACHINE | ssh-hosts | role NAME
     | role-ssh NAME`. Prints one value per line; prints nothing when unset."""
-    if argv[:1] == ["ssh-hosts"] and len(argv) == 1:
-        out = ssh_hosts()
-    elif argv[:1] == ["ssh-alias"] and len(argv) == 2:
-        out = [ssh_alias(argv[1]) or ""]
-    elif argv[:1] == ["role"] and len(argv) == 2:
-        out = role_all(argv[1])
-    elif argv[:1] == ["role-ssh"] and len(argv) == 2:
-        out = [a for a in (ssh_alias(m) for m in role_all(argv[1])) if a]
-    elif argv[:1] == ["jobs"] and len(argv) in (1, 2):
-        # The effective job list, one `name<TAB>machine<TAB>cmd` per line: what
-        # this install runs, tracked and local together.
-        doc = effective_doc(Path(argv[1]) if len(argv) == 2 else OWN_TRACKED)
-        out = [f"{j.get('name')}\t{j.get('machine')}\t{j.get('cmd')}"
-               for j in doc.get("jobs") or [] if isinstance(j, dict)]
-    else:
+    out = _cli_dispatch(argv[0], argv[1:]) if argv else None
+    if out is None:
         print("usage: manifest.py ssh-hosts | ssh-alias MACHINE | role NAME | role-ssh NAME | jobs [MANIFEST]")
         return 2
     print("\n".join(o for o in out if o))
@@ -345,20 +370,26 @@ def local_for(tracked: Path) -> Path | None:
     return None
 
 
+def _merge_jobs(base_jobs: list, local_jobs: list) -> list:
+    mine = [j for j in local_jobs if isinstance(j, dict)]
+    by_name = {j.get("name"): j for j in mine}
+    merged = []
+    for job in base_jobs:
+        name = job.get("name") if isinstance(job, dict) else None
+        merged.append(by_name.pop(name, job))
+    merged.extend(j for j in mine if j.get("name") in by_name)
+    return merged
+
+
 def overlay(base: dict | None, local: dict | None) -> dict:
     """`base` with `local`'s jobs laid over it: same name replaces, in place;
     local-only jobs follow, in the local file's order."""
-    base = base if isinstance(base, dict) else {}
-    local = local if isinstance(local, dict) else {}
-    out = {**{k: v for k, v in local.items() if k != "jobs"}, **base}
-    mine = [j for j in (local.get("jobs") or []) if isinstance(j, dict)]
-    by_name = {j.get("name"): j for j in mine}
-    merged = []
-    for j in base.get("jobs") or []:
-        name = j.get("name") if isinstance(j, dict) else None
-        merged.append(by_name.pop(name) if name in by_name else j)
-    merged += [j for j in mine if j.get("name") in by_name]
-    out["jobs"] = merged
+    base_doc = base if isinstance(base, dict) else {}
+    local_doc = local if isinstance(local, dict) else {}
+    out = dict(local_doc)
+    out.pop("jobs", None)
+    out.update(base_doc)
+    out["jobs"] = _merge_jobs(base_doc.get("jobs") or [], local_doc.get("jobs") or [])
     return out
 
 
@@ -472,44 +503,54 @@ def _require_str(raw: dict, key: str, ref: str, errors: list[str]) -> str | None
     return value
 
 
-def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str], machines: frozenset[str] | None) -> Job | None:
-    if not isinstance(raw, dict):
-        errors.append(f"job #{index}: must be a mapping (got {type(raw).__name__})")
-        return None
+def _is_hhmm(value: object) -> bool:
+    return isinstance(value, str) and bool(_HHMM.match(value))
 
-    ref = _job_ref(raw, index)
-    start = len(errors)
 
+def _is_numeric(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def _optional_str_list(raw: dict, key: str, ref: str, errors: list[str]) -> list[str]:
+    value = raw.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        errors.append(f"{ref}: field '{key}' must be a list of strings (got {value!r})")
+        return []
+    return list(value)
+
+
+def _validate_job_name(raw: dict, ref: str, errors: list[str], seen_names: set[str]) -> str | None:
     name = _require_str(raw, "name", ref, errors)
-    if name is not None:
-        if name in seen_names:
-            errors.append(f"{ref}: duplicate job name {name!r}")
-        else:
-            seen_names.add(name)
+    if name is None:
+        return None
+    if name in seen_names:
+        errors.append(f"{ref}: duplicate job name {name!r}")
+    else:
+        seen_names.add(name)
+    return name
 
+
+def _validate_job_machine(
+    raw: dict, ref: str, errors: list[str], machines: frozenset[str] | None
+) -> str | None:
     machine = _require_str(raw, "machine", ref, errors)
-    _known = machines
-    if machine is not None and _known is not None and machine not in _known:
+    if machine is None:
+        return None
+    if machines is not None and machine not in machines:
         errors.append(
             f"{ref}: unknown machine {machine!r} "
-            f"(not in the installation roster: {', '.join(sorted(_known))})"
+            f"(not in the installation roster: {', '.join(sorted(machines))})"
         )
-    elif machine is not None and not _MACHINE_RE.match(machine):
+    elif not _MACHINE_RE.match(machine):
         errors.append(
             f"{ref}: unknown machine {machine!r} "
             f"(expected a lowercase host name from the installation's roster)"
         )
+    return machine
 
-    schedule = _require_str(raw, "schedule", ref, errors)
-    cmd = _require_str(raw, "cmd", ref, errors)
 
-    artifacts = _build_artifacts(raw, ref, errors)
-
-    required_env = raw.get("required_env", [])
-    if not isinstance(required_env, list) or not all(isinstance(x, str) for x in required_env):
-        errors.append(
-            f"{ref}: field 'required_env' must be a list of strings (got {required_env!r})"
-        )
+def _validate_job_options(raw: dict, ref: str, errors: list[str]) -> dict[str, object]:
+    required_env = _optional_str_list(raw, "required_env", ref, errors)
 
     on_fail = raw.get("on_fail", "log")
     if not isinstance(on_fail, str) or on_fail not in ON_FAILS:
@@ -518,14 +559,7 @@ def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str],
             f"(expected one of: {', '.join(sorted(ON_FAILS))})"
         )
 
-    require_synced_repos = raw.get("require_synced_repos", [])
-    if not isinstance(require_synced_repos, list) or not all(
-        isinstance(x, str) for x in require_synced_repos
-    ):
-        errors.append(
-            f"{ref}: field 'require_synced_repos' must be a list of strings "
-            f"(got {require_synced_repos!r})"
-        )
+    require_synced_repos = _optional_str_list(raw, "require_synced_repos", ref, errors)
 
     delegate = raw.get("delegate", True)
     if not isinstance(delegate, bool):
@@ -537,9 +571,24 @@ def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str],
 
     trigger = raw.get("trigger")
     if trigger is not None and trigger not in TRIGGERS:
-        errors.append(f"{ref}: unknown trigger {trigger!r} "
-                      f"(expected one of: {', '.join(sorted(TRIGGERS))})")
+        errors.append(
+            f"{ref}: unknown trigger {trigger!r} "
+            f"(expected one of: {', '.join(sorted(TRIGGERS))})"
+        )
 
+    return {
+        "required_env": required_env,
+        "on_fail": on_fail,
+        "require_synced_repos": require_synced_repos,
+        "delegate": delegate,
+        "repair": repair,
+        "trigger": trigger,
+    }
+
+
+def _validate_job_gate(
+    raw: dict, trigger: object, ref: str, errors: list[str]
+) -> tuple[str | None, str | None]:
     every, after = raw.get("every"), raw.get("after")
     if after is not None and every is None:
         every = "day"
@@ -548,13 +597,31 @@ def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str],
             errors.append(f"{ref}: unknown every {every!r} (expected one of: {', '.join(sorted(EVERY))})")
         if trigger != "arrival":
             errors.append(f"{ref}: every/after gate an arrival duty only (trigger is {trigger!r})")
-    if after is not None and not (isinstance(after, str) and _HHMM.match(after)):
+    if after is not None and not _is_hhmm(after):
         errors.append(f"{ref}: field 'after' must be a local time \"HH:MM\" (got {after!r})")
+    return every, after
+
+
+def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str], machines: frozenset[str] | None) -> Job | None:
+    if not isinstance(raw, dict):
+        errors.append(f"job #{index}: must be a mapping (got {type(raw).__name__})")
+        return None
+
+    ref = _job_ref(raw, index)
+    start = len(errors)
+
+    name = _validate_job_name(raw, ref, errors, seen_names)
+    machine = _validate_job_machine(raw, ref, errors, machines)
+    schedule = _require_str(raw, "schedule", ref, errors)
+    cmd = _require_str(raw, "cmd", ref, errors)
+    artifacts = _build_artifacts(raw, ref, errors)
+    opts = _validate_job_options(raw, ref, errors)
+    every, after = _validate_job_gate(raw, opts["trigger"], ref, errors)
 
     if len(errors) != start:
         return None
-    for a in artifacts or []:
-        a.every, a.after = every, after
+    for artifact in artifacts or []:
+        artifact.every, artifact.after = every, after
 
     return Job(
         name=name,
@@ -562,14 +629,9 @@ def _build_job(raw: object, index: int, errors: list[str], seen_names: set[str],
         schedule=schedule,
         cmd=cmd,
         artifacts=artifacts,
-        required_env=list(required_env),
-        on_fail=on_fail,
-        require_synced_repos=list(require_synced_repos),
-        delegate=delegate,
-        repair=repair,
-        trigger=trigger,
         every=every,
         after=after,
+        **opts,
     )
 
 
@@ -595,6 +657,18 @@ def _build_artifacts(raw: dict, job_ref: str, errors: list[str]) -> list[Artifac
     return artifacts
 
 
+def _validate_artifact_arg(check: str | None, arg: object, ref: str, errors: list[str]) -> None:
+    if check in _NO_ARG_CHECKS:
+        if arg is not None:
+            errors.append(f"{ref}: check {check!r} must not have an 'arg' (got {arg!r})")
+    elif check == "json_has_keys":
+        if not isinstance(arg, list):
+            errors.append(f"{ref}: check 'json_has_keys' requires a list 'arg' (got {arg!r})")
+    elif check in ("regex", "last_line_regex"):
+        if not isinstance(arg, str):
+            errors.append(f"{ref}: check {check!r} requires a string 'arg' (got {arg!r})")
+
+
 def _build_artifact(raw: object, job_ref: str, index: int, errors: list[str]) -> Artifact | None:
     ref = f"{job_ref}, artifact #{index}"
 
@@ -603,7 +677,6 @@ def _build_artifact(raw: object, job_ref: str, index: int, errors: list[str]) ->
         return None
 
     start = len(errors)
-
     path = _require_str(raw, "path", ref, errors)
 
     check = raw.get("check", "exists")
@@ -614,21 +687,11 @@ def _build_artifact(raw: object, job_ref: str, index: int, errors: list[str]) ->
         check = None
 
     max_age_hours = raw.get("max_age_hours")
-    if max_age_hours is not None and (
-        isinstance(max_age_hours, bool) or not isinstance(max_age_hours, (int, float))
-    ):
+    if max_age_hours is not None and not _is_numeric(max_age_hours):
         errors.append(f"{ref}: field 'max_age_hours' must be numeric (got {max_age_hours!r})")
 
     arg = raw.get("arg")
-    if check in _NO_ARG_CHECKS:
-        if arg is not None:
-            errors.append(f"{ref}: check {check!r} must not have an 'arg' (got {arg!r})")
-    elif check == "json_has_keys":
-        if not isinstance(arg, list):
-            errors.append(f"{ref}: check 'json_has_keys' requires a list 'arg' (got {arg!r})")
-    elif check in ("regex", "last_line_regex"):
-        if not isinstance(arg, str):
-            errors.append(f"{ref}: check {check!r} requires a string 'arg' (got {arg!r})")
+    _validate_artifact_arg(check, arg, ref, errors)
 
     since = raw.get("since")
     if since is not None and since not in SINCE:

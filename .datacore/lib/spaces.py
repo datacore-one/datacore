@@ -153,13 +153,7 @@ def _has_forbidden_secret_key(obj: object) -> bool:
     return False
 
 
-def _validate_remote_block(remote_block: object) -> None:
-    """Validate the ``remote:`` block for a ``type: remote`` space (DIP-0051)."""
-    if not isinstance(remote_block, dict):
-        raise ValueError("remote configuration must be a mapping")
-    if _has_forbidden_secret_key(remote_block):
-        raise ValueError("remote space configuration must not contain credentials")
-    url = remote_block.get("url")
+def _validate_remote_url(url: object) -> None:
     if not isinstance(url, str) or not url.strip():
         raise ValueError("remote.url must be a non-empty string")
     parsed = urlsplit(url.strip())
@@ -167,18 +161,59 @@ def _validate_remote_block(remote_block: object) -> None:
         raise ValueError("remote.url must be a valid http(s) URL")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("remote.url must not embed credentials")
-    if "auth" in remote_block and remote_block["auth"] is not None:
-        if not isinstance(remote_block["auth"], str) or not remote_block["auth"].strip():
+
+
+def _validate_remote_options(remote_block: dict) -> None:
+    auth = remote_block.get("auth")
+    if auth is not None:
+        if not isinstance(auth, str) or not auth.strip():
             raise ValueError("remote.auth must be a non-empty string")
-    if "cache_ttl_seconds" in remote_block and remote_block["cache_ttl_seconds"] is not None:
-        ttl = remote_block["cache_ttl_seconds"]
+    ttl = remote_block.get("cache_ttl_seconds")
+    if ttl is not None:
         if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 0:
             raise ValueError("remote.cache_ttl_seconds must be a non-negative integer")
+
+
+def _validate_remote_block(remote_block: object) -> None:
+    """Validate the ``remote:`` block for a ``type: remote`` space (DIP-0051)."""
+    if not isinstance(remote_block, dict):
+        raise ValueError("remote configuration must be a mapping")
+    if _has_forbidden_secret_key(remote_block):
+        raise ValueError("remote space configuration must not contain credentials")
+    _validate_remote_url(remote_block.get("url"))
+    _validate_remote_options(remote_block)
 
 
 def data_root() -> Path:
     """The install root. ``DATACORE_ROOT`` wins, else ``~/Data``."""
     return Path(os.environ.get("DATACORE_ROOT", Path.home() / "Data"))
+
+
+def _validate_remote_config(loaded: dict, block: dict) -> None:
+    if _has_forbidden_secret_key(loaded):
+        raise ValueError('remote space configuration must not contain credentials')
+    nested_remote = block.get('remote')
+    top_remote = loaded.get('remote')
+    if nested_remote is not None and top_remote is not None:
+        raise ValueError('duplicate remote configuration block')
+    remote_block = nested_remote if nested_remote is not None else top_remote
+    if remote_block is not None:
+        _validate_remote_block(remote_block)
+
+
+def _validate_space_block(loaded: dict) -> None:
+    block = loaded['space']
+    if not isinstance(block, dict):
+        raise ValueError('space marker is not a mapping')
+    for key in ('name', 'type', 'owner', 'parent', 'backend'):
+        value = block.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError('space identity fields must be strings')
+    backend = loaded.get('backend')
+    if backend is not None and not isinstance(backend, str):
+        raise ValueError('space backend must be a string')
+    if block.get('type') == 'remote':
+        _validate_remote_config(loaded, block)
 
 
 def _configuration(path: Path) -> dict | None:
@@ -193,24 +228,7 @@ def _configuration(path: Path) -> dict | None:
     if not isinstance(loaded, dict):
         raise ValueError('space configuration is not a mapping')
     if 'space' in loaded:
-        block = loaded['space']
-        if not isinstance(block, dict):
-            raise ValueError('space marker is not a mapping')
-        for key in ('name', 'type', 'owner', 'parent', 'backend'):
-            if key in block and block[key] is not None and not isinstance(block[key], str):
-                raise ValueError('space identity fields must be strings')
-        if 'backend' in loaded and loaded['backend'] is not None and not isinstance(loaded['backend'], str):
-            raise ValueError('space backend must be a string')
-        if block.get('type') == 'remote':
-            if _has_forbidden_secret_key(loaded):
-                raise ValueError('remote space configuration must not contain credentials')
-            has_nested_remote = 'remote' in block and block['remote'] is not None
-            has_top_remote = 'remote' in loaded and loaded['remote'] is not None
-            if has_nested_remote and has_top_remote:
-                raise ValueError('duplicate remote configuration block')
-            remote_block = block['remote'] if has_nested_remote else loaded.get('remote')
-            if remote_block is not None:
-                _validate_remote_block(remote_block)
+        _validate_space_block(loaded)
     return loaded
 
 
@@ -248,25 +266,36 @@ def read_marker(path: Path, *, strict: bool = False) -> dict | None:
     return pair[0] if pair is not None else None
 
 
+def _list_subdirs(root: Path, *, reject_invalid: bool) -> list[Path] | None:
+    try:
+        return sorted(p for p in root.iterdir() if p.is_dir())
+    except (PermissionError, OSError):
+        if reject_invalid:
+            raise ValueError('space traversal incomplete; discovery refused') from None
+        return None
+
+
+def _record_alias(entry: Path, *, reject_aliases: bool, aliases: list[Path] | None) -> None:
+    if not reject_aliases or not _looks_like_space(entry):
+        return
+    if aliases is None:
+        raise ValueError('space alias crosses its directory boundary')
+    aliases.append(entry)
+
+
 def _walk(root: Path, depth: int = 1, *, reject_aliases: bool = False,
           reject_invalid: bool = False, aliases: list[Path] | None = None):
     """Directories worth testing for a marker, breadth-first, depth-bounded."""
     if depth > MAX_DEPTH:
         return
-    try:
-        entries = sorted(p for p in root.iterdir() if p.is_dir())
-    except (PermissionError, OSError):
-        if reject_invalid:
-            raise ValueError('space traversal incomplete; discovery refused') from None
+    entries = _list_subdirs(root, reject_invalid=reject_invalid)
+    if entries is None:
         return
     for entry in entries:
         if entry.name in SKIP_DIRS:
             continue
         if entry.is_symlink():
-            if reject_aliases and _looks_like_space(entry):
-                if aliases is None:
-                    raise ValueError('space alias crosses its directory boundary')
-                aliases.append(entry)
+            _record_alias(entry, reject_aliases=reject_aliases, aliases=aliases)
             continue
         yield entry
         yield from _walk(entry, depth + 1, reject_aliases=reject_aliases,
@@ -337,19 +366,25 @@ def _legacy_dirs(root: Path) -> list[Path]:
     )
 
 
+def _block_or_config(block: dict, config: dict | None, key: str) -> object:
+    value = block.get(key)
+    if value is None and isinstance(config, dict):
+        return config.get(key)
+    return value
+
+
+def _extract_remote_url(remote_block: object) -> str | None:
+    if isinstance(remote_block, dict) and isinstance(remote_block.get("url"), str):
+        return remote_block["url"].strip()
+    return None
+
+
 def _from_marker(path: Path, block: dict, config: dict | None = None) -> Space:
     space_type = str(block.get("type") or "unknown")
-    remote_block = block.get("remote")
-    if remote_block is None and isinstance(config, dict):
-        remote_block = config.get("remote")
-    backend = block.get("backend")
-    if backend is None and isinstance(config, dict):
-        backend = config.get("backend")
+    remote_block = _block_or_config(block, config, "remote")
+    backend = _block_or_config(block, config, "backend")
     if backend is None:
         backend = "http" if space_type == "remote" else "local"
-    remote_url = None
-    if isinstance(remote_block, dict) and isinstance(remote_block.get("url"), str):
-        remote_url = remote_block["url"].strip()
     return Space(
         path=path,
         name=str(block.get("name") or _implied_name(path)),
@@ -358,7 +393,7 @@ def _from_marker(path: Path, block: dict, config: dict | None = None) -> Space:
         marked=True,
         parent=block.get("parent"),
         backend=str(backend),
-        remote_url=remote_url,
+        remote_url=_extract_remote_url(remote_block),
     )
 
 
@@ -366,6 +401,79 @@ def _implied_name(path: Path) -> str:
     """Directory name with any local ordinal prefix stripped."""
     head, _, tail = path.name.partition("-")
     return tail if head.isdigit() and tail else path.name
+
+
+def _discover_marked_spaces(
+    root: Path,
+    *,
+    reject_aliases: bool,
+    reject_invalid: bool,
+) -> tuple[dict[Path, Space], list[Path]]:
+    found: dict[Path, Space] = {}
+    aliases: list[Path] = []
+    pair = _read_marker_with_config(root, strict=reject_invalid)
+    if pair is not None:
+        found[root] = _from_marker(root, pair[0], pair[1])
+    for candidate in _walk(root, reject_aliases=reject_aliases, reject_invalid=reject_invalid, aliases=aliases):
+        pair = _read_marker_with_config(candidate, strict=reject_invalid)
+        if pair is not None:
+            found[candidate] = _from_marker(candidate, pair[0], pair[1])
+    return found, aliases
+
+
+def _merge_legacy_spaces(root: Path, found: dict[Path, Space]) -> None:
+    for path in _legacy_dirs(root):
+        if path in found:
+            continue
+        found[path] = Space(
+            path=path,
+            name=_implied_name(path),
+            type="unknown",
+            owner=None,
+            marked=False,
+        )
+
+
+def _validate_aliases(root: Path, found: dict[Path, Space], aliases: list[Path]) -> None:
+    """Never follow aliases to discover work; accept only redundant links to canonical spaces."""
+    canonical_root = root.resolve(strict=True)
+    canonical = {path.resolve(strict=True) for path in found}
+    for alias in aliases:
+        try:
+            target = alias.resolve(strict=True)
+            if not target.is_relative_to(canonical_root) or target not in canonical:
+                raise ValueError('unresolved alias')
+        except (OSError, RuntimeError, ValueError):
+            raise ValueError('space alias has no canonical space within discovery boundary') from None
+
+
+def _nearest_enclosing_space(
+    path: Path,
+    target: Path,
+    found: dict[Path, Space],
+    resolved_paths: dict[Path, Path],
+) -> Space | None:
+    nearest: Space | None = None
+    nearest_depth = -1
+    for other_path, other_space in found.items():
+        if other_path == path:
+            continue
+        other_resolved = resolved_paths[other_path]
+        if target.is_relative_to(other_resolved) and len(other_resolved.parts) > nearest_depth:
+            nearest = other_space
+            nearest_depth = len(other_resolved.parts)
+    return nearest
+
+
+def _assign_parents(found: dict[Path, Space]) -> None:
+    """Automatically compute parent for nested spaces (nearest enclosing discovered space)."""
+    resolved_paths = {p: p.resolve() for p in found}
+    for path, space in list(found.items()):
+        if space.parent is not None:
+            continue
+        nearest = _nearest_enclosing_space(path, resolved_paths[path], found, resolved_paths)
+        if nearest is not None:
+            found[path] = replace(space, parent=nearest.name)
 
 
 def discover_spaces(
@@ -380,89 +488,31 @@ def discover_spaces(
 
     Args:
         root: install root. Defaults to :func:`data_root`.
-        types: keep only these ``space.type`` values. Legacy directories have
-            no declared type, so a ``types`` filter necessarily excludes them.
-        include_legacy: also return ``[0-9]*-*/`` directories that carry no
-            marker. Defaults to True: completing migration in one installation
-            cannot establish that every supported installation has migrated.
-            Identity-sensitive callers may explicitly require marked spaces;
-            unknown legacy types never satisfy an explicit type filter.
-        reject_aliases: automated writers refuse space symlinks whose targets
-            are not independently discovered canonical spaces within the root.
-            A redundant compatibility link never adds a space or supplies an
-            identity. Code/dependency symlinks stay excluded without traversal.
-        reject_invalid: refuse incomplete traversal, malformed configuration
-            or incomplete marked identities instead of treating an
-            undiscoverable space as absent. Identity-sensitive admission and
-            automated writers must not expand work on that basis.
+        types: keep only these ``space.type`` values (excludes untyped legacy dirs).
+        include_legacy: also return ``[0-9]*-*/`` directories without a marker.
+        reject_aliases: refuse space symlinks whose targets are not independently
+            discovered canonical spaces within the root.
+        reject_invalid: refuse incomplete traversal, malformed configuration, or
+            incomplete marked identities instead of treating them as absent.
 
     Returns:
         Spaces sorted by path. Marker-discovered entries win over legacy ones
         for the same directory.
     """
     root = root or data_root()
-    found: dict[Path, Space] = {}
-    aliases: list[Path] = []
-
-    pair = _read_marker_with_config(root, strict=reject_invalid)
-    if pair is not None:
-        found[root] = _from_marker(root, pair[0], pair[1])
-
-    for candidate in _walk(root, reject_aliases=reject_aliases, reject_invalid=reject_invalid,
-                           aliases=aliases):
-        pair = _read_marker_with_config(candidate, strict=reject_invalid)
-        if pair is not None:
-            found[candidate] = _from_marker(candidate, pair[0], pair[1])
-
+    found, aliases = _discover_marked_spaces(
+        root,
+        reject_aliases=reject_aliases,
+        reject_invalid=reject_invalid,
+    )
     if include_legacy:
-        for path in _legacy_dirs(root):
-            if path in found:
-                continue
-            found[path] = Space(
-                path=path,
-                name=_implied_name(path),
-                type="unknown",
-                owner=None,
-                marked=False,
-            )
-
-    # Never follow aliases to discover work. Only an already validated space
-    # may have redundant legacy paths; aliases cannot reach outside the root,
-    # skipped directories, or the depth bound. Return canonical entries only.
+        _merge_legacy_spaces(root, found)
     if reject_aliases:
-        canonical_root = root.resolve(strict=True)
-        canonical = {path.resolve(strict=True) for path in found}
-        for alias in aliases:
-            try:
-                target = alias.resolve(strict=True)
-                if not target.is_relative_to(canonical_root) or target not in canonical:
-                    raise ValueError('unresolved alias')
-            except (OSError, RuntimeError, ValueError):
-                raise ValueError('space alias has no canonical space within discovery boundary') from None
-
-    # Automatically compute parent for nested spaces (nearest enclosing discovered space).
-    resolved_paths = {p: p.resolve() for p in found}
-    for path, space in list(found.items()):
-        if space.parent is not None:
-            continue
-        target = resolved_paths[path]
-        nearest: Space | None = None
-        nearest_depth = -1
-        for other_path, other_space in found.items():
-            if other_path == path:
-                continue
-            other_resolved = resolved_paths[other_path]
-            if target.is_relative_to(other_resolved):
-                depth = len(other_resolved.parts)
-                if depth > nearest_depth:
-                    nearest = other_space
-                    nearest_depth = depth
-        if nearest is not None:
-            found[path] = replace(space, parent=nearest.name)
-
+        _validate_aliases(root, found, aliases)
+    _assign_parents(found)
     spaces = sorted(found.values(), key=lambda s: s.path)
     if types is not None:
-        spaces = [s for s in spaces if s.type in types]
+        return [s for s in spaces if s.type in types]
     return spaces
 
 
@@ -532,6 +582,27 @@ def find_space(path: Path, root: Path | None = None) -> Space | None:
 INSTALL = "install.yaml"
 
 
+def _parse_plain_role_value(value: str) -> str | list[str]:
+    if value.startswith("[") and value.endswith("]"):
+        return [v.strip().strip("'\"") for v in value[1:-1].split(",") if v.strip()]
+    return value.strip("'\"")
+
+
+def _apply_plain_role_line(s: str, roles: dict, last: str | None) -> str | None:
+    if s.startswith("- ") and last is not None:
+        roles.setdefault(last, [])
+        if isinstance(roles[last], list):
+            roles[last].append(s[2:].strip().strip("'\""))
+        return last
+    key, sep, value = s.partition(":")
+    if not sep:
+        return last
+    last, value = key.strip(), value.strip()
+    if value:
+        roles[last] = _parse_plain_role_value(value)
+    return last
+
+
 def _plain_roles(text: str) -> dict:
     """The top-level ``roles:`` mapping without PyYAML: ``key: value``,
     ``key: [a, b]`` and indented ``- item`` lists. Anything else is skipped."""
@@ -544,51 +615,47 @@ def _plain_roles(text: str) -> dict:
         if not line[0].isspace():
             inside = line.strip() == "roles:"
             continue
-        if not inside:
-            continue
-        s = line.strip()
-        if s.startswith("- ") and last is not None:
-            roles.setdefault(last, [])
-            if isinstance(roles[last], list):
-                roles[last].append(s[2:].strip().strip("'\""))
-            continue
-        key, sep, value = s.partition(":")
-        if not sep:
-            continue
-        last, value = key.strip(), value.strip()
-        if value.startswith("[") and value.endswith("]"):
-            roles[last] = [v.strip().strip("'\"") for v in value[1:-1].split(",") if v.strip()]
-        elif value:
-            roles[last] = value.strip("'\"")
+        if inside:
+            last = _apply_plain_role_line(line.strip(), roles, last)
     return roles
 
 
-def _role_values(role: str, root: Path | None) -> list[str]:
+def _is_safe_space_ident(value: str) -> bool:
+    if not value:
+        return False
+    p = Path(value)
+    return not p.is_absolute() and ".." not in p.parts and len(p.parts) == 1
+
+
+def _load_install_roles(base: Path) -> dict:
     try:
-        text = (Path(root or data_root()) / INSTALL).read_text(encoding="utf-8")
+        text = (base / INSTALL).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        return []
+        return {}
     if yaml is None:
-        doc = {"roles": _plain_roles(text)}
-    else:
-        try:
-            doc = yaml.load(text, Loader=UniqueStringKeyLoader)
-        except (yaml.YAMLError, ValueError):
-            return []
+        return _plain_roles(text)
+    try:
+        doc = yaml.load(text, Loader=UniqueStringKeyLoader)
+    except (yaml.YAMLError, ValueError):
+        return {}
     roles = doc.get("roles") if isinstance(doc, dict) else None
-    value = roles.get(role) if isinstance(roles, dict) else None
+    return roles if isinstance(roles, dict) else {}
+
+
+def _role_values(role: str, root: Path | None) -> list[str]:
+    base = Path(root or data_root())
+    value = _load_install_roles(base).get(role)
     if value is None or value == "":
         return []
-    base = Path(root or data_root())
-    out = []
-    for v in value if isinstance(value, list) else [value]:
-        p = Path(str(v))
+    items = value if isinstance(value, list) else [value]
+    out: list[str] = []
+    for item in items:
+        ident = str(item)
         # A role names a space inside the install, never outside it.
-        if not str(v) or p.is_absolute() or ".." in p.parts or len(p.parts) != 1:
-            continue
-        found = _folder_for(str(v), base)
-        if found:
-            out.append(found)
+        if _is_safe_space_ident(ident):
+            found = _folder_for(ident, base)
+            if found:
+                out.append(found)
     return out
 
 
@@ -622,6 +689,25 @@ def same_space(ident: object, folder: Path) -> bool:
     return want in {_space_name(folder), _implied_name(folder)}
 
 
+def _top_level_dirs(base: Path) -> list[Path] | None:
+    try:
+        return sorted(d for d in base.iterdir() if d.is_dir() and not d.name.startswith("."))
+    except OSError:
+        return None
+
+
+def _nested_folder_for(want: str, base: Path) -> str | None:
+    """Find a space nested inside another space under ``base``."""
+    try:
+        for space in discover_spaces(base):
+            rel = space.path.relative_to(base)
+            if len(rel.parts) > 1 and _space_name(space.path) == want:
+                return rel.as_posix()
+    except Exception:
+        pass
+    return None
+
+
 def _folder_for(ident: str, base: Path) -> str | None:
     """The folder holding the space named ``ident`` on THIS install.
 
@@ -630,9 +716,8 @@ def _folder_for(ident: str, base: Path) -> str | None:
     ``plur`` -- and never keys off the prefix (ENG-2026-08-03-047). A value written
     with a prefix (``5-plur``) is read as its bare name, so older roles still work."""
     want = _implied_name(Path(ident))
-    try:
-        dirs = sorted(d for d in base.iterdir() if d.is_dir() and not d.name.startswith("."))
-    except OSError:
+    dirs = _top_level_dirs(base)
+    if dirs is None:
         return None
     for d in dirs:
         if (d / ".datacore").is_dir() and _space_name(d) == want:
@@ -640,15 +725,7 @@ def _folder_for(ident: str, base: Path) -> str | None:
     for d in dirs:
         if _implied_name(d) == want:
             return d.name
-    # A space kept inside another space (its own marker, at any depth) is named
-    # the same way; it resolves to its path inside the install, e.g. `3-work/lab`.
-    try:
-        for s in discover_spaces(base):
-            if len(s.path.relative_to(base).parts) > 1 and _space_name(s.path) == want:
-                return s.path.relative_to(base).as_posix()
-    except Exception:
-        pass
-    return None
+    return _nested_folder_for(want, base)
 
 
 def space_for_all(role: str, root: Path | None = None) -> list[str]:
@@ -668,10 +745,8 @@ def space_for(role: str, root: Path | None = None, default: str | None = None) -
     found = _role_values(role, root)
     if found:
         return found[0]
-    if default:
-        p = Path(default)
-        if not p.is_absolute() and ".." not in p.parts and len(p.parts) == 1:
-            return _folder_for(default, Path(root or data_root())) or default
+    if default and _is_safe_space_ident(default):
+        return _folder_for(default, Path(root or data_root())) or default
     return default
 
 
