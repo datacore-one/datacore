@@ -31,6 +31,8 @@ jobs:
           .datacore/lib/taskledger.py .datacore/lib/taskledger_ops .datacore/lib/org_readonly.py
           .datacore/lib/gitsync.py .datacore/lib/gitsync_ops
           .datacore/lib/taskrun.py .datacore/lib/taskrun_ops
+          .datacore/lib/delegation.py .datacore/lib/spaces.py
+          .datacore/lib/jobcheck.py .datacore/lib/jobs/manifest.py
       - name: Run full core test suite (zero-red gate)
         run: pytest -q .datacore/lib/tests/
       - name: Fresh-install packaging smoke test

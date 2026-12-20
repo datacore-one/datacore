@@ -26,7 +26,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -210,32 +209,38 @@ def findings(st, now, is_person):
     return out + _space_held(st)
 
 
+def _active_finding(st, tid, t, now):
+    waiting = str(t.get("waiting_for") or "")
+    if waiting.startswith(GAVE_UP):
+        return True, ("gave_up", waiting[:300])
+    if t.get("holder"):
+        claimed = secs(st.claimed.get(tid))
+        hit = ("stuck", f"claimed {hours(now - claimed)} ago, not finished") if claimed is not None and now - claimed > STUCK else None
+        return True, hit
+    if t.get("attempt"):
+        return True, ("held", f"held for a person: {_why(st, tid) or 'outcome unknown'}"[:300])
+    return False, None
+
+
+def _unpicked_finding(t, who, now):
+    start = secs(t.get("scheduled")) or secs(t.get("created"))
+    if t["state"] == "WAITING" or start is None or now - start <= GRACE:
+        return None  # waiting for a person, or not yet due
+    if not who:
+        return ("no_assignee", "no assignee: no runner will take it") if "AI" in tags(t) else None
+    return "not_picked_up", f"due {hours(now - start)} ago, never picked up"
+
+
 def _finding(st, tid, t, now, is_person):
-    out = []
     who = doer(t)
     if t["state"] not in OPEN or (who and is_person(who)):
-        return out  # closed, in review, or the owner's own list
-    if who and human_only(t):
-        return [{"space": st.name, "id": tid, "title": text(t.get("title")), "assignee": who,
-                 "kind": "human_only", "detail": "cap table, equity and co-founder work never goes to an agent"}]
+        return []  # closed, in review, or the owner's own list
     base = {"space": st.name, "id": tid, "title": text(t.get("title")), "assignee": who}
-    start, waiting = secs(t.get("scheduled")) or secs(t.get("created")), str(t.get("waiting_for") or "")
-    if waiting.startswith(GAVE_UP):
-        out.append({**base, "kind": "gave_up", "detail": waiting[:300]})
-    elif t.get("holder"):
-        claimed = secs(st.claimed.get(tid))
-        if claimed is not None and now - claimed > STUCK:
-            out.append({**base, "kind": "stuck", "detail": f"claimed {hours(now - claimed)} ago, not finished"})
-    elif t.get("attempt"):
-        out.append({**base, "kind": "held", "detail": f"held for a person: {_why(st, tid) or 'outcome unknown'}"[:300]})
-    elif t["state"] == "WAITING" or start is None or now - start <= GRACE:
-        pass  # waiting for a person, or not yet due
-    elif not who:
-        if "AI" in tags(t):
-            out.append({**base, "kind": "no_assignee", "detail": "no assignee: no runner will take it"})
-    else:
-        out.append({**base, "kind": "not_picked_up", "detail": f"due {hours(now - start)} ago, never picked up"})
-    return out
+    if who and human_only(t):
+        return [{**base, "kind": "human_only", "detail": "cap table, equity and co-founder work never goes to an agent"}]
+    handled, match = _active_finding(st, tid, t, now)
+    match = match if handled else _unpicked_finding(t, who, now)
+    return [{**base, "kind": match[0], "detail": match[1]}] if match else []
 
 
 def _space_held(st):
@@ -285,6 +290,36 @@ def _save(path, data):
     tmp.replace(path)
 
 
+def _tell_new(new, now, told, send, limit, result):
+    if not new:
+        return
+    counts = {}
+    for k in new:
+        counts[now[k]["kind"]] = counts.get(now[k]["kind"], 0) + 1
+    summary = ", ".join(f"{n} {LABEL[k]}" for k, n in sorted(counts.items()))
+    lines = [f"⚠️ Delegation gaps: {len(new)} new ({summary})."]
+    lines += [f"- {text(now[k]['title'])[:80]} [{now[k]['space']}, {text(now[k]['assignee']) or 'nobody'}]: "
+              f"{text(now[k]['detail'])[:160]}" for k in new[:limit]]
+    lines += [f"…and {len(new) - limit} more"] if len(new) > limit else []
+    if send("\n".join(lines)[:3400], "alerts"):
+        result["told"] = new
+        told.update({k: text(now[k]["title"]) for k in new})
+    else:
+        result["unsent"] += new
+
+
+def _tell_cleared(gone, told, send, result):
+    if not gone:
+        return
+    names = "; ".join(str(told[k])[:60] for k in gone[:10]) + ("…" if len(gone) > 10 else "")
+    if send(f"✅ Delegation gaps cleared: {len(gone)} ({names}).", "alerts"):
+        result["cleared"] = gone
+        for k in gone:
+            del told[k]
+    else:
+        result["unsent"] += gone
+
+
 def tell(found, *, state_path, send, read=None, limit=12):
     """One alert for the new findings and one for those that cleared. Only a space read on this run can clear:
     one not switched, handed back or unreadable says nothing about its gaps. {told, cleared, unsent}."""
@@ -293,27 +328,8 @@ def tell(found, *, state_path, send, read=None, limit=12):
     new = [k for k in now if k not in told]
     gone = [k for k in told if k not in now and (read is None or k.split("/", 1)[0] in read)]
     r = {"told": [], "cleared": [], "unsent": []}
-    if new:
-        by = {}
-        for k in new:
-            by[now[k]["kind"]] = by.get(now[k]["kind"], 0) + 1
-        lines = [f"⚠️ Delegation gaps: {len(new)} new ({', '.join(f'{n} {LABEL[k]}' for k, n in sorted(by.items()))})."]
-        lines += [f"- {text(now[k]['title'])[:80]} [{now[k]['space']}, {text(now[k]['assignee']) or 'nobody'}]: "
-                  f"{text(now[k]['detail'])[:160]}" for k in new[:limit]]
-        lines += [f"…and {len(new) - limit} more"] if len(new) > limit else []
-        if send("\n".join(lines)[:3400], "alerts"):
-            r["told"] = new
-            told.update({k: text(now[k]["title"]) for k in new})
-        else:
-            r["unsent"] += new
-    if gone:
-        names = "; ".join(str(told[k])[:60] for k in gone[:10]) + ("…" if len(gone) > 10 else "")
-        if send(f"✅ Delegation gaps cleared: {len(gone)} ({names}).", "alerts"):
-            r["cleared"] = gone
-            for k in gone:
-                del told[k]
-        else:
-            r["unsent"] += gone
+    _tell_new(new, now, told, send, limit, r)
+    _tell_cleared(gone, told, send, r)
     _save(state_path, {**_load(state_path), "open": told})
     return r
 
@@ -325,35 +341,63 @@ def _confirmer(st, tid):
                  and (e.get("data") or {}).get("state") == "DONE"), None)
 
 
-def request_stages(st, tid, t, now):
-    """(stage, line) a request has reached by `now`. Each stage is told once."""
-    import delegation_guards
-    created, waiting, worker = secs(t.get("created")), str(t.get("waiting_for") or ""), by("by", t.get("worker"))
-    where = delegation_guards.format_location_suffix(st, tid, t, prop)
-    out = [("has", f"🗂️ {name(doer(t))} has it")]
-    if t["state"] == "DONE":
-        out.append(("done", f"✅ Done{by('by', t.get('worker'))}{',' if t.get('worker') and _confirmer(st, tid) else ''}"
-                            f"{by('confirmed by', _confirmer(st, tid))}{where}"))
-    elif t["state"] == "CANCELLED":
-        out.append(("cancelled", "❌ Not done: cancelled"))
-    elif t["state"] == "REVIEW":
-        out.append(("review", (f"✅ Done{worker}, checked by its check" if t.get("check")
-                    else f"☑️ Done{worker}, not yet checked by someone else") + where))
-    elif waiting.startswith(GAVE_UP):
-        out.append(("gave_up", f"❌ Not done: {waiting[:200]}"))
-    elif waiting.startswith(APPROVAL):
-        out.append(("approval", "⏸ Not started: waiting for your approval (the agent made a plan)"))
-    elif t.get("attempt") and not t.get("holder"):
-        out.append(("held", f"⚠️ Held for a person: {_why(st, tid) or 'outcome unknown'}"))
-    elif not t.get("worker") and created is not None and now - created > REQUEST_PICKUP_GRACE:
-        out.append(("late_pickup", f"⏳ Not picked up {hours(now - created)} after you asked"))
-    failures = int(t.get("failures") or 0)
+def _terminal_request_stage(st, tid, t, worker, where):
+    state = t["state"]
+    if state == "DONE":
+        confirmer = _confirmer(st, tid)
+        comma = "," if t.get("worker") and confirmer else ""
+        return "done", f"✅ Done{worker}{comma}{by('confirmed by', confirmer)}{where}"
+    if state == "CANCELLED":
+        return "cancelled", "❌ Not done: cancelled"
+    if state == "REVIEW":
+        msg = f"✅ Done{worker}, checked by its check" if t.get("check") else f"☑️ Done{worker}, not yet checked by someone else"
+        return "review", msg + where
+    return None
+
+
+def _open_request_stage(st, tid, t, waiting, created, now):
+    if waiting.startswith(GAVE_UP):
+        return "gave_up", f"❌ Not done: {waiting[:200]}"
+    if waiting.startswith(APPROVAL):
+        return "approval", "⏸ Not started: waiting for your approval (the agent made a plan)"
+    if t.get("attempt") and not t.get("holder"):
+        return "held", f"⚠️ Held for a person: {_why(st, tid) or 'outcome unknown'}"
+    if not t.get("worker") and created is not None and now - created > REQUEST_PICKUP_GRACE:
+        return "late_pickup", f"⏳ Not picked up {hours(now - created)} after you asked"
+    return None
+
+
+def _extra_request_stages(st, tid, t, waiting, created, now):
+    out, failures = [], int(t.get("failures") or 0)
     if failures and not waiting.startswith(GAVE_UP):
         out.append((f"failed{failures}", f"↩️ Not done yet: attempt {failures} failed: {_why(st, tid) or 'no reason recorded'}"))
     checked = t["state"] in ("DONE", "CANCELLED") or (t["state"] == "REVIEW" and t.get("check"))
     if not checked and created is not None and now - created > 24 * H:
         out.append(("late_check", "⚠️ 24 h and not checked by anyone other than the doer"))
     return out
+
+
+def request_stages(st, tid, t, now):
+    """(stage, line) a request has reached by `now`. Each stage is told once."""
+    import delegation_guards
+    created, waiting, worker = secs(t.get("created")), str(t.get("waiting_for") or ""), by("by", t.get("worker"))
+    where = delegation_guards.format_location_suffix(st, tid, t, prop)
+    out = [("has", f"🗂️ {name(doer(t))} has it")]
+    primary = _terminal_request_stage(st, tid, t, worker, where) or _open_request_stage(st, tid, t, waiting, created, now)
+    if primary:
+        out.append(primary)
+    out.extend(_extra_request_stages(st, tid, t, waiting, created, now))
+    return out
+
+
+def _fit_lines(due, head_len, max_len=3400):
+    fits, size = [], head_len
+    for d in due:  # what does not fit is told on the next run, never recorded as told now
+        if size + 1 + len(d[2]) > max_len:
+            break
+        fits.append(d)
+        size += 1 + len(d[2])
+    return fits
 
 
 def report_requests(states, *, now, state_path, send, assistant="your assistant"):
@@ -373,15 +417,8 @@ def report_requests(states, *, now, state_path, send, assistant="your assistant"
         return out
 
     due, head = per_space(states, stages, {}), f"Your requests to {assistant}:"
-    fits, size = [], len(head)
-    for d in due:  # what does not fit is told on the next run, never recorded as told now
-        if size + 1 + len(d[2]) > 3400:
-            break
-        fits.append(d)
-        size += 1 + len(d[2])
-    if not fits:
-        return {"reported": [], "unsent": sorted({k for k, _, _ in due})}
-    if not send(head + "\n" + "\n".join(line for _, _, line in fits), "owner"):
+    fits = _fit_lines(due, len(head))
+    if not fits or not send(head + "\n" + "\n".join(line for _, _, line in fits), "owner"):
         return {"reported": [], "unsent": sorted({k for k, _, _ in due})}
     for k, stage, _ in fits:
         seen.setdefault(k, []).append(stage)
@@ -391,54 +428,74 @@ def report_requests(states, *, now, state_path, send, assistant="your assistant"
 
 # ── who has what, and the weekly outcome (the owner's ongoing test) ──────────
 
+def _who_row(name, st, tid, t, now, is_person):
+    assignee = doer(t)
+    if t["state"] not in OPEN or not assignee or is_person(assignee):
+        return None
+    claimed = bool(t.get("holder"))
+    since = secs(st.claimed.get(tid)) if claimed else (secs(t.get("scheduled")) or secs(t.get("created")))
+    age = "?" if since is None else hours(now - since) if since <= now else f"due in {hours(since - now)}"
+    return {"assignee": text(assignee), "status": "claimed" if claimed else "waiting",
+            "space": name, "id": str(tid), "title": text(t.get("title")), "since": since, "age": age}
+
+
 def who(states, *, now, is_person):
     def rows(name, st):
         out = []
         for tid, t in sorted(st.tasks.items()):
             try:
-                if t["state"] in OPEN and doer(t) and not is_person(doer(t)):
-                    since = secs(st.claimed.get(tid)) if t.get("holder") else (
-                        secs(t.get("scheduled")) or secs(t.get("created")))
-                    out.append({"assignee": text(doer(t)), "status": "claimed" if t.get("holder") else "waiting",
-                                "space": name, "id": str(tid), "title": text(t.get("title")), "since": since,
-                                "age": "?" if since is None else hours(now - since) if since <= now
-                                else f"due in {hours(since - now)}"})
+                row = _who_row(name, st, tid, t, now, is_person)
+                if row is not None:
+                    out.append(row)
             except Exception:  # noqa: BLE001 -- the scan names the task as unreadable
                 continue
         return out
     return per_space(states, rows, {})
 
 
+def _who_section(assignee, items, per):
+    mine = sorted(items, key=lambda r: (r["status"] != "claimed", -(r["since"] or 0)))
+    claimed = sum(r["status"] == "claimed" for r in mine)
+    lines = [f"{assignee}: {len(mine)} open ({claimed} claimed, {len(mine) - claimed} waiting)"]
+    lines += [f"  - {r['age'] if r['age'].startswith('due in') else r['status'] + ' ' + r['age']}: "
+              f"{r['title'][:90]} [{r['space']} {r['id'][:12]}]" for r in mine[:per]]
+    lines += [f"  … and {len(mine) - per} more"] if len(mine) > per else []
+    return lines
+
+
 def who_text(rows, errors, held=(), per=8):
-    by = {}
+    grouped = {}
     for r in rows:
-        by.setdefault(r["assignee"], []).append(r)
+        grouped.setdefault(r["assignee"], []).append(r)
     lines = [f"⏸ {text(f['title'])}: {text(f['detail'])}" for f in held]
-    for w in sorted(by, key=lambda w: (-len(by[w]), w)):
-        mine = sorted(by[w], key=lambda r: (r["status"] != "claimed", -(r["since"] or 0)))
-        claimed = sum(r["status"] == "claimed" for r in mine)
-        lines.append(f"{w}: {len(mine)} open ({claimed} claimed, {len(mine) - claimed} waiting)")
-        lines += [f"  - {r['age'] if r['age'].startswith('due in') else r['status'] + ' ' + r['age']}: "
-                  f"{r['title'][:90]} [{r['space']} {r['id'][:12]}]" for r in mine[:per]]
-        lines += [f"  … and {len(mine) - per} more"] if len(mine) > per else []
-    lines += [] if rows else ["Nobody has open delegated work."]
+    for w in sorted(grouped, key=lambda w: (-len(grouped[w]), w)):
+        lines.extend(_who_section(w, grouped[w], per))
+    if not rows:
+        lines.append("Nobody has open delegated work.")
     lines += [f"{s} could not be read ({w[:120]}): its work is not in this list." for s, w in sorted(errors.items())]
     return "\n".join(lines)
+
+
+def _outcome_bucket(t):
+    if t["state"] in ("REVIEW", "DONE"):
+        return "finished"
+    return "closed" if t["state"] == "CANCELLED" else "gave_up" if str(t.get("waiting_for") or "").startswith(GAVE_UP) else "open"
 
 
 def outcomes(states, *, now, is_person, days=7):
     """Of the agents' work that could start between `days` days ago and one day ago: how much was finished,
     closed by a person, given up, or is still open. No work is not a score of 100%."""
     c = {"finished": 0, "closed": 0, "gave_up": 0, "open": 0}
+    lo, hi = now - days * 86400, now - 86400
 
     def count(name, st):
         for t in st.tasks.values():
             try:
                 start = secs(t.get("scheduled")) or secs(t.get("created"))
-                if not doer(t) or is_person(doer(t)) or start is None or not now - days * 86400 <= start <= now - 86400:
+                assignee = doer(t)
+                if not assignee or is_person(assignee) or start is None or not lo <= start <= hi:
                     continue
-                c["finished" if t["state"] in ("REVIEW", "DONE") else "closed" if t["state"] == "CANCELLED"
-                  else "gave_up" if str(t.get("waiting_for") or "").startswith(GAVE_UP) else "open"] += 1
+                c[_outcome_bucket(t)] += 1
             except Exception:  # noqa: BLE001 -- the scan names the task as unreadable
                 continue
         return []
@@ -535,24 +592,34 @@ def wake_all(root, *, writer, today, lanes_on=frozenset(), errors=None):
     return n
 
 
+def _makers(events):
+    return {e["task"]: (e.get("data") or {}).get("author") if L.actor(e["writer"]) == "migration" else e["writer"]
+            for e in events if e["type"] == "create"}
+
+
+def _review_eligible(t, maker, reviewer, is_person):
+    if t["state"] not in ("TODO", "NEXT") or not maker or maker == reviewer or is_person(maker):
+        return False
+    if prop(t, "APPROVED_BY") or not prop(t, "SURFACE") or not prop(t, "DONE_WHEN"):
+        return False
+    return not human_only(t) and isinstance(t.get("title"), str)
+
+
 def review(space, *, writer, judge, is_person, today):
     """The nightly review's approvals (owner, 6 December, decided 5): complete, goal-aligned work another agent
     made gets the reviewer's APPROVED_BY. Never its own, never a person's (already approved), never human-only."""
     led, done, events = L.Ledger(Path(space), writer), [], L.load(space)[0]
-    made = {e["task"]: (e.get("data") or {}).get("author") if L.actor(e["writer"]) == "migration" else e["writer"]
-            for e in events if e["type"] == "create"}
+    made, reviewer = _makers(events), L.actor(writer)
     for tid, t in sorted(L.fold(events)[0].items()):
         maker = L.actor(str(made.get(tid) or ""))
-        if (t["state"] not in ("TODO", "NEXT") or not maker or maker == L.actor(writer) or is_person(maker)
-                or prop(t, "APPROVED_BY") or not prop(t, "SURFACE") or not prop(t, "DONE_WHEN") or human_only(t)
-                or not isinstance(t.get("title"), str)):
+        if not _review_eligible(t, maker, reviewer, is_person):
             continue
         try:
             gate, score = judge(t)
         except Exception:  # noqa: BLE001 -- not judged is not approved; it runs as a plan
             continue
         if gate is None and score is not None and score >= APPROVE_AT:
-            led.set(tid, approved_by=f"{L.actor(writer)} (nightly review {today}, goal score {score:.1f})")
+            led.set(tid, approved_by=f"{reviewer} (nightly review {today}, goal score {score:.1f})")
             done.append({"id": tid, "title": t.get("title"), "score": score})
     return done
 
@@ -612,13 +679,13 @@ def _patterns(check):
 
 def _trivial(pattern, known):
     """Any note on the topic matches it: every word of some branch is a title word, a name, or a variant."""
-    near = lambda w: w in known or any(min(len(w), len(k)) >= 4 and (k.startswith(w) or w.startswith(k)) for k in known)
+    def near(w):
+        return w in known or any(min(len(w), len(k)) >= 4 and (k.startswith(w) or w.startswith(k)) for k in known)
     return any(not _words(b) or all(near(w) for w in _words(b)) for b in pattern.split("|"))
 
 
-def filing_problem(space, data, *, listens, repo_of, people):
-    """Why a delegation filed in `space` would never be done as asked, or None."""
-    odd = [k for k in ("title", "assignee", "check", "asked_by", "body") if k in data and not isinstance(data[k], str)]
+def _field_filing_problem(data):
+    odd = [k for k in ("title", "assignee", "check", "asked_by", "body") if not isinstance(data.get(k, ""), str)]
     if odd:
         return f"nothing was filed: {', '.join(odd)} must be text"
     gone = [k for k in ("title", "assignee") if not str(data.get(k) or "").strip()]
@@ -626,17 +693,22 @@ def filing_problem(space, data, *, listens, repo_of, people):
         return f"nothing was filed: the delegation has no {' or '.join(gone)}, so no agent would pick it up"
     if human_only(data):
         return "nothing was filed: cap table, equity and co-founder work is never given to an agent (decided 6 December)"
-    where = listens(data["assignee"])
+    return None
+
+
+def _listener_problem(space, assignee, listens, repo_of):
+    where = listens(assignee)
     repo = repo_of(Path(space)) if where else None
     if where and repo and repo not in where:
-        return (f"{data['assignee']} does not listen in {Path(space).name} ({repo}); its runner reads "
+        return (f"{assignee} does not listen in {Path(space).name} ({repo}); its runner reads "
                 f"{', '.join(where)}. File it there.")
-    if not data.get("asked_by"):
-        return None
+    return None
+
+
+def _check_problem(data, people):
     check = clean_check(data.get("check"))
     if not check:
-        return "an owner's request needs a `check`: a command that passes only when the result says what was asked. " \
-            + EXAMPLE
+        return "an owner's request needs a `check`: a command that passes only when the result says what was asked. " + EXAMPLE
     if "api.github.com" in check or "gh pr " in check:
         return None
     known = _words(data.get("title")) | _words(data["assignee"]) | {str(p).lower() for p in people}
@@ -644,6 +716,14 @@ def filing_problem(space, data, *, listens, repo_of, people):
     strong += len(_COMPARED.findall(check)) if _COUNTED.search(check) else 0
     return None if strong >= 2 else ("the check would pass for any file on the topic, whatever it says. It needs "
                                      "two tests of what the result must contain. " + EXAMPLE)
+
+
+def filing_problem(space, data, *, listens, repo_of, people):
+    """Why a delegation filed in `space` would never be done as asked, or None."""
+    why = _field_filing_problem(data) or _listener_problem(space, data["assignee"], listens, repo_of)
+    if why or not data.get("asked_by"):
+        return why
+    return _check_problem(data, people)
 
 
 # ── the host's roster and send routes (read lazily; tests pass their own) ────
@@ -678,7 +758,10 @@ def filing_defaults():
                 people.update(str(w).lower() for w in (e.get("writes_as") or []))
     except Exception:  # noqa: BLE001 -- an unreadable roster names nobody; the check still runs
         people = set()
-    listens = lambda who: entry(who).get("listens_in") if entry(who).get("kind") == "agent" else None
+    def listens(who):
+        info = entry(who)
+        return info.get("listens_in") if info.get("kind") == "agent" else None
+
     return {"listens": listens, "repo_of": repo_of, "people": people | {"nightshift"}}
 
 
@@ -713,6 +796,67 @@ def _load_intent_graph():
         raise ImportError("priority_score.IntentGraph unavailable")
     return mod.IntentGraph
 
+def _run_canary_cmd(ap, a, now):
+    space, assignee = a.space, a.assignee
+    if space is None:
+        from spaces import space_for
+        sname = space_for("system", a.root)
+        if not sname:
+            ap.error("no --space, and install.yaml declares no roles.system")
+        space = a.root / sname
+    if not assignee:
+        import roster
+        assignee = roster.by_role("chief of operations")
+        if not assignee:
+            ap.error("no --assignee, and no principal has the role 'chief of operations' in principals.yaml")
+    return canary(space, writer=a.writer or L.writer_here(), assignee=assignee, now=now,
+                  verdict_path=a.state_dir / "delegation-canary.json")
+
+
+def _run_review_cmd(a, now, is_person):
+    try:
+        graph, errors = _load_intent_graph().load(a.root), {}
+        lanes = {k for k, n in graph.nodes.items() if str(n.switch).strip().lower() == "on"}
+    except Exception as exc:  # noqa: BLE001 -- dated wakes still run; nothing is approved without the graph
+        graph, lanes, errors = None, frozenset(), {"intent graph": f"{type(exc).__name__}: {exc}"[:200]}
+    writer, today, approved = a.writer or L.writer_here(), iso(now)[:10], 0
+    woken = wake_all(a.root, writer=writer, today=today, lanes_on=lanes, errors=errors)
+    for p in spaces(a.root) if graph else ():
+        def judge(t, n=p.name):
+            return (graph.hard_gate(t.get("title") or "", tuple(tags(t))),
+                    graph.score_10(t.get("title") or "", n, tuple(tags(t))))
+        try:
+            approved += len(review(p, writer=writer, judge=judge, is_person=is_person, today=today))
+        except Exception as exc:  # noqa: BLE001 -- named; the other spaces are still reviewed
+            errors[p.name] = f"{type(exc).__name__}: {exc}"[:200]
+    print(json.dumps({"approved": approved, "errors": errors, "woken": woken}, sort_keys=True))
+    return 1 if errors else 0
+
+
+def _run_outcomes_cmd(a, states, errors, now, is_person):
+    back = [p.name for p in sorted(a.root.glob("[0-9]*-*")) if p.is_dir() and stopped(p)]
+    line = outcome_line(outcomes(states, now=now, is_person=is_person)) + "".join(
+        [f"; could not read: {', '.join(sorted(errors))}" if errors else "",
+         f"; handed back to the old code, not counted: {', '.join(back)}" if back else ""])
+    if not a.dry_run:
+        a.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (a.state_dir / "delegation-outcome.txt").write_text(line + "\n")
+    print(line)
+    return 1 if errors else 0
+
+
+def _prepare_check_delivery(a, send):
+    state, delivery = a.state_dir / "delegation.json", send or _send
+    if not a.dry_run:
+        return state, delivery
+    tmp = Path(tempfile.mkdtemp()) / "delegation.json"
+    tmp.write_text(state.read_text() if state.exists() else "{}")
+    def dry_send(msg, to):
+        print(f"WOULD SEND ({to}):\n{msg}")
+        return True
+    return tmp, dry_send
+
+
 def main(argv=None, send=None, is_person=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=("check", "who", "outcomes", "canary", "review"))
@@ -726,38 +870,9 @@ def main(argv=None, send=None, is_person=None):
     a = ap.parse_args(argv)
     is_person, now = is_person or _roster_is_person, time.time()
     if a.cmd == "canary":
-        space, assignee = a.space, a.assignee
-        if space is None:
-            from spaces import space_for
-            sname = space_for("system", a.root)
-            if not sname:
-                ap.error("no --space, and install.yaml declares no roles.system")
-            space = a.root / sname
-        if not assignee:
-            import roster
-            assignee = roster.by_role("chief of operations")
-            if not assignee:
-                ap.error("no --assignee, and no principal has the role 'chief of operations' in principals.yaml")
-        return canary(space, writer=a.writer or L.writer_here(), assignee=assignee, now=now,
-                      verdict_path=a.state_dir / "delegation-canary.json")
+        return _run_canary_cmd(ap, a, now)
     if a.cmd == "review":
-        try:
-            IntentGraph = _load_intent_graph()
-            graph, errors = IntentGraph.load(a.root), {}
-            lanes = {k for k, n in graph.nodes.items() if str(n.switch).strip().lower() == "on"}
-        except Exception as exc:  # noqa: BLE001 -- dated wakes still run; nothing is approved without the graph
-            graph, lanes, errors = None, frozenset(), {"intent graph": f"{type(exc).__name__}: {exc}"[:200]}
-        writer, today, woken, approved = a.writer or L.writer_here(), iso(now)[:10], 0, 0
-        woken = wake_all(a.root, writer=writer, today=today, lanes_on=lanes, errors=errors)
-        for p in spaces(a.root) if graph else ():
-            judge = lambda t, n=p.name: (graph.hard_gate(t.get("title") or "", tuple(tags(t))),
-                                         graph.score_10(t.get("title") or "", n, tuple(tags(t))))
-            try:
-                approved += len(review(p, writer=writer, judge=judge, is_person=is_person, today=today))
-            except Exception as exc:  # noqa: BLE001 -- named; the other spaces are still reviewed
-                errors[p.name] = f"{type(exc).__name__}: {exc}"[:200]
-        print(json.dumps({"approved": approved, "errors": errors, "woken": woken}, sort_keys=True))
-        return 1 if errors else 0
+        return _run_review_cmd(a, now, is_person)
     states = read_all(a.root, fetch=not a.no_fetch)
     found, errors = scan(states, now=now, is_person=is_person)
     if a.cmd == "who":
@@ -765,21 +880,9 @@ def main(argv=None, send=None, is_person=None):
                        held=[f for f in found if f["kind"] in ("held", "space_held")]))
         return 1 if errors else 0
     if a.cmd == "outcomes":
-        back = [p.name for p in sorted(a.root.glob("[0-9]*-*")) if p.is_dir() and stopped(p)]
-        line = outcome_line(outcomes(states, now=now, is_person=is_person)) + "".join(
-            [f"; could not read: {', '.join(sorted(errors))}" if errors else "",
-             f"; handed back to the old code, not counted: {', '.join(back)}" if back else ""])
-        if not a.dry_run:
-            a.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            (a.state_dir / "delegation-outcome.txt").write_text(line + "\n")
-        print(line)
-        return 1 if errors else 0
-    state, send = a.state_dir / "delegation.json", send or _send
-    if a.dry_run:
-        tmp = Path(tempfile.mkdtemp()) / "delegation.json"
-        tmp.write_text(state.read_text() if state.exists() else "{}")
-        state, send = tmp, (lambda t, to: print(f"WOULD SEND ({to}):\n{t}") or True)
-    return _run_check_cmd(found, states, errors, a.root, state, send, now, a.dry_run)
+        return _run_outcomes_cmd(a, states, errors, now, is_person)
+    state, delivery = _prepare_check_delivery(a, send)
+    return _run_check_cmd(found, states, errors, a.root, state, delivery, now, a.dry_run)
 
 
 def _run_check_cmd(found, states, errors, root, state, send, now, dry_run):

@@ -75,27 +75,53 @@ def _read(path, ignored, *, required=False):
     return jobs
 
 
+def _has_name(entry):
+    return isinstance(entry, dict) and _named(entry.get("name"))
+
+
+def _overlay_entry(entry, by_name):
+    if _has_name(entry) and entry["name"] in by_name:
+        return by_name.pop(entry["name"])
+    return entry
+
+
+def _merge_job_lists(base, mine):
+    good = [j for j in mine if _has_name(j)]
+    by_name = {j["name"]: j for j in good}
+    merged = [_overlay_entry(j, by_name) for j in base]
+    merged.extend(j for j in good if j["name"] in by_name)
+    merged.extend(j for j in mine if not _has_name(j))
+    return merged
+
+
+def _valid_artifacts(artifacts):
+    return isinstance(artifacts, list) and bool(artifacts) and all(isinstance(a, dict) for a in artifacts)
+
+
+def _job_error(entry):
+    if not isinstance(entry, dict):
+        return "not a mapping"
+    if not _named(entry.get("name")):
+        return "no usable name"
+    if not _named(entry.get("machine")):
+        return "no usable machine"
+    if not _valid_artifacts(entry.get("artifacts")):
+        return "no artifacts"
+    return None
+
+
 def load(tracked, local=None):
     """(jobs, ignored): the tracked list with the local list laid over it. A local job replaces the
     tracked job of the same name in place; local-only jobs follow. A malformed entry is skipped and
     reported in `ignored`."""
     ignored = []
     base, mine = _read(tracked, ignored, required=True), _read(local, ignored, required=False)
-    good = [j for j in mine if isinstance(j, dict) and _named(j.get("name"))]
-    by_name = {j["name"]: j for j in good}
-    merged = [by_name.pop(j["name"]) if isinstance(j, dict) and _named(j.get("name")) and j["name"] in by_name
-              else j for j in base]
-    merged += [j for j in good if j["name"] in by_name] + [j for j in mine if not isinstance(j, dict) or not _named(j.get("name"))]
     jobs = []
-    for i, j in enumerate(merged):
-        why = ("not a mapping" if not isinstance(j, dict) else
-               "no usable name" if not _named(j.get("name")) else
-               "no usable machine" if not _named(j.get("machine")) else
-               "no artifacts" if not (isinstance(j.get("artifacts"), list) and j["artifacts"]
-                                      and all(isinstance(a, dict) for a in j["artifacts"])) else None)
+    for i, j in enumerate(_merge_job_lists(base, mine)):
+        why = _job_error(j)
         if why:
-            name = j.get("name") if isinstance(j, dict) and _named(j.get("name")) else None
-            ignored.append(f"ignored: job {name or '#' + str(i)} in the job list ({why})")
+            label = j["name"] if _has_name(j) else f"#{i}"
+            ignored.append(f"ignored: job {label} in the job list ({why})")
         else:
             jobs.append(j)
     return jobs, ignored
@@ -205,6 +231,45 @@ def session_error(where, mtime, since, job, now, join):
     return f"{where}: not written since the last {since}" if mtime < mark else None
 
 
+def _check_min_bytes(where, arg, size):
+    if not isinstance(arg, int) or isinstance(arg, bool) or arg < 0:
+        return f"{where}: min_bytes needs a non-negative whole number, not {arg!r}"
+    return f"{where}: {size} bytes is below the floor of {arg}" if size < arg else None
+
+
+def _check_no_crash(where, text, lines):
+    if not text.strip():
+        return f"{where}: empty file"
+    if re.search(r"result:\s*ok\b", lines[-1], re.I):
+        return None
+    tail = "\n".join(lines[-40:]).lower()
+    hit = next((m for m in CRASH_MARKERS if m.lower() in tail), None)
+    return f"{where}: the run left {hit!r} in its output" if hit else None
+
+
+def _check_json_has_keys(where, arg, text):
+    if not isinstance(arg, list):
+        return f"{where}: json_has_keys needs a list of keys, not {arg!r}"
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return f"{where}: invalid JSON ({exc})"
+    if not isinstance(data, dict):
+        return f"{where}: JSON root is not an object"
+    missing = [k for k in arg if k not in data]
+    return f"{where}: missing JSON keys: {missing}" if missing else None
+
+
+def _check_regex(where, check, arg, text, lines):
+    last = next((x.strip() for x in reversed(lines) if x.strip()), "")
+    try:
+        hit = re.search(str(arg), text, re.MULTILINE) if check == "regex" else re.search(str(arg), last)
+    except re.error as exc:
+        return f"{where}: invalid pattern {arg!r} ({exc})"
+    said = f"last line: {last[:160]!r}" if last else "file is empty"
+    return None if hit else f"{where}: {check} {arg!r} did not match -- {said}"
+
+
 def type_error(where, check, arg, path, size):
     """The artifact's type check; None when it holds."""
     if check == "exists":
@@ -212,41 +277,32 @@ def type_error(where, check, arg, path, size):
     if check == "nonempty":
         return f"{where}: empty file" if size == 0 else None
     if check == "min_bytes":
-        if not isinstance(arg, int) or isinstance(arg, bool) or arg < 0:
-            return f"{where}: min_bytes needs a non-negative whole number, not {arg!r}"
-        return f"{where}: {size} bytes is below the floor of {arg}" if size < arg else None
+        return _check_min_bytes(where, arg, size)
     text, err = read_text(path)
     if err:
         return f"{where}: {err}"
     lines = text.splitlines()
-    last = next((x.strip() for x in reversed(lines) if x.strip()), "")
     if check == "no_crash":
-        if not text.strip():
-            return f"{where}: empty file"
-        if re.search(r"result:\s*ok\b", lines[-1], re.I):
-            return None
-        tail = "\n".join(lines[-40:]).lower()
-        hit = next((m for m in CRASH_MARKERS if m.lower() in tail), None)
-        return f"{where}: the run left {hit!r} in its output" if hit else None
+        return _check_no_crash(where, text, lines)
     if check == "json_has_keys":
-        if not isinstance(arg, list):
-            return f"{where}: json_has_keys needs a list of keys, not {arg!r}"
-        try:
-            data = json.loads(text)
-        except ValueError as exc:
-            return f"{where}: invalid JSON ({exc})"
-        if not isinstance(data, dict):
-            return f"{where}: JSON root is not an object"
-        missing = [k for k in arg if k not in data]
-        return f"{where}: missing JSON keys: {missing}" if missing else None
+        return _check_json_has_keys(where, arg, text)
     if check in ("regex", "last_line_regex"):
-        try:
-            hit = re.search(str(arg), text, re.MULTILINE) if check == "regex" else re.search(str(arg), last)
-        except re.error as exc:
-            return f"{where}: invalid pattern {arg!r} ({exc})"
-        said = f"last line: {last[:160]!r}" if last else "file is empty"
-        return None if hit else f"{where}: {check} {arg!r} did not match -- {said}"
+        return _check_regex(where, check, arg, text, lines)
     return f"{where}: unknown check {check!r}"
+
+
+def _is_checkable_mode(mode, check):
+    import stat
+    return stat.S_ISREG(mode) or (stat.S_ISDIR(mode) and check == "exists")
+
+
+def _age_error(where, mtime, max_age_hours, now):
+    if max_age_hours is None:
+        return None
+    age = now - mtime  # wall age: a visitor checks itself after its join has run its duties
+    if age > float(max_age_hours) * 3600:
+        return f"{where}: stale (age {age / 3600:.2f}h exceeds {max_age_hours}h)"
+    return None
 
 
 def check_artifact(a, job, now, join):
@@ -257,19 +313,15 @@ def check_artifact(a, job, now, join):
         st = os.stat(where)
     except (OSError, ValueError) as exc:
         return [f"{where}: does not exist ({exc})"]
-    import stat
-    if not stat.S_ISREG(st.st_mode) and not (stat.S_ISDIR(st.st_mode) and a.get("check", "exists") == "exists"):
+    check = a.get("check", "exists")
+    if not _is_checkable_mode(st.st_mode, check):
         return [f"{where}: not a regular file"]  # a pipe or a device would block the read
-    errors = []
-    if a.get("max_age_hours") is not None:
-        age = now - st.st_mtime  # wall age: a visitor checks itself after its join has run its duties
-        if age > float(a["max_age_hours"]) * 3600:
-            errors.append(f"{where}: stale (age {age / 3600:.2f}h exceeds {a['max_age_hours']}h)")
-    if a.get("since"):
-        late = session_error(where, st.st_mtime, a["since"], job, now, join)
-        errors += [late] if late else []
-    bad = type_error(where, a.get("check", "exists"), a.get("arg"), where, st.st_size)
-    return errors + ([bad] if bad else [])
+    candidates = [
+        _age_error(where, st.st_mtime, a.get("max_age_hours"), now),
+        session_error(where, st.st_mtime, a["since"], job, now, join) if a.get("since") else None,
+        type_error(where, check, a.get("arg"), where, st.st_size),
+    ]
+    return [err for err in candidates if err]
 
 
 def check_job(job, now=None, join=None):
@@ -584,6 +636,28 @@ def _dispatch_run_alerts(machine, alert_items, now, dry, send_fn=None):
     return job_alerts.dispatch_machine_alerts(machine, alert_items, now=now, send_fn=send_fn)
 
 
+def _process_job(j, *, pending, state, machine, roster, led, log, writer, space, manifest,
+                 notes, dry, alert, now, join, alert_items, pending_alerts):
+    name = j["name"]
+    if name in pending:
+        age_h, window = pending[name]
+        notes.append(f"not yet due: {name} first seen {age_h:.1f}h ago (window {window:g}h)")
+        return 0, 0, 0
+    failures = check_job(j, now, join)
+    keyed = [t for t in state.values() if t.get("key") == f"repair:{name}"]
+    if not dry:
+        log.write("metric.attest", {"metric": "job.verify", "job": name, "ok": not failures, "failures": failures})
+    if not failures:
+        closed = _close_passing_repairs(keyed, name, machine, led, dry)
+        _clear_job_alerts(name, now, dry)
+        return 0, 0, closed
+    channel = alert or j.get("on_fail") or "log"
+    filed = _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
+                                manifest, notes, dry, channel, now, alert_items,
+                                relay_log=(alert == "log"), pending_alerts=pending_alerts)
+    return 1, filed, 0
+
+
 def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=None, manifest=None,
         alert=None, send_fn=None):
     """Check every job on `machine`, record verdicts, file or close repairs, and dispatch alerts."""
@@ -597,24 +671,11 @@ def run(jobs, machine, space, roster, now=None, join=None, dry=False, writer=Non
     failing = filed = closed = 0
     notes, alert_items, pending_alerts = [], [], []
     for j in mine:
-        name = j["name"]
-        if name in pending:
-            age_h, window = pending[name]
-            notes.append(f"not yet due: {name} first seen {age_h:.1f}h ago (window {window:g}h)")
-            continue
-        failures = check_job(j, now, join)
-        keyed = [t for t in state.values() if t.get("key") == f"repair:{name}"]
-        if not dry:
-            log.write("metric.attest", {"metric": "job.verify", "job": name, "ok": not failures, "failures": failures})
-        if not failures:
-            closed += _close_passing_repairs(keyed, name, machine, led, dry)
-            _clear_job_alerts(name, now, dry)
-            continue
-        failing += 1
-        channel = alert or j.get("on_fail") or "log"
-        filed += _handle_failing_job(j, failures, keyed, machine, roster, led, writer, space,
-                                     manifest, notes, dry, channel, now, alert_items,
-                                     relay_log=(alert == "log"), pending_alerts=pending_alerts)
+        df, dl, dc = _process_job(j, pending=pending, state=state, machine=machine, roster=roster,
+                                  led=led, log=log, writer=writer, space=space, manifest=manifest,
+                                  notes=notes, dry=dry, alert=alert, now=now, join=join,
+                                  alert_items=alert_items, pending_alerts=pending_alerts)
+        failing, filed, closed = failing + df, filed + dl, closed + dc
     sent = _dispatch_run_alerts(machine, alert_items, now, dry, send_fn=send_fn)
     return {"jobs": len(mine), "failing": failing, "filed": filed, "closed": closed, "alerts": sent,
             "pending_alerts": pending_alerts,
@@ -790,13 +851,11 @@ def _run_cli_check(a, jobs, ignored):
                         pr_open=(lambda: _pr_open_for_task(a.task)) if a.task else None)
 
 
-def main(argv=None):
-    a = _build_parser().parse_args(argv)
-    if a.cmd == "ack-alerts":
-        return _ack_alerts_file(a.path)
-    manifest, jobs, ignored = _resolve_manifest(a.manifest)
-    if a.cmd == "check":
-        return _run_cli_check(a, jobs, ignored)
+def _has_unread_error(ignored):
+    return any(line.startswith(("ignored: the job list", "no space under")) for line in ignored)
+
+
+def _run_cli_run(a, manifest, jobs, ignored):
     roster = LiveRoster()
     import spaces
     space = Path(a.space) if a.space else home_space(ROOT, spaces.space_for("system", ROOT, "0-personal"))
@@ -807,8 +866,17 @@ def main(argv=None):
               manifest=manifest, alert=a.alert)
     _write_pending_alerts(a.pending_alerts, now, out["pending_alerts"], is_dry)
     print("\n".join([out["lines"][0], *ignored, *out["lines"][1:]]))
-    unread = any(line.startswith("ignored: the job list") or line.startswith("no space under") for line in ignored)
-    return 1 if out["failing"] or unread else 0  # a list nobody could read is a failure the wrapper relays
+    return 1 if out["failing"] or _has_unread_error(ignored) else 0  # a list nobody could read is a failure the wrapper relays
+
+
+def main(argv=None):
+    a = _build_parser().parse_args(argv)
+    if a.cmd == "ack-alerts":
+        return _ack_alerts_file(a.path)
+    manifest, jobs, ignored = _resolve_manifest(a.manifest)
+    if a.cmd == "check":
+        return _run_cli_check(a, jobs, ignored)
+    return _run_cli_run(a, manifest, jobs, ignored)
 
 
 if __name__ == "__main__":
