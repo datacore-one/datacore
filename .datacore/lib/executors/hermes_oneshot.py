@@ -24,6 +24,8 @@ def install_policy_guard():
     """Install at the runtime's common dispatch hook before any conversation."""
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    _dev_lib = Path(__file__).resolve().parents[2] / 'modules' / 'dev' / 'lib'
+    if _dev_lib.is_dir(): sys.path.insert(0, str(_dev_lib))
     from hermes_cli import plugins
     from hermes_plugin import pre_tool_call
     original = plugins.get_pre_tool_call_block_message
