@@ -151,6 +151,11 @@ def _sandbox(tmp: Path) -> dict:
             if f.is_file():
                 (lib / f.name).unlink(missing_ok=True)
                 shutil.copy2(f, lib / f.name)
+    tg_lib = DC / "modules" / "telegram" / "lib"
+    if tg_lib.is_dir():
+        mod_tg = data / ".datacore" / "modules" / "telegram"
+        mod_tg.mkdir(parents=True, exist_ok=True)
+        (mod_tg / "lib").symlink_to(tg_lib)
     rec = home / "recorded"
     rec.mkdir()
     alert = lib / "cos_alert.sh"
@@ -177,6 +182,7 @@ def _sandbox(tmp: Path) -> dict:
     (home / ".datacore" / "cos").mkdir(parents=True)
     env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8",
            "DATACORE_ROOT": str(data), "DATACORE_HOME": str(data), "SIM_NET": str(net),
+           "SIM_REC": str(rec), "TELEGRAM_BOT_TOKEN": "sim-token", "ALERT_CHAT_ID": "sim-group",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     return {"home": home, "lib": lib, "net": net, "rec": rec, "env": env}
 
@@ -241,20 +247,38 @@ def test_scheduled_fleet_monitors_invoke_the_rebuilt_probe():
 def _timeline(sb: dict, job: dict, up_at, start: dt.datetime, hours: float) -> list[tuple[dt.datetime, str]]:
     """Run the rebuilt monitor every 15 minutes over `hours` of
     simulated time. `up_at(host, t)` says whether a machine answers at t."""
-    source = """import datetime,json,os,socket,subprocess,time
+    source = """import datetime,io,json,os,socket,subprocess,time,urllib.parse,urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from cos import host
 net=Path(os.environ['SIM_NET'])
+rec=Path(os.environ['SIM_REC'])
 host.time.time=lambda:datetime.datetime.fromisoformat((net/'now').read_text()).replace(tzinfo=datetime.timezone.utc).timestamp()
 host.time.sleep=lambda seconds:None
 def connect(address,timeout):
     # Only the external TCP transport is replaced; roster, reach/probe/main,
-    # durable down-state and actual cos_alert subprocess remain production.
+    # durable down-state and actual cos.send.alert -> tg_format.deliver remain production.
     p=subprocess.run(['ssh',address[0]],capture_output=True,timeout=10)
     if p.returncode: raise OSError('fixture host unreachable')
     return SimpleNamespace(close=lambda:None)
 host.socket.create_connection=connect
+class _Resp:
+    status = 200
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self): return b'{"ok": true, "result": {"message_id": 1}}'
+def fake_urlopen(req, data=None, timeout=30):
+    url = req.full_url if hasattr(req, 'full_url') else str(req)
+    body = req.data if hasattr(req, 'data') else data
+    if 'api.telegram.org' in url and body:
+        params = urllib.parse.parse_qs(body.decode('utf-8', errors='replace'))
+        if params.get('chat_id') == ['sim-group']:
+            now = (net / 'now').read_text().strip()
+            msg = (params.get('text') or [''])[0].replace('\\n', ' ')
+            with (rec / 'alerts.tsv').open('a') as f:
+                f.write(f'{now}\\t{msg}\\n')
+    return _Resp()
+urllib.request.urlopen = fake_urlopen
 raise SystemExit(host.main(['probe']))
 """
     log = sb["home"] / ".datacore" / "cos" / "fleet-probe.log"

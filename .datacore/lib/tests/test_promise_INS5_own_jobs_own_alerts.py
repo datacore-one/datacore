@@ -24,8 +24,15 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[3]
+DEV_TESTS = ROOT / ".datacore" / "modules" / "dev" / "tests"
+for _p in (Path(__file__).resolve().parent, DEV_TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import _fresh_install as F  # noqa: E402
+if not (F.REAL / "INSTALL.md").is_file() and (ROOT / "INSTALL.md").is_file():
+    F.REAL = ROOT
+    F.GUIDE = ROOT / "INSTALL.md"
 import alert_route  # noqa: E402
 import jobcheck  # noqa: E402
 from jobs import manifest as jm  # noqa: E402

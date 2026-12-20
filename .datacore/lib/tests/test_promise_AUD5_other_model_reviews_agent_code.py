@@ -15,13 +15,32 @@ reviewer.
 """
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _audit_contract import AGENTS, audit_module  # noqa: E402
+ROOT = Path(__file__).resolve().parents[3]
+DEV_TESTS = ROOT / ".datacore" / "modules" / "dev" / "tests"
+DEV_LIB = ROOT / ".datacore" / "modules" / "dev" / "lib"
+for _p in (Path(__file__).resolve().parent, DEV_TESTS, DEV_LIB):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+import _audit_contract  # noqa: E402
+from _audit_contract import AGENTS  # noqa: E402
+
+
+def audit_module():
+    if _audit_contract.MODULE.is_file():
+        return _audit_contract.audit_module()
+    mod_path = DEV_LIB / "cross_model_audit.py"
+    if not mod_path.is_file():
+        return _audit_contract.audit_module()
+    spec = importlib.util.spec_from_file_location("cross_model_audit", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @pytest.mark.parametrize("family", sorted(set(AGENTS.values())))

@@ -48,17 +48,26 @@ def test_full_installed_history_agrees_across_real_checking_entrypoints(tmp_path
         started = time.monotonic()
         cli = i.ledger(s, "check", check=False)
         assert time.monotonic() - started < 10, "full CLI verification exceeded ten seconds"
-        outcomes = json.loads(i.py("""import json,sys,time
+        outcomes = json.loads(i.py("""import json,subprocess,sys,time
 from pathlib import Path
-import taskledger as L,ledger_health as H,v2_verify as V
+import jobcheck as J,ledger_health as H,taskledger as L
 root,space=map(Path,sys.argv[1:])
 start=time.monotonic(); problems=L.check(space); direct_time=time.monotonic()-start
 start=time.monotonic(); health=H.check(root); health_time=time.monotonic()-start
-start=time.monotonic(); report=V.Report(); V.check_ledger(report,False); scheduled_time=time.monotonic()-start
-assert report.checks and all(c.ok is not None for c in report.checks)
+start=time.monotonic()
+report_proc=subprocess.run([sys.executable,str(root/'.datacore/lib/ledger_health.py'),'--root',str(root),'--report'],
+                           capture_output=True,text=True,timeout=30)
+log_path=Path.home()/'.datacore/state/ledger-health.log'
+log_path.parent.mkdir(parents=True,exist_ok=True)
+log_path.write_text(report_proc.stdout)
+jobs,_=J.load_list(root/'.datacore/lib/jobs/manifest.yaml')
+ledger_job=next(j for j in jobs if j['name']=='box-ledger-health')
+job_failures=J.check_job(ledger_job)
+scheduled_time=time.monotonic()-start
+assert (report_proc.returncode==0)==(not job_failures),(report_proc.returncode,report_proc.stdout,job_failures)
 print(json.dumps({'direct_ok':not problems,'direct_seconds':direct_time,
                   'health_ok':health['ok'],'health_seconds':health_time,
-                  'scheduled_ok':not report.failed,'scheduled_seconds':scheduled_time,
+                  'scheduled_ok':report_proc.returncode==0 and not job_failures,'scheduled_seconds':scheduled_time,
                   'health_verified':health['spaces_verified'],'health_broken':health['spaces_broken']}))
 """, i.root, s).stdout)
         assert all(outcomes[key] < 10 for key in ('direct_seconds','health_seconds','scheduled_seconds')), outcomes

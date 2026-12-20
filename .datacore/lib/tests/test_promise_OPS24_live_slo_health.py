@@ -7,13 +7,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 from _promise_live import Install, LIB
 from _promise_arch import observe
+import os
 import json
 import shutil
+
+DEV_LIB = LIB.parent / "modules" / "dev" / "lib"
+
+
+def _add_dev_lib(install):
+    install.env["PYTHONPATH"] = os.pathsep.join([install.env["PYTHONPATH"], str(DEV_LIB)])
 
 
 @pytest.mark.parametrize('detector',['burn','ewma'])
 def test_live_health_output_depends_on_actual_detector_decisions(tmp_path,detector):
-    i=Install(tmp_path); s=i.repo()
+    i=Install(tmp_path); _add_dev_lib(i); s=i.repo()
     registry=i.root/'.datacore/registry'; registry.mkdir()
     (registry/'principals.yaml').write_text('principals:\n  worker: {kind: agent}\n')
     i.py("from pathlib import Path; import sys,taskledger as L; log=L.Log(Path(sys.argv[1]),'worker@fixture'); [log.write('metric.attest',{'metric':'job.verify','job':'probe','ok':True,'failures':[]}) for _ in range(30)]",s)
@@ -25,13 +32,14 @@ def test_live_health_output_depends_on_actual_detector_decisions(tmp_path,detect
     wrapper=("\n_real_burn=evaluate_burn_rate\ndef evaluate_burn_rate(**kwargs):\n    from dataclasses import replace\n    return replace(_real_burn(**kwargs),severity=AlertSeverity.PAGE)\n" if detector=='burn' else
         "\n_real_update=EWMA.update\ndef _mutated_update(self,value):\n    from dataclasses import replace\n    return replace(_real_update(self,value),is_anomaly=True)\nEWMA.update=_mutated_update\n")
     target.write_text(target.read_text()+wrapper)
-    i.env['PYTHONPATH']=str(copy)
+    i.env['PYTHONPATH']=os.pathsep.join([str(copy),str(DEV_LIB)])
     mutated=json.loads(i.py(query,i.root).stdout)
     assert len(mutated)==1 and mutated[0]['ok'] is False, f'live health ignores {detector} alarm: owner health stayed green'
 
 
 def test_live_health_recovers_and_aged_observations_become_unknown(tmp_path):
     i=Install(tmp_path)
+    _add_dev_lib(i)
     s=i.repo()
     registry=i.root/'.datacore/registry'
     registry.mkdir()
@@ -85,6 +93,7 @@ def test_health_uses_burn_rate_and_ewma_on_real_recorded_results(
     tmp_path, observations
 ):
     i = Install(tmp_path)
+    _add_dev_lib(i)
     s = i.repo()
     registry = i.root / ".datacore/registry"
     registry.mkdir()
