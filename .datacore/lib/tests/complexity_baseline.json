@@ -219,14 +219,6 @@
     "mccabe": 17,
     "span": 21
   },
-  "execution_logger.py::get_agent_performance": {
-    "mccabe": 17,
-    "span": 60
-  },
-  "execution_logger.py::log_execution": {
-    "mccabe": 3,
-    "span": 56
-  },
   "executors/base.py::Executor._execution_env": {
     "mccabe": 14,
     "span": 32
@@ -278,10 +270,6 @@
   "file_utils.py::read_text_within": {
     "mccabe": 24,
     "span": 77
-  },
-  "git_compact.py::main": {
-    "mccabe": 12,
-    "span": 42
   },
   "git_privacy.py::validate_public_tree": {
     "mccabe": 14,
@@ -347,101 +335,9 @@
     "mccabe": 18,
     "span": 31
   },
-  "harness/adapters/antigravity.py::AntigravityAdapter.pre_tool_use": {
-    "mccabe": 12,
-    "span": 37
-  },
-  "harness/adapters/dsh.py::DshAdapter.before_tool_call": {
-    "mccabe": 14,
-    "span": 33
-  },
-  "harness/adapters/openclaw.py::OpenClawAdapter.before_tool_call": {
-    "mccabe": 12,
-    "span": 25
-  },
-  "harness/adapters/openclaw.py::OpenClawAdapter.ledger_append": {
-    "mccabe": 13,
-    "span": 42
-  },
-  "harness/kernel.py::HarnessKernel.__init__": {
-    "mccabe": 14,
-    "span": 33
-  },
-  "harness/kernel.py::HarnessKernel.check_budget": {
-    "mccabe": 11,
-    "span": 73
-  },
-  "harness/kernel.py::HarnessKernel.emit_receipt": {
-    "mccabe": 13,
-    "span": 51
-  },
-  "harness/kernel.py::HarnessKernel.evaluate_tool": {
-    "mccabe": 20,
-    "span": 165
-  },
-  "harness/kernel.py::HarnessKernel.ledger_close_task": {
-    "mccabe": 8,
-    "span": 76
-  },
-  "harness/kernel.py::HarnessKernel.resolve_principal": {
-    "mccabe": 53,
-    "span": 115
-  },
   "harness/normalize.py::normalize_calls": {
     "mccabe": 67,
     "span": 138
-  },
-  "hooks.py::HookExecutor._hook_context_inject": {
-    "mccabe": 15,
-    "span": 73
-  },
-  "hooks.py::HookExecutor._hook_discover_spaces": {
-    "mccabe": 11,
-    "span": 63
-  },
-  "hooks.py::HookExecutor._hook_embed_outputs": {
-    "mccabe": 7,
-    "span": 63
-  },
-  "hooks.py::HookExecutor._hook_learning_extract": {
-    "mccabe": 36,
-    "span": 104
-  },
-  "hooks.py::HookExecutor._hook_validate_preconditions": {
-    "mccabe": 13,
-    "span": 49
-  },
-  "hooks.py::HookExecutor._resolve_hooks": {
-    "mccabe": 7,
-    "span": 53
-  },
-  "hooks/command_recall_inject.py::_extract_engrams_regex": {
-    "mccabe": 20,
-    "span": 50
-  },
-  "hooks/command_recall_inject.py::_parse_recall_minimal": {
-    "mccabe": 17,
-    "span": 35
-  },
-  "hooks/command_recall_inject.py::_resolve_command_file": {
-    "mccabe": 18,
-    "span": 55
-  },
-  "hooks/command_recall_inject.py::_resolve_declared": {
-    "mccabe": 37,
-    "span": 94
-  },
-  "hooks/command_recall_inject.py::main": {
-    "mccabe": 12,
-    "span": 37
-  },
-  "hooks/command_receipt.py::record": {
-    "mccabe": 17,
-    "span": 35
-  },
-  "hooks/command_suggest.py::main": {
-    "mccabe": 15,
-    "span": 47
   },
   "hooks/config_protection.py::switch_off": {
     "mccabe": 31,
@@ -471,33 +367,9 @@
     "mccabe": 18,
     "span": 48
   },
-  "hooks/install_redaction_guards.py::main": {
-    "mccabe": 23,
-    "span": 67
-  },
   "hooks/log_ownership_guard.py::main": {
     "mccabe": 14,
     "span": 49
-  },
-  "hooks/mcp_health_check.py::main": {
-    "mccabe": 9,
-    "span": 65
-  },
-  "hooks/medical_review_gate.py::decide": {
-    "mccabe": 21,
-    "span": 42
-  },
-  "hooks/org_date_prewrite.py::main": {
-    "mccabe": 17,
-    "span": 47
-  },
-  "hooks/plur_inject_wrapper.py::_recall_for": {
-    "mccabe": 13,
-    "span": 24
-  },
-  "hooks/plur_inject_wrapper.py::main": {
-    "mccabe": 27,
-    "span": 57
   },
   "hooks/restricted_hosts_guard.py::_Parser.parse_command": {
     "mccabe": 16,
@@ -571,22 +443,6 @@
     "mccabe": 40,
     "span": 78
   },
-  "hooks/suggest_compact.py::main": {
-    "mccabe": 13,
-    "span": 36
-  },
-  "hooks/wrap_up_checklist_check.py::main": {
-    "mccabe": 11,
-    "span": 69
-  },
-  "hooks_composer.py::validate": {
-    "mccabe": 11,
-    "span": 37
-  },
-  "install_identity.py::add_principal": {
-    "mccabe": 26,
-    "span": 54
-  },
   "jobcheck.py::check_artifact": {
     "mccabe": 11,
     "span": 21
@@ -659,30 +515,6 @@
     "mccabe": 18,
     "span": 104
   },
-  "needs_gate.py::met": {
-    "mccabe": 15,
-    "span": 30
-  },
-  "needs_gate.py::this_machine": {
-    "mccabe": 20,
-    "span": 28
-  },
-  "observation_metadata.py::append": {
-    "mccabe": 13,
-    "span": 36
-  },
-  "observation_metadata.py::load": {
-    "mccabe": 18,
-    "span": 38
-  },
-  "observation_metadata.py::record": {
-    "mccabe": 13,
-    "span": 15
-  },
-  "observation_metadata.py::validated": {
-    "mccabe": 19,
-    "span": 28
-  },
   "org_readonly.py::_commit_taskledger": {
     "mccabe": 29,
     "span": 62
@@ -722,42 +554,6 @@
   "owner_controls.py::wanted": {
     "mccabe": 15,
     "span": 25
-  },
-  "plur_store_sync.py::PlurLock.__enter__": {
-    "mccabe": 13,
-    "span": 28
-  },
-  "plur_store_sync.py::_apply": {
-    "mccabe": 14,
-    "span": 23
-  },
-  "plur_store_sync.py::_attempt": {
-    "mccabe": 57,
-    "span": 140
-  },
-  "plur_store_sync.py::_merge_fields": {
-    "mccabe": 14,
-    "span": 25
-  },
-  "plur_store_sync.py::converge": {
-    "mccabe": 14,
-    "span": 28
-  },
-  "plur_store_sync.py::find_collisions": {
-    "mccabe": 12,
-    "span": 20
-  },
-  "plur_store_sync.py::fold_local_change": {
-    "mccabe": 26,
-    "span": 32
-  },
-  "plur_store_sync.py::main": {
-    "mccabe": 17,
-    "span": 45
-  },
-  "plur_store_sync.py::merge_record_file": {
-    "mccabe": 14,
-    "span": 13
   },
   "pre_push_scan.py::main": {
     "mccabe": 44,

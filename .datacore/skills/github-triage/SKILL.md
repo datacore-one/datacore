@@ -66,7 +66,7 @@ Write both into `0-personal/<OUT>/`, i.e. `0-personal/content/reports/github-tri
    repositories covered and what was not reviewed.
 2. `<DATE>-<SCOPE>.board.json`: the owner's decisions, in the decision-board
    data format (see below). Then run
-   `python3 .datacore/skills/github-triage/triage_board.py validate <file>`
+   `python3 .datacore/modules/github/lib/triage_board.py validate <file>`
    and fix the file until it passes.
 
 ### Board data format

@@ -866,7 +866,7 @@ jobs:
   - name: dayshift-sync-traces
     machine: dayshift
     schedule: "20 0 * * *"
-    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/Data/.datacore/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
+    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/Data/.datacore/modules/dev/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
     on_fail: log
     artifacts:
       - path: "~/.datacore/state/sync-traces.last"
@@ -877,7 +877,7 @@ jobs:
   - name: sync-traces
     machine: box
     schedule: "10 0 * * *"
-    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/Data/.datacore/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
+    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/Data/.datacore/modules/dev/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/sync-traces.last"
@@ -1003,7 +1003,7 @@ jobs:
   - name: hermes-core-update
     machine: hermes
     schedule: "40 4 * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pod-core-update.log -- python3 ~/Data/.datacore/lib/pod_core_update.py --here ~/Data --apply --push"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pod-core-update.log -- python3 ~/Data/.datacore/modules/dev/lib/pod_core_update.py --here ~/Data --apply --push"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/pod-core-update.log"
@@ -1119,7 +1119,7 @@ jobs:
   - name: nightshift-sync-traces
     machine: nightshift
     schedule: "10 0 * * *"
-    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/.datacore/v2-runner/.datacore/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
+    cmd: "TRACES_DEST=~/.datacore/traces/claude-code bash ~/.datacore/v2-runner/.datacore/modules/dev/lib/sync_traces.sh >> ~/.datacore/state/sync-traces.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/sync-traces.last"
@@ -1225,7 +1225,7 @@ jobs:
     # The read-only triage (github-triage skill): a decision-oriented report and
     # a decision-board file in the personal space; never modifies GitHub.
     schedule: "30 3 * * *"
-    cmd: "DATA_DIR=~/Data bash ~/Data/.datacore/skills/github-triage/run_nightly.sh >> ~/.datacore/state/github-triage.log 2>&1"
+    cmd: "DATA_DIR=~/Data bash ~/Data/.datacore/modules/github/lib/run_nightly.sh >> ~/.datacore/state/github-triage.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/github-triage.log"
@@ -1797,7 +1797,7 @@ jobs:
     # visitor; its duties run when the owner arrives, never on a clock).
     trigger: arrival
     schedule: "on arrival: visitor_join.py runs it after the first converged join of a session"
-    cmd: "~/Data/.datacore/lib/sync_traces.sh"
+    cmd: "~/Data/.datacore/modules/dev/lib/sync_traces.sh"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/sync-traces.last"
@@ -2128,7 +2128,7 @@ jobs:
     machine: box
     schedule: "17 */2 * * *"
     # cron's PATH lacks /usr/local/bin, where box's plur lives.
-    cmd: "PATH=/usr/local/bin:/usr/bin:/bin python3 ~/Data/.datacore/lib/plur_store_sync.py >> ~/.datacore/state/plur-sync.log 2>&1"
+    cmd: "PATH=/usr/local/bin:/usr/bin:/bin python3 ~/Data/.datacore/modules/dev/lib/plur_store_sync.py >> ~/.datacore/state/plur-sync.log 2>&1"
     on_fail: telegram
     artifacts:
       # Rewritten every run; "in_sync": true only when HEAD == the remote's
@@ -2141,7 +2141,7 @@ jobs:
   - name: nightshift-plur-sync
     machine: nightshift
     schedule: "47 */2 * * *"
-    cmd: "python3 ~/Data/.datacore/lib/plur_store_sync.py >> ~/.datacore/state/plur-sync.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/plur_store_sync.py >> ~/.datacore/state/plur-sync.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/plur-sync.json"
@@ -2155,7 +2155,7 @@ jobs:
     machine: mac
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "python3 ~/Data/.datacore/lib/plur_store_sync.py"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/plur_store_sync.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/plur-sync.json"
