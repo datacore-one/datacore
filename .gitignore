@@ -184,34 +184,13 @@ GEMINI.md
 .datacore/mcp-servers.local.yaml
 .mcp.json
 
-# Modules: core modules are root-tracked; everything else is an independent
-# repo, cloned via the module.yaml repository: field.
-#
-# The test is the repository: field. A module that declares one is a clone and
-# must stay excluded; a module that does not is core and must be listed here.
-# github had neither — no repository: field AND no allowlist entry — so it was
-# invisible to git entirely. Its scanner and task_creator were fixed on
-# 2026-08-10 with no history and no backup, which is how that came to light.
-#
-# github/.gitignore already excludes data/ (repos.json holds a live inventory of
-# private repos across five orgs) and CLAUDE.md, so tracking the module here does
-# not expose them — this repo is PUBLIC.
+# Modules: all modules are independent repos cloned under .datacore/modules/
+# via their module.yaml repository: field (extracted out of core in v3.0.0).
 .datacore/modules/*/
-# `dir/` matches directories only; health is a SYMLINK to a space project and
-# stayed untracked-but-not-ignored, one `git add -A` away from the public repo.
-# Independent review 2026-09-03.
+# `dir/` matches directories only; health and trading may be symlinks to space
+# projects and must stay excluded too.
 .datacore/modules/health
 .datacore/modules/trading
-!.datacore/modules/analytics/
-!.datacore/modules/decisions/
-!.datacore/modules/github/
-!.datacore/modules/goals/
-!.datacore/modules/gtd/
-!.datacore/modules/outbox/
-!.datacore/modules/research/
-!.datacore/modules/tab-capture/
-!.datacore/modules/voice-terminal/
-!.datacore/modules/whatsapp/
 
 # -----------------------------------------------------------------------------
 # SECRETS
