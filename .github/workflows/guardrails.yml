@@ -29,6 +29,8 @@ jobs:
           .datacore/lib/tool_policy.py .datacore/lib/tool_containment.py
           .datacore/lib/hooks/injection_integrity_guard.py
           .datacore/lib/taskledger.py .datacore/lib/taskledger_ops .datacore/lib/org_readonly.py
+          .datacore/lib/gitsync.py .datacore/lib/gitsync_ops
+          .datacore/lib/taskrun.py .datacore/lib/taskrun_ops
       - name: Run full core test suite (zero-red gate)
         run: pytest -q .datacore/lib/tests/
       - name: Fresh-install packaging smoke test
@@ -36,7 +38,7 @@ jobs:
           python -m venv /tmp/dc-smoke-venv
           /tmp/dc-smoke-venv/bin/pip install --upgrade pip setuptools
           /tmp/dc-smoke-venv/bin/pip install --no-build-isolation ".[org]"
-          (cd /tmp && /tmp/dc-smoke-venv/bin/python -c "import pathlib, datacore, datacore.runtime, taskledger, gitsync, jobcheck, delegation, creds, space_catalog, command_steps, algos, policy, context, cred_broker, hooks.restricted_hosts_guard as rhg, jobs; assert rhg.CONFIG.is_file() and 'site-packages' in str(rhg.CONFIG), f'missing {rhg.CONFIG}'; assert (pathlib.Path(jobs.__file__).parent / 'manifest.yaml').is_file(); print('packaging smoke OK')")
+          (cd /tmp && /tmp/dc-smoke-venv/bin/python -c "import pathlib, datacore, datacore.runtime, taskledger, taskledger_ops, gitsync, gitsync_ops, taskrun, taskrun_ops, jobcheck, delegation, creds, space_catalog, command_steps, algos, policy, context, cred_broker, hooks.restricted_hosts_guard as rhg, jobs; assert rhg.CONFIG.is_file() and 'site-packages' in str(rhg.CONFIG), f'missing {rhg.CONFIG}'; assert (pathlib.Path(jobs.__file__).parent / 'manifest.yaml').is_file(); print('packaging smoke OK')")
           for bin in datacore-ledger datacore-taskrun datacore-publish datacore-sync datacore-jobcheck; do
             /tmp/dc-smoke-venv/bin/$bin --help >/dev/null
           done

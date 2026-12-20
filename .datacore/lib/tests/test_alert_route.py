@@ -116,6 +116,7 @@ def test_gitsync_send_alert_works_without_job_verify(tmp_path):
     copy_dir.mkdir()
     for name in ("gitsync.py", "alert_route.py"):
         shutil.copy2(lib_src / name, copy_dir / name)
+    shutil.copytree(lib_src / "gitsync_ops", copy_dir / "gitsync_ops")
     out = tmp_path / "alert.txt"
     code = (
         f"import sys; sys.path.insert(0, {str(copy_dir)!r}); "

@@ -101,11 +101,13 @@ include = [
     "cred_broker*",
     "datacore*",
     "executors*",
+    "gitsync_ops*",
     "harness*",
     "hooks*",
     "jobs*",
     "policy*",
     "taskledger_ops*",
+    "taskrun_ops*",
 ]
 exclude = [
     "tests*",
