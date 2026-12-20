@@ -88,6 +88,9 @@ def dirty_paths(repo: Path) -> list[str]:
 
 def require_resolved(repo: Path) -> list[Change]:
     try:
+        dev_lib = Path(__file__).resolve().parent.parent / 'modules' / 'dev' / 'lib'
+        if dev_lib.is_dir() and str(dev_lib) not in sys.path:
+            sys.path.append(str(dev_lib))
         from publication_state import require_clear
         require_clear(repo)
     except ImportError:

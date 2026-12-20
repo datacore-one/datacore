@@ -102,7 +102,7 @@ jobs:
   - name: box-backup
     machine: box
     schedule: "30 2 * * *"
-    cmd: "~/Data/.datacore/lib/cos_backup.sh >> ~/.datacore/cos/backup.log 2>&1"
+    cmd: "~/Data/.datacore/modules/chief-of-staff/lib/cos_backup.sh >> ~/.datacore/cos/backup.log 2>&1"
     artifacts:
       # cos-server-setup.sh:78 pins the exact crontab redirect target.
       # cos_backup.sh's own tar output has a timestamp in the filename
@@ -121,7 +121,7 @@ jobs:
   - name: box-news
     machine: box
     schedule: "0 3 * * *"
-    cmd: "~/Data/.datacore/lib/cos_news.sh >> ~/.datacore/cos/news.log 2>&1"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos news >> ~/.datacore/cos/news.log 2>&1"
     on_fail: telegram
     artifacts:
       # The script's own last line. "No crash and a recent log" was green for
@@ -167,7 +167,7 @@ jobs:
     # adversarial-review Critical 1). Still before box-briefing (0 4).
     machine: box
     schedule: "50 3 * * *"
-    cmd: "~/Data/.datacore/lib/cos_merge_runs.sh"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/lib/cos_merge_runs.py >> ~/.datacore/cos/merge_runs.log 2>&1"
     artifacts:
       # cos_merge_runs.py's own status artifact (task-2.4-style companion:
       # see .superpowers/sdd/2026-07-29-datacore-v2/cos-merge-runs-report.md).
@@ -496,7 +496,7 @@ jobs:
     # Runs on the box because the box holds both sides: the private module is
     # checked out there and the running copies are in .datacore/lib.
     schedule: "cron 25 7 * * * on the box"
-    cmd: "~/Data/.datacore/lib/cos_deploy_drift.sh"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos update-status ~/Data/.datacore/modules/chief-of-staff ~/Data/.datacore/lib >> ~/.datacore/cos/deploy-drift-cron.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/deploy-drift.log"
@@ -630,7 +630,7 @@ jobs:
     machine: box
     # 06:15 UTC, held by the health gate until 08:15 Ljubljana (owner, 2026-10-29).
     schedule: "15 6 * * *"
-    cmd: "~/Data/.datacore/lib/cos_morning.sh"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos morning-run >> ~/.datacore/cos/morning.log 2>&1"
     # Staleness gate: 0-personal holds the journal page the briefing writes (judged
     # by cadence-firm-cos-briefing since 2026-11-01; kept so a stale checkout is
     # named rather than read).
@@ -725,7 +725,7 @@ jobs:
   - name: box-research
     machine: box
     schedule: "30 5 * * *"
-    cmd: "~/Data/.datacore/lib/cos_research.sh >> ~/.datacore/cos/research.log 2>&1"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos research >> ~/.datacore/cos/research.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/research.log"
@@ -735,7 +735,7 @@ jobs:
   - name: box-health-digest
     machine: box
     schedule: "15 7 * * *"
-    cmd: "~/Data/.datacore/lib/cos_health_digest.sh >> ~/.datacore/cos/health.log 2>&1"
+    cmd: "~/Data/.datacore/modules/chief-of-staff/lib/cos_health_digest.sh >> ~/.datacore/cos/health.log 2>&1"
     on_fail: telegram
     artifacts:
       # cos-server-setup.sh:79 pins the exact crontab line + redirect target.
@@ -751,7 +751,7 @@ jobs:
   - name: box-tomorrow
     machine: box
     schedule: "0 20 * * *"
-    cmd: "~/Data/.datacore/lib/cos_tomorrow.sh >> ~/.datacore/cos/tomorrow.log 2>&1"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos tomorrow >> ~/.datacore/cos/tomorrow.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/tomorrow.log"
@@ -761,7 +761,7 @@ jobs:
   - name: box-cos-sync
     machine: box
     schedule: "*/15 * * * *"
-    cmd: "~/Data/.datacore/lib/cos_sync.sh >> ~/.datacore/cos/sync.log 2>&1"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/lib/gitsync.py run --root ~/Data >> ~/.datacore/cos/sync.log 2>&1"
     artifacts:
       # log_max_age dict in cos_verify_morning.py:check_ops gives sync.log
       # exactly 1h -- the tightest bucket, matching the 15-min cadence.
@@ -777,7 +777,7 @@ jobs:
     machine: box
     # After the latest the briefing can finish: gate gives up 09:00 local (08:00 UTC in winter).
     schedule: "45 8 * * *"
-    cmd: "~/Data/.datacore/lib/cos_verify_morning.sh >> ~/.datacore/cos/verify.log 2>&1"
+    cmd: "PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos morning-check >> ~/.datacore/cos/verify.log 2>&1"
     on_fail: telegram
     artifacts:
       # cos_verify_morning.py prints "<date>: all checks passed" or
@@ -816,7 +816,7 @@ jobs:
   - name: box-token-health
     machine: box
     schedule: "50 6 * * *"
-    cmd: "/usr/bin/python3 ~/Data/.datacore/lib/cos_token_health.py >> ~/.datacore/cos/token-health.log 2>&1"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/lib/cos_token_health.py >> ~/.datacore/cos/token-health.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/token-health.log"
@@ -826,7 +826,7 @@ jobs:
   - name: box-lens-analyze
     machine: box
     schedule: "55 3 * * *"
-    cmd: "/usr/bin/python3 ~/Data/.datacore/lib/lens_analyze.py --profile-out >> ~/.datacore/cos/lens.log 2>&1"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/lens/lib/lens_analyze.py --profile-out >> ~/.datacore/cos/lens.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/lens.log"
