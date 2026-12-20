@@ -232,7 +232,7 @@ fi
 # you have checked out. Bypass: SKIP_FORMAL=1 git push …
 if [ "${SKIP_FORMAL:-0}" != "1" ] && [ -n "$REPO_ROOT" ] && [ -n "$REFS_INPUT" ] && [ -n "$HOOK_PY" ]; then
     FORMAL_PROJECTS=$(cd "$REPO_ROOT" && git ls-files -- '*verify.yaml' | while read -r v; do
-        d=$(dirname "$v"); [ -f "$d/formal_check.py" ] && echo "$d"; done || true)
+        d=$(dirname "$v"); { [ -f "$d/formal_check.py" ] || [ -f "$REPO_ROOT/.datacore/modules/dev/lib/formal/formal_check.py" ]; } && echo "$d"; done || true)
     if [ -n "$FORMAL_PROJECTS" ]; then
         FORMAL_BASE=$(printf '%s\n' "$REFS_INPUT" | while IFS=' ' read -r l_ref l_sha r_ref r_sha; do
             [ -z "$l_ref" ] && continue
@@ -258,7 +258,8 @@ if [ "${SKIP_FORMAL:-0}" != "1" ] && [ -n "$REPO_ROOT" ] && [ -n "$REFS_INPUT" ]
                     set --   # base unknown: check everything, never assume nothing changed
                 fi
                 echo "pre-push: formal gate: $proj — SKIP_FORMAL=1 to bypass" >&2
-                if ! ( cd "$REPO_ROOT" && "$HOOK_PY" "$proj/formal_check.py" --project "$proj" "$@" </dev/null >&2 ); then
+                _fc="$proj/formal_check.py"; [ -f "$_fc" ] || _fc="$REPO_ROOT/.datacore/modules/dev/lib/formal/formal_check.py"
+                if ! ( cd "$REPO_ROOT" && "$HOOK_PY" "$_fc" --project "$proj" "$@" </dev/null >&2 ); then
                     echo "" >&2
                     echo "═══════════════════════════════════════════════════════════════" >&2
                     echo "PUSH BLOCKED: formal verification failed in $REPO_ROOT/$proj" >&2

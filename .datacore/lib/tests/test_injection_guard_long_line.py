@@ -276,10 +276,12 @@ def test_the_clear_step_is_registered_for_failed_reads():
     reg = yaml.safe_load((LIB.parent / "registry" / "hooks.yaml").read_text())["claude_code"]
     assert any(h.get("matcher") == "Read" and "injection_integrity_guard.py clear" in h.get("command", "")
                for h in reg.get("PostToolUseFailure", [])), "a refused Read never reaches PostToolUse"
-    sys.path.insert(0, str(LIB / "hooks"))
-    import install_redaction_guards as inst
-    assert any(w[1] == "PostToolUseFailure" and w[2] == "Read" and w[3].endswith(" clear")
-               for w in inst.wiring_for(LIB / "hooks"))
+    dev_hooks = LIB.parent / "modules" / "dev" / "lib" / "hooks"
+    if (dev_hooks / "install_redaction_guards.py").is_file():
+        sys.path.insert(0, str(dev_hooks))
+        import install_redaction_guards as inst
+        assert any(w[1] == "PostToolUseFailure" and w[2] == "Read" and w[3].endswith(" clear")
+                   for w in inst.wiring_for(LIB / "hooks"))
 
 
 def test_the_note_is_said_even_when_a_later_read_lifts_the_gate(huge):

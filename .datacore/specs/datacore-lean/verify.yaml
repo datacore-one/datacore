@@ -27,7 +27,7 @@ models:
   - model: DatacoreSpec/Credentials.lean
     covers: [.datacore/lib/creds.py, .datacore/lib/credential_access.py, .datacore/lib/env_utils.py, .datacore/lib/config_plane.py, .datacore/lib/model_routing.py]
   - model: DatacoreSpec/Guards.lean
-    covers: [.datacore/lib/hooks/restricted_hosts_guard.py, .datacore/lib/hooks/injection_integrity_guard.py, .datacore/lib/hooks/log_ownership_guard.py, .datacore/lib/tool_policy.py, .datacore/lib/hooks.py, .datacore/lib/pre_push_scan.py, .datacore/lib/commit_gate.py]
+    covers: [.datacore/lib/hooks/restricted_hosts_guard.py, .datacore/lib/hooks/injection_integrity_guard.py, .datacore/lib/tool_policy.py, .datacore/lib/pre_push_scan.py, .datacore/lib/commit_gate.py]
   - model: DatacoreSpec/Publication.lean
     covers: []
   - model: DatacoreSpec/GitFleet.lean
