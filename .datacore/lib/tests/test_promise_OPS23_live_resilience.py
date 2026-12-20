@@ -7,9 +7,18 @@ import pytest
 import json
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[3]
+DEV_TESTS = ROOT / ".datacore" / "modules" / "dev" / "tests"
+DEV_LIB = ROOT / ".datacore" / "modules" / "dev" / "lib"
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(DEV_TESTS) not in sys.path:
+    sys.path.append(str(DEV_TESTS))
 from _promise_live import Install, LIB
-from _promise_runner_boundary import RunnerBoundary
+import _promise_runner_boundary  # noqa: E402
+if not (_promise_runner_boundary.LIB / "principals_check.py").is_file() and (DEV_LIB / "principals_check.py").is_file():
+    _promise_runner_boundary.LIB = DEV_LIB
+from _promise_runner_boundary import RunnerBoundary  # noqa: E402
 
 
 def copy_resilience(i, addition):

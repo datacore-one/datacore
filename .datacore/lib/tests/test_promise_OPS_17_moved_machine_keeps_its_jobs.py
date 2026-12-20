@@ -16,14 +16,15 @@ stopped silently for three and a half days. job_verify itself answered
 "OK 0 jobs 0 artifacts" for the new name: a pass-shaped line about nothing.
 
 Graded:
-1. job_verify run under the machine's new name judges the jobs the roster says that
+1. jobcheck run under the machine's new name judges the jobs the roster says that
    machine runs (both are named, as failing), instead of "OK 0 jobs".
-2. v2_verify's job-contract check on the renamed host either judges those jobs or
-   names each job that is not being checked -- never "no job declared ... nothing
-   checked" with no job named.
+2. jobcheck's default-manifest run on the renamed host (using DATACORE_ACTOR)
+   judges those jobs and names each failing job -- never returning "OK 0 jobs"
+   with no job named.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
@@ -93,17 +94,18 @@ def test_the_checker_judges_the_moved_machines_jobs_under_its_new_name(tmp_path,
     assert all(judged[name] for name in JOBS), f"missing artifacts were reported healthy: {judged}"
 
 
-def test_v2_verify_names_the_jobs_a_renamed_machine_stopped_checking(tmp_path, monkeypatch):
-    root, _space = _install(tmp_path)
+def test_jobcheck_default_run_names_the_jobs_a_renamed_machine_runs(tmp_path, monkeypatch, capsys):
+    root, space = _install(tmp_path)
     _env(monkeypatch, root)
-    import v2_verify
-    rep = v2_verify.Report()
-    v2_verify.check_jobs(rep)
-    rows = [c for c in rep.checks if c.dip == "0035"]
-    assert rows, "v2_verify reported no job-contract row at all"
-    row = rows[0]
-    judged = row.ok is not None
-    named = all(j in row.detail for j in JOBS)
-    assert judged or named, (
-        f"after the move v2_verify judged none of the machine's jobs and named none of them: "
-        f"{row.name}: {row.detail!r}")
+    try:
+        rc = jobcheck.main(["run", "--machine", os.environ["DATACORE_ACTOR"], "--space", str(space), "--dry"])
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    cap = capsys.readouterr()
+    out = cap.out + cap.err
+    assert rc != 0, f"renamed host passed with rc={rc} instead of failing its missing jobs: {out!r}"
+    assert "OK 0 jobs" not in out, f"renamed host returned pass-shaped 'OK 0 jobs': {out!r}"
+    missing = [j for j in JOBS if j not in out]
+    assert not missing, (
+        f"after the move jobcheck did not name failing job(s) {missing} on renamed host: {out!r}")
+    assert "mac-other" not in out, f"jobcheck evaluated another machine's job: {out!r}"

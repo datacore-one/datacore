@@ -3,7 +3,8 @@ created, completed and seen in the history."
 
 Kind: deterministic, end to end on a fresh install built from `git archive HEAD`
 by following INSTALL.md (see _fresh_install.py) -- nothing hand-configured after.
-  - the health check (v2_verify.py --quick) reports no FAIL;
+  - the v3 first health checks (`ledger_health.py`, `jobcheck.py`, `taskledger.py check`,
+    `gitsync.py check`) report no FAIL;
   - a task is created and completed through the current taskledger CLI, and
     both its replayed state and its durable history retain that outcome.
 
@@ -20,8 +21,15 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[3]
+DEV_TESTS = ROOT / ".datacore" / "modules" / "dev" / "tests"
+for _p in (Path(__file__).resolve().parent, DEV_TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import _fresh_install as F  # noqa: E402
+if not (F.REAL / "INSTALL.md").is_file() and (ROOT / "INSTALL.md").is_file():
+    F.REAL = ROOT
+    F.GUIDE = ROOT / "INSTALL.md"
 
 TITLE = "first task on a fresh install"
 
@@ -32,12 +40,30 @@ def install(tmp_path_factory):
 
 
 def test_first_health_check_passes(install):
-    p = install.run("python3 .datacore/lib/v2_verify.py --quick --json", timeout=55)
-    text = p.stdout
-    assert "{" in text, f"health check produced no report (rc {p.returncode}): {p.stderr[-400:]}"
-    report = json.loads(text[text.index("{"):])
-    failed = [f"{c['dip']} {c['name']}: {c['detail'][:100]}" for c in report["checks"] if c["ok"] is False]
-    assert failed == [], "a fresh install fails its first health check:\n" + "\n".join(failed)
+    lh = install.run('python3 .datacore/lib/ledger_health.py --root "$PWD"', timeout=55)
+    assert lh.returncode == 0, f"ledger_health failed (rc {lh.returncode}): {lh.stderr[-400:]}"
+    assert "{" in lh.stdout, f"ledger_health produced no JSON report: {lh.stdout[-400:]}"
+    lh_report = json.loads(lh.stdout[lh.stdout.index("{"):])
+    assert lh_report["ok"] is not False and lh_report["spaces_broken"] == 0, (
+        f"a fresh install fails ledger health: {lh_report}"
+    )
+
+    jc = install.run("python3 .datacore/lib/jobcheck.py run --machine fresh --space 0-personal --dry", timeout=55)
+    assert jc.returncode == 0, (
+        f"a fresh install fails jobcheck (rc {jc.returncode}): {(jc.stdout + jc.stderr)[-400:]}"
+    )
+    assert "0 failing" in jc.stdout, f"unexpected jobcheck output on fresh install: {jc.stdout!r}"
+
+    tl = install.run("python3 .datacore/lib/taskledger.py --space 0-personal --writer fixture@fresh check", timeout=55)
+    assert tl.returncode == 0 and tl.stdout.strip() == "ok", (
+        f"taskledger check failed on fresh install: {(tl.stdout + tl.stderr)[-400:]}"
+    )
+
+    gs = install.run("python3 .datacore/lib/gitsync.py check", timeout=55)
+    assert gs.returncode == 0 and "{" in gs.stdout, (
+        f"gitsync check failed on fresh install (rc {gs.returncode}): {(gs.stdout + gs.stderr)[-400:]}"
+    )
+    json.loads(gs.stdout[gs.stdout.index("{"):])
 
 
 def test_a_task_is_created_completed_and_in_the_history(install):
