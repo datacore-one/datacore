@@ -22,7 +22,8 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parent.parent
-ADAPTER = LIB / "org_workspace_adapter.py"
+_GTD_ADAPTER = LIB.parent / "modules" / "gtd" / "lib" / "org_workspace_adapter.py"
+ADAPTER = _GTD_ADAPTER if _GTD_ADAPTER.exists() else (LIB / "org_workspace_adapter.py")
 PROJECT = LIB / "ledger_project_org.py"
 READONLY = LIB / "org_readonly.py"
 SPACE_HOOK = LIB.parent / "hooks" / "space-pre-commit"
@@ -37,6 +38,8 @@ def _run(*args, cwd=None):
 
 
 def _adapter(*args):
+    if not ADAPTER.exists():
+        pytest.skip("gtd module org_workspace_adapter.py not installed")
     r = _run(ADAPTER, *args)
     return r, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else {})
 
@@ -200,6 +203,8 @@ def test_hook_turns_recognisable_edits_into_adapter_commands(tmp_path):
         assert needle in dry.stdout, (needle, dry.stdout)
     assert "inbox.org" in dry.stdout, "the refusal must suggest adding to the inbox"
 
+    if not ADAPTER.exists():
+        pytest.skip("gtd module org_workspace_adapter.py not installed")
     done = _run(READONLY, "hook", "--space", space, "--apply")
     assert done.returncode == 2, done.stdout + done.stderr  # the refusal stays; the state changes are applied
     assert _task(space, first)["state"] == "DONE"
@@ -214,6 +219,8 @@ def test_hook_turns_recognisable_edits_into_adapter_commands(tmp_path):
 
 
 def test_hook_refuses_an_unrecognised_edit_saves_it_and_names_the_command(tmp_path):
+    if not ADAPTER.exists():
+        pytest.skip("gtd module org_workspace_adapter.py not installed")
     space, (first, second) = _switched_space(tmp_path)
     generated = space / "org" / "next_actions.org"
     _hand_edit(generated, "TODO First task", "TODO First task, renamed")

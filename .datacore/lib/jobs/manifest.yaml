@@ -1107,7 +1107,7 @@ jobs:
   - name: nightshift-workspace-gc
     machine: nightshift
     schedule: "20 7 * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/workspace-gc.log -- python3 ~/Data/.datacore/modules/dev/lib/agent_workspace_gc.py --apply"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/workspace-gc.log -- python3 ~/Data/.datacore/modules/dev/lib/publication_workspace_gc.py --root ~/Data --apply"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/workspace-gc.log"

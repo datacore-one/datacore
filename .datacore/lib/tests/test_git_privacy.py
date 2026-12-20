@@ -165,6 +165,7 @@ def test_global_hook_scans_all_new_history_and_treats_policy_arguments_as_data(r
     lib.mkdir(parents=True)
     for name in ['git_privacy.py', 'context_merge.py']:
         shutil.copyfile(LIB / name, lib / name)
+    shutil.copytree(LIB / 'context', lib / 'context')
     scanner = lib / 'pre_push_scan.py'
     scanner.write_text('import os,sys,pathlib\npathlib.Path(os.environ["CAPTURE"]).write_text(sys.stdin.read())\n')
     config = data / '.datacore' / 'config'

@@ -9,6 +9,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _mcp_client import McpClient
 
@@ -25,6 +27,7 @@ def result(response):
     return value
 
 
+@pytest.mark.skipif(not SERVER.is_file(), reason="datacore-mcp build not present")
 def test_new_clients_resume_the_same_run_without_repeating_steps(tmp_path):
     root = tmp_path / 'Data'
     commands = root / '.datacore/commands'

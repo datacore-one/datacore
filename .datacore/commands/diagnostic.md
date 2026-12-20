@@ -374,7 +374,7 @@ Context Integrity: [OPTIMAL / MAINTENANCE REQUIRED / CRITICAL]
 **Check database health and sync status:**
 
 ```bash
-python ~/.datacore/lib/datacore_sync.py diagnostic
+python3 .datacore/lib/gitsync.py status --root ~/Data
 ```
 
 **Report format:**
@@ -432,7 +432,7 @@ Database Status: [OPTIMAL / MAINTENANCE REQUIRED / CRITICAL]
 | Failed writes | 0 | 1 | >1 |
 
 **If issues detected:**
-- Stale DB: "Knowledge database needs sync. Run: python ~/.datacore/lib/datacore_sync.py sync"
+- Stale sync: "Workspace needs sync. Run: python3 .datacore/lib/gitsync.py run --root ~/Data"
 - High unresolved: "Many unresolved links. Run: python ~/.datacore/modules/datacortex/lib/zettel_processor.py --create-stubs"
 - Failed writes: "Write-back failures detected. Check pending_writes table."
 
@@ -441,7 +441,7 @@ Database Status: [OPTIMAL / MAINTENANCE REQUIRED / CRITICAL]
 **Check sync adapter status and connectivity:**
 
 ```bash
-python ~/.datacore/lib/sync/engine.py diagnostic
+python3 .datacore/lib/gitsync.py status --root ~/Data
 ```
 
 **Report format:**

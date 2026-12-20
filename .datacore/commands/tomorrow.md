@@ -189,9 +189,9 @@ Knowledge Database (DIP-0004):
 ⚠ Minor issues detected. Auto-heal? [Y/n]
 ```
 
-**Run database stats:**
+**Run sync status:**
 ```bash
-python ~/.datacore/lib/datacore_sync.py stats --quiet
+python3 .datacore/lib/gitsync.py status --root ~/Data
 ```
 
 **Auto-heal actions:**

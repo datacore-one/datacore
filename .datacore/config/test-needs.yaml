@@ -603,9 +603,6 @@ tests:
       - test_winstons_own_host_still_records_its_jobs
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_ledger_event.sh
-  - test: .datacore/lib/tests/test_fleet_probe_in_pod.py
-    needs: [module:chief-of-staff]
-    why: runs chief-of-staff's cos_fleet_probe.sh in the OPS-14 sandbox
   - test: .datacore/lib/tests/test_fleet_presence_red_once.py
     needs: [module:chief-of-staff]
     why: runs chief-of-staff's cos_fleet_probe.sh in the OPS-14 sandbox
@@ -616,6 +613,3 @@ tests:
   - test: .datacore/lib/tests/test_command_handoff.py
     needs: [role:system/2-projects/datacore-mcp/dist/index.js]
     why: starts the built MCP server (a separate repository's build output)
-  - test: .datacore/lib/tests/test_podcast_topic_queue_research_run.py
-    needs: [module:chief-of-staff]
-    why: reads chief-of-staff's cos_research.sh, the morning research run that builds the queue

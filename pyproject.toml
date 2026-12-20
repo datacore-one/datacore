@@ -7,7 +7,7 @@ name = "datacore-core"
 version = "3.0.0"
 description = "Datacore 3.0 core primitives: event-sourced ledger, policy engine, capability tokens, fenced publication, sync, and algorithms"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0",
@@ -39,6 +39,7 @@ py-modules = [
     "alert_route",
     "approvals_policy",
     "claim_backoff",
+    "command_steps",
     "commit_gate",
     "config_plane",
     "context_merge",
@@ -81,6 +82,7 @@ py-modules = [
     "safe_move",
     "secret_http",
     "secret_redact",
+    "space_catalog",
     "spaces",
     "taskledger",
     "taskrun",
@@ -95,6 +97,8 @@ py-modules = [
 where = [".datacore/lib"]
 include = [
     "algos*",
+    "context*",
+    "cred_broker*",
     "datacore*",
     "executors*",
     "harness*",
@@ -106,3 +110,8 @@ exclude = [
     "tests*",
     "*.tests*",
 ]
+
+[tool.setuptools.package-data]
+hooks = ["restricted_hosts.json"]
+jobs = ["manifest.yaml"]
+

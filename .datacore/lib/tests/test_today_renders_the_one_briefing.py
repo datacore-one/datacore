@@ -21,7 +21,7 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 TODAY = ROOT / ".datacore" / "commands" / "today.md"
-COS_JOURNAL = ".datacore/modules/chief-of-staff/server/lib/cos_journal.py"
+COS_JOURNAL = "-m cos journal-stub"
 
 
 def _text() -> str:

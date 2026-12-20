@@ -27,70 +27,6 @@
     "mccabe": 12,
     "span": 60
   },
-  "context_merge.py::_generate_agents_table": {
-    "mccabe": 11,
-    "span": 37
-  },
-  "context_merge.py::_generate_commands_table": {
-    "mccabe": 13,
-    "span": 56
-  },
-  "context_merge.py::main": {
-    "mccabe": 25,
-    "span": 134
-  },
-  "context_merge.py::merge_context": {
-    "mccabe": 10,
-    "span": 54
-  },
-  "context_merge.py::rebuild_context": {
-    "mccabe": 24,
-    "span": 94
-  },
-  "context_merge.py::shared_layer_refusal": {
-    "mccabe": 13,
-    "span": 44
-  },
-  "credential_access.py::_cmd_cross_host": {
-    "mccabe": 11,
-    "span": 21
-  },
-  "credential_access.py::_entry_verifier": {
-    "mccabe": 14,
-    "span": 34
-  },
-  "credential_access.py::_oauth1_probe": {
-    "mccabe": 16,
-    "span": 67
-  },
-  "credential_access.py::env_consumers_split": {
-    "mccabe": 15,
-    "span": 44
-  },
-  "credential_access.py::in_scope": {
-    "mccabe": 11,
-    "span": 38
-  },
-  "credential_access.py::main": {
-    "mccabe": 27,
-    "span": 88
-  },
-  "credential_access.py::resolve": {
-    "mccabe": 11,
-    "span": 67
-  },
-  "credential_access.py::retire_absent": {
-    "mccabe": 12,
-    "span": 28
-  },
-  "credential_access.py::unindexed": {
-    "mccabe": 17,
-    "span": 38
-  },
-  "credential_access.py::verify_value": {
-    "mccabe": 35,
-    "span": 110
-  },
   "credential_store.py::add_credential": {
     "mccabe": 13,
     "span": 48
@@ -102,58 +38,6 @@
   "credential_store.py::adopt_oauth_token": {
     "mccabe": 13,
     "span": 39
-  },
-  "creds.py::CredentialManager._commit_store_edits": {
-    "mccabe": 11,
-    "span": 21
-  },
-  "creds.py::CredentialManager._overwrite": {
-    "mccabe": 21,
-    "span": 50
-  },
-  "creds.py::CredentialManager._warn_duplicate_keys": {
-    "mccabe": 14,
-    "span": 23
-  },
-  "creds.py::CredentialManager.cmd_add": {
-    "mccabe": 43,
-    "span": 140
-  },
-  "creds.py::CredentialManager.cmd_adopt_token": {
-    "mccabe": 17,
-    "span": 90
-  },
-  "creds.py::CredentialManager.cmd_audit": {
-    "mccabe": 20,
-    "span": 90
-  },
-  "creds.py::CredentialManager.cmd_compare": {
-    "mccabe": 11,
-    "span": 44
-  },
-  "creds.py::CredentialManager.cmd_doctor": {
-    "mccabe": 25,
-    "span": 64
-  },
-  "creds.py::CredentialManager.cmd_get": {
-    "mccabe": 11,
-    "span": 77
-  },
-  "creds.py::CredentialManager.cmd_rotate": {
-    "mccabe": 28,
-    "span": 117
-  },
-  "creds.py::CredentialManager.cmd_show": {
-    "mccabe": 15,
-    "span": 47
-  },
-  "creds.py::RotationIndex._load": {
-    "mccabe": 12,
-    "span": 25
-  },
-  "creds.py::main": {
-    "mccabe": 13,
-    "span": 116
   },
   "datacore/ledger.py::attests": {
     "mccabe": 1,
@@ -176,8 +60,8 @@
     "span": 28
   },
   "delegation.py::main": {
-    "mccabe": 36,
-    "span": 71
+    "mccabe": 35,
+    "span": 67
   },
   "delegation.py::outcomes.count": {
     "mccabe": 12,
@@ -276,8 +160,8 @@
     "span": 27
   },
   "gitsync.py::_report": {
-    "mccabe": 30,
-    "span": 30
+    "mccabe": 22,
+    "span": 23
   },
   "gitsync.py::adopt": {
     "mccabe": 18,
@@ -290,10 +174,6 @@
   "gitsync.py::commit_work": {
     "mccabe": 11,
     "span": 26
-  },
-  "gitsync.py::hold": {
-    "mccabe": 14,
-    "span": 21
   },
   "gitsync.py::inbox_merge": {
     "mccabe": 15,
@@ -320,16 +200,16 @@
     "span": 20
   },
   "gitsync.py::settle": {
-    "mccabe": 27,
-    "span": 48
+    "mccabe": 26,
+    "span": 43
   },
   "gitsync.py::sync_repo": {
     "mccabe": 14,
     "span": 22
   },
   "gitsync.py::sync_space": {
-    "mccabe": 20,
-    "span": 44
+    "mccabe": 12,
+    "span": 39
   },
   "gitsync.py::take_updates": {
     "mccabe": 18,
@@ -367,70 +247,6 @@
     "mccabe": 18,
     "span": 48
   },
-  "hooks/log_ownership_guard.py::main": {
-    "mccabe": 14,
-    "span": 49
-  },
-  "hooks/restricted_hosts_guard.py::_Parser.parse_command": {
-    "mccabe": 16,
-    "span": 63
-  },
-  "hooks/restricted_hosts_guard.py::_Parser.parse_list": {
-    "mccabe": 11,
-    "span": 20
-  },
-  "hooks/restricted_hosts_guard.py::_environment_targets": {
-    "mccabe": 16,
-    "span": 19
-  },
-  "hooks/restricted_hosts_guard.py::_eval_command": {
-    "mccabe": 30,
-    "span": 62
-  },
-  "hooks/restricted_hosts_guard.py::_expand": {
-    "mccabe": 15,
-    "span": 24
-  },
-  "hooks/restricted_hosts_guard.py::_explicit_targets": {
-    "mccabe": 11,
-    "span": 27
-  },
-  "hooks/restricted_hosts_guard.py::_git_subcommand": {
-    "mccabe": 11,
-    "span": 29
-  },
-  "hooks/restricted_hosts_guard.py::_git_targets": {
-    "mccabe": 5,
-    "span": 129
-  },
-  "hooks/restricted_hosts_guard.py::_git_targets.walk": {
-    "mccabe": 35,
-    "span": 74
-  },
-  "hooks/restricted_hosts_guard.py::_repository_args": {
-    "mccabe": 16,
-    "span": 23
-  },
-  "hooks/restricted_hosts_guard.py::_resolve_dirs": {
-    "mccabe": 16,
-    "span": 23
-  },
-  "hooks/restricted_hosts_guard.py::_walk_ast": {
-    "mccabe": 12,
-    "span": 22
-  },
-  "hooks/restricted_hosts_guard.py::load": {
-    "mccabe": 12,
-    "span": 37
-  },
-  "hooks/restricted_hosts_guard.py::main": {
-    "mccabe": 12,
-    "span": 52
-  },
-  "hooks/restricted_hosts_guard.py::offending": {
-    "mccabe": 11,
-    "span": 26
-  },
   "hooks/space_policy_guard.py::_category_and_path": {
     "mccabe": 17,
     "span": 23
@@ -452,12 +268,12 @@
     "span": 24
   },
   "jobcheck.py::main": {
-    "mccabe": 13,
-    "span": 31
+    "mccabe": 11,
+    "span": 19
   },
   "jobcheck.py::run": {
-    "mccabe": 32,
-    "span": 64
+    "mccabe": 13,
+    "span": 35
   },
   "jobcheck.py::type_error": {
     "mccabe": 30,
@@ -509,15 +325,15 @@
   },
   "ledger_project_org.py::main": {
     "mccabe": 13,
-    "span": 33
+    "span": 32
   },
   "model_routing.py::pick_model": {
     "mccabe": 18,
     "span": 104
   },
   "org_readonly.py::_commit_taskledger": {
-    "mccabe": 29,
-    "span": 62
+    "mccabe": 21,
+    "span": 51
   },
   "org_readonly.py::_parse_print": {
     "mccabe": 13,
@@ -611,21 +427,17 @@
     "mccabe": 25,
     "span": 96
   },
-  "taskledger.py::commit_own": {
-    "mccabe": 13,
-    "span": 20
-  },
   "taskledger.py::cycle": {
-    "mccabe": 14,
-    "span": 30
+    "mccabe": 11,
+    "span": 23
   },
   "taskledger.py::fold": {
     "mccabe": 25,
     "span": 43
   },
   "taskledger.py::main": {
-    "mccabe": 22,
-    "span": 74
+    "mccabe": 19,
+    "span": 69
   },
   "taskledger.py::old_ledger_writes": {
     "mccabe": 11,
@@ -633,23 +445,19 @@
   },
   "taskledger.py::render": {
     "mccabe": 10,
-    "span": 61
+    "span": 59
   },
   "taskledger.py::render.task": {
     "mccabe": 24,
     "span": 24
-  },
-  "taskledger.py::safe_to_sync": {
-    "mccabe": 12,
-    "span": 19
   },
   "taskledger.py::sync": {
     "mccabe": 26,
     "span": 58
   },
   "taskrun.py::_approved": {
-    "mccabe": 54,
-    "span": 51
+    "mccabe": 50,
+    "span": 45
   },
   "taskrun.py::added_here": {
     "mccabe": 17,
@@ -672,28 +480,20 @@
     "span": 26
   },
   "taskrun.py::one": {
-    "mccabe": 21,
-    "span": 66
+    "mccabe": 11,
+    "span": 56
   },
   "taskrun.py::pause_reason": {
     "mccabe": 15,
     "span": 28
   },
   "taskrun.py::run": {
-    "mccabe": 55,
-    "span": 153
-  },
-  "taskrun.py::run.write_records": {
-    "mccabe": 17,
-    "span": 19
+    "mccabe": 51,
+    "span": 136
   },
   "taskrun.py::stop_left_running": {
     "mccabe": 13,
     "span": 27
-  },
-  "taskrun_agent.py::live.execute": {
-    "mccabe": 13,
-    "span": 25
   },
   "tool_containment.py::_commands": {
     "mccabe": 13,
@@ -756,8 +556,8 @@
     "span": 28
   },
   "tool_policy.py::evaluate_hook": {
-    "mccabe": 17,
-    "span": 50
+    "mccabe": 15,
+    "span": 34
   },
   "tool_policy.py::limits_for": {
     "mccabe": 11,

@@ -405,7 +405,12 @@ def test_a_folder_not_on_the_task_ledger_gets_no_spend_and_no_error(tmp_path, mo
     assert not (tmp_path / "log").exists()
 
 
-def test_space_dir_defaults_to_home_data_when_datacore_root_unset(monkeypatch):
+def test_space_dir_defaults_to_home_data_when_datacore_root_unset(tmp_path, monkeypatch):
+    import actor_identity
+    registry = tmp_path / "principals.yaml"
+    registry.write_text("principals:\n  test-actor: {kind: agent}\n", encoding="utf-8")
+    monkeypatch.setattr(actor_identity, "PRINCIPALS", registry)
+    monkeypatch.setenv("DATACORE_ACTOR", "test-actor")
     monkeypatch.delenv("DATACORE_ROOT", raising=False)
     monkeypatch.setenv("DATACORE_NO_SPEND", "1")  # avoid touching the real ~/Data
     executor = get_executor("claude-code")

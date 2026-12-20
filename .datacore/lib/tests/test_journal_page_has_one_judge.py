@@ -35,4 +35,4 @@ def test_box_briefing_still_judges_what_only_it_declares():
     arts = [str(a["path"]) for a in _jobs()["box-briefing"]["artifacts"]]
     assert any(p.endswith("app-briefing.json") for p in arts)
     assert any(p.endswith("audio-script.json") for p in arts)
-    assert "cos_morning.sh" in _jobs()["box-briefing"]["cmd"]
+    assert "-m cos morning-run" in _jobs()["box-briefing"]["cmd"]

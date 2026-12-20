@@ -707,11 +707,11 @@ def _send(text, to):
 
 
 def _load_intent_graph():
-    gtd_lib = Path(__file__).resolve().parents[1] / "modules" / "gtd" / "lib"
-    if gtd_lib.is_dir() and str(gtd_lib) not in sys.path:
-        sys.path.append(str(gtd_lib))
-    from priority_score import IntentGraph
-    return IntentGraph
+    from datacore.runtime import load_optional_module
+    mod = load_optional_module("priority_score", owner_module="gtd")
+    if mod is None or not hasattr(mod, "IntentGraph"):
+        raise ImportError("priority_score.IntentGraph unavailable")
+    return mod.IntentGraph
 
 def main(argv=None, send=None, is_person=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
