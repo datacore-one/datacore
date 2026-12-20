@@ -1,19 +1,15 @@
 import DatacoreSpec.Credentials
 import DatacoreSpec.Dates
-import DatacoreSpec.Detectors
 import DatacoreSpec.GitFleet
-import DatacoreSpec.GtdState
 import DatacoreSpec.Guards
 import DatacoreSpec.Knowledge
-import DatacoreSpec.LedgerPolicy
-import DatacoreSpec.LedgerSeal
 import DatacoreSpec.NightshiftGates
-import DatacoreSpec.NightshiftLifecycle
 import DatacoreSpec.OrgTools
 import DatacoreSpec.OrgTransaction
-import DatacoreSpec.Projector
-import DatacoreSpec.Publication
-import DatacoreSpec.Reconcile
-import DatacoreSpec.Research
+import DatacoreSpec.V3Policy
+import DatacoreSpec.V3Algorithms
+import DatacoreSpec.V3Ledger
+import DatacoreSpec.V3Runner
+import DatacoreSpec.V3GitSync
 
-/-! Root of the non-ledger Datacore models. One file per component; see README. -/
+/-! Active core models. Historical v2 proofs build separately; see README. -/

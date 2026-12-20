@@ -86,13 +86,13 @@ def _classify_nonfinish(outcome, output, led, tid, out, hold, run_id=""):
     return hold(f"outcome unknown: {str(output)[:300]}"), False
 
 
-def _execute_marked(space, tid, run_id, lease, execute, plan_only, timeout):
+def _execute_marked(space, tid, run_id, lease, execute, plan_only, timeout, task):
     tr = _tr()
     lease_ctx = {"holder": lease.holder, "fencing_token": lease.fencing_token, "expires_at": lease.expires_at}
     try:
         with tr.marked(f"{run_id}/{tid}") as left:
             outcome, output = execute(
-                {**tr.L.state_of(space)[0][tid], "space": str(space), "publication_lease": lease_ctx},
+                {**task, "attempt": run_id, "space": str(space), "publication_lease": lease_ctx},
                 plan_only, timeout,
             )
     except Exception as err:  # the process died, the executor raised: effects may have happened
@@ -145,7 +145,10 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
     if rejected is not None:
         return {**out, "outcome": rejected}, False
     out["fencing_token"] = lease.fencing_token
-    plan_only = not tr.approved(tr.L.load(space)[0], tid, is_person, agent, writer)
+    events = tr.L.load(space)[0]
+    task = tr.L.fold(events)[0][tid]
+    out["title"] = task["title"]
+    plan_only = not tr.approved(events, tid, is_person, agent, writer)
     token = guard(space)
     if token:
         token.update(writer=writer, is_person=is_person, same_agent=tr.same_agent)
@@ -153,7 +156,7 @@ def one(space, task, writer, run_id, execute, is_person, timeout, guard, escaped
 
     before_files = taskrun_guards.snapshot_workspace(space)
     led.set(tid, attempt=run_id)  # recorded before the work: a crash from here on leaves it held
-    outcome, output, left = _execute_marked(space, tid, run_id, lease, execute, plan_only, timeout)
+    outcome, output, left = _execute_marked(space, tid, run_id, lease, execute, plan_only, timeout, task)
     if left:
         out["left_running_stopped"] = left
     out["plan_only"] = plan_only

@@ -31,18 +31,18 @@ def test_scheduled_ledger_checker_names_any_broken_space(tmp_path):
     import yaml
 
     jobs = yaml.safe_load((LIB / "jobs/manifest.yaml").read_text())["jobs"]
-    checkers = [j for j in jobs if "v2_verify_run.sh" in str(j.get("cmd"))]
+    checkers = [j for j in jobs if "ledger_health.py" in str(j.get("cmd"))]
     assert checkers and all(j.get("on_fail") for j in checkers), (
         "daily verifier has no failure alert route"
     )
     assert all(j.get("schedule") for j in checkers), "checker is not scheduled"
-    wrapper = (LIB / "v2_verify_run.sh").read_text()
-    assert '"$LIB/v2_verify.py"' in wrapper
-    observed = i.py(
-        "import dataclasses,json; import v2_verify as V; r=V.Report(); V.check_ledger(r,False); "
-        "print(json.dumps([dataclasses.asdict(c) for c in r.checks]))"
-    )
-    import json
-
-    rows = json.loads(observed.stdout)
-    assert rows and rows[0]["ok"] is False and "12-twelve" in str(rows), rows
+    assert all("--report" in j["cmd"] and "--root" in j["cmd"] for j in checkers)
+    import jobcheck
+    artifact = tmp_path / "ledger-health.log"
+    job = dict(checkers[0], artifacts=[dict(checkers[0]["artifacts"][0], path=str(artifact))])
+    artifact.write_text(clean.stdout)
+    assert jobcheck.check_job(job) == []
+    artifact.write_text(failed.stdout)
+    assert jobcheck.check_job(job), "broken-space report passed its scheduled contract"
+    artifact.write_text("NOT CHECKED 1 space(s) could not be checked\n")
+    assert jobcheck.check_job(job), "unverified ledger report passed its scheduled contract"

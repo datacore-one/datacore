@@ -81,6 +81,7 @@ py-modules = [
     "roster",
     "safe_move",
     "secret_http",
+    "http_utils",
     "secret_redact",
     "space_catalog",
     "spaces",

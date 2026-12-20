@@ -170,7 +170,10 @@ def _try_special_merge(repo, path: str, base: bytes, ours: bytes, theirs: bytes,
     gs = _gs()
     if Path(path).name == "inbox.org" and not binary:  # requirement 4: never bring back a processed entry
         with suppress(UnicodeDecodeError):
-            merged_inbox = gs.inbox_merge(base.decode(), ours.decode(), theirs.decode())
+            local = ours.decode()
+            if _inbox_has_duplicate_ids(local):
+                return ours, "kept this host's copy; duplicate inbox IDs require review", True
+            merged_inbox = gs.inbox_merge(base.decode(), local, theirs.decode())
             if merged_inbox is not None:
                 return merged_inbox.encode(), "the published inbox plus this machine's new entries", False
     if gs._is_semantic_org(path, binary):
@@ -193,11 +196,12 @@ def _settle_both_sides(repo, path: str, stages: dict[int, str]) -> tuple[bytes, 
 
 
 def _format_kept_host_how(repo, how: str) -> str:
-    if not how.startswith("kept this host's copy"):
+    prefix = "kept this host's copy"
+    if not how.startswith(prefix):
         return how
     short_ref = _gs().out(repo, "rev-parse", "--short", "MERGE_HEAD")
     return (f"the other side was dropped, this machine's copy kept; theirs is in history at "
-            f"{short_ref}: check it and file a follow-up")
+            f"{short_ref}: check it and file a follow-up{how[len(prefix):]}")
 
 
 def settle(repo, path, file_task):
@@ -231,10 +235,19 @@ def _new_inbox_entries(ours_entries, base_blocks: set[str], published_keys: set[
     return added
 
 
+def _inbox_has_duplicate_ids(text: str) -> bool:
+    """Use the inbox splitter's IDs, including those outside property drawers."""
+    from org_union_merge import split
+    ids = [ident for ident, _ in split(text)[1] if ident is not None]
+    return len(ids) != len(set(ids))
+
+
 def inbox_merge(base, ours, theirs):
     """When this machine only added inbox entries, the published inbox plus those entries; else None (owner,
     13 December: a processed entry, removed on the other side, never comes back). Entries are split and keyed
-    on :ID: by the org merge's own splitter."""
+    on :ID: by the org merge's own splitter. PRECONDITION: callers validate that named entries in `ours`
+    have unique IDs. The no-resurrection guarantee does not cover duplicate local IDs; this low-level
+    function deliberately does not validate or change malformed input (owner decision S1)."""
     gs = _gs()
     if str(gs.LIB) not in sys.path:
         sys.path.append(str(gs.LIB))
@@ -338,13 +351,16 @@ def joined(repo, now, ours, theirs):
 
 
 def live_merge(repo, path, seen, ours, theirs):
-    """A file a writer changed during the sync: the inbox rule for an inbox (review 1), else both sides."""
+    """A writer-changed file: the inbox rule with unique local IDs, else the existing general merge.
+    The no-resurrection guarantee applies only to the specialized inbox rule."""
     gs = _gs()
     if Path(path).name == "inbox.org" and None not in (ours, theirs):
         with suppress(UnicodeDecodeError):
-            m = gs.inbox_merge(ours.decode(), seen.decode(), theirs.decode())
-            if m is not None:
-                return m.encode()
+            local = seen.decode()
+            if not _inbox_has_duplicate_ids(local):
+                m = gs.inbox_merge(ours.decode(), local, theirs.decode())
+                if m is not None:
+                    return m.encode()
     return gs.joined(repo, seen, ours, theirs)
 
 

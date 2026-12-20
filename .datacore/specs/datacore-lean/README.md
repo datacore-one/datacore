@@ -1,107 +1,85 @@
 # datacore-lean — machine-checked models of Datacore core
 
-`LedgerSpec/` models the event ledger; `DatacoreSpec/` models the rest of core
-(`.datacore/lib` plus the DIP-0022 core modules gtd, nightshift, research).
+## Current v3 audit
 
-Lean 4 (v4.34.0, core only, no Mathlib). Build: `lake build`. Axiom audit:
-`lake env lean Audit.lean`. Everything checks with no `sorry`, `admit`,
-custom axiom or `native_decide`; the proofs use only `propext`,
-`Quot.sound` and `Classical.choice`.
+Target implementation: main `7ba586cf727a8a05adc8351b7b67fbdf48eb61ac`.
+The release tag `v3.0.0` points to the earlier `552eb3da` commit. The audit
+also includes the focused source corrections documented in the v3 findings.
 
-The model mirrors the Python in `.datacore/lib/ledger/` handler by handler.
-Where it abstracts (payload contents, how conditional edits are judged), the
-theorems hold **for every oracle**, so the result does not depend on what
-payloads contain.
+The unchanged baseline built and audited 2,580 theorem constants with no
+detected gaps or disallowed axioms. This count includes generated constants
+and historical proofs; it is **not a count of v3 guarantees**.
 
-| File | Python it models | Proved |
-|---|---|---|
-| `Hlc.lean` | `hlc.py`, stamp floor in `log.py` | `tick` is strictly monotone and never behind the clock; it fails only on counter overflow; an append sorts after every sibling tail it saw; **the zero-padded stamp string sorts exactly as `(pt, counter, actor)`**, as long as `pt < 10^13` and `counter ≤ 9999` |
-| `Item.lean` | `fold.py` handlers, `edits.py` control flow | status moves only along created→claimed⇄created, claimed→completed→verified, any→dismissed; closed work never reopens; dismissal freezes status/owner/grant/closedAt/payload; only the owner completes; the edit-conflict gate blocks all forward progress; spend only accumulates |
-| `Converge.lean` | `read_events` + `fold` | the whole-state fold restricted to one id **is** the per-item machine (frame property); hosts holding the same events in any order fold to the same state **iff** no two distinct events share a sort key (a counterexample shows ties are order-dependent) |
-| `Chain.lean` | `verify.py`, `seal._chain_issue`, `fork.py`, `resolve_ledger_conflicts.py` | a valid chain commits to its whole history (under collision-freedom), so `fork.detect`'s per-seq hash comparison catches any divergence; `ours.startswith(theirs)` on newline-terminated lines is exactly event-prefix; the prefix resolver never drops an event |
-
-## Findings, and fixes (2026-09-23)
-
-All three were replayed against the real Python fold, fixed in
-`lib/ledger/fold.py`, and pinned by `lib/tests/test_ledger_fold_formal_findings.py`.
-The theorems below prove the FIXED behaviour for every event sequence.
-Mutation-tested: putting each bug back into the model breaks the named theorem.
-
-1. **History claimed "no-op" while state changed.** `fold.py` promised that
-   nothing changes after dismissal. A conditional edit that races a dismissal
-   records an edit conflict **by design**: the projector refuses the space
-   until the conflict is reconciled, and `ledger_resolve_conflict.py` is the
-   route out. So the behaviour is right and the promise was wrong. The real
-   defect was that the reconciling dismiss, and a field-less conditional
-   update, deleted conflicts and logged "no-op". This happened once in
-   production, in 0-personal on 2026-09-16.
-   *Fix:* those paths now log `applied (reconciled N conflict(s) …)`, and the
-   docstrings state the exception exactly.
-   *Proved:* `noop_means_unchanged`, `dismissed_frozen`, `dismissed_conflict_rule`.
-2. **The completer could verify their own work.**
-   *Fix:* `item.verify` by the item's owner is a no-op.
-   *Proved:* `verify_needs_second_actor`, `completer_is_not_verifier`. The one
-   residue is an `owner.set` override between complete and verify, which is a
-   recorded admin act.
-3. **A grant outlived its claim.**
-   *Fix:* `item.release`, and an `owner.set` that changes the owner, clear
-   `granted_by`/`granted_at`.
-   *Proved:* `grant_belongs_to_claim` (an invariant preserved by every event)
-   and `regrant_after_release`.
-
-Real-data impact, checked by folding every space with the old and new code:
-nine spaces are byte-identical. In 0-personal one history line changes (the
-2026-09-16 reconcile above), which moves that space's state root. Its seal
-already reported `n-a` (legacy frontier) under the old code, and its
-checkpoint still restores.
-
-Not a defect but a stated precondition: when HLC keys tie (possible only
-for one actor writing two log files, e.g. `<actor>.jsonl` plus a run-branch
-file), the result is still the same on every host, because every host reads
-files in `sorted(glob)` order. The file whose name sorts first wins the tie,
-not the event that happened first.
-
-## The rest of core (DatacoreSpec/)
-
-Scope: `.datacore/lib` plus the DIP-0022 core modules (gtd, nightshift and
-research; `learning` is not installed). The process:
-
-- A read-only survey found 71 candidate claims; see `survey/`.
-- Sixteen agents modelled them following `AGENT_BRIEF.md`. They replayed every
-  counterexample against the real Python, fixed what was clearly a bug, and
-  mutation-checked each proof.
-- Per-cluster evidence is in `findings/`. Policy calls that were left
-  unchanged are in `DECISIONS.md`.
-
-| Model | Covers |
+| Model | Current scope |
 |---|---|
-| `GtdState` | DIP-0009 transition relation vs org_workspace; adapter org→ledger close; dedup/cleanup ids |
-| `OrgTransaction` | journaled multi-file transaction and crash recovery |
-| `OrgTools` | union merge, inbox cleanup, in-file dedup, id-conflict resolution, triage append, dedup |
-| `Dates` | weekday calendar, the day-name fix hooks, relative dates, month windows |
-| `NightshiftLifecycle` | claim / attempt fence / GC / queue admission, bounded executions |
-| `NightshiftGates` | evaluator consensus, gstack gate, canary, cadence, recurrence, ai_task_gate, workflow executor |
-| `LedgerPolicy` | delegation hops, approval retention, `merge_values` laws, dead-letter |
-| `LedgerSeal` | seal finality monotonicity, ingest dismissal, restore-prefix lock, orphans, checkpoints |
-| `Credentials` | broker serve verdicts, env precedence, config redaction, model-routing privacy floor |
-| `Guards` | restricted hosts, tool policy, injection gate, log ownership, egress, pre-push, commit gate |
-| `Publication` | workspace GC, repo lock, prepared write-back, retire CAS |
-| `GitFleet` | "never push a fork" across all pushers, sweep guards, cron reconcile, visitor join |
-| `Reconcile` | gh_reconcile "never a false DONE", three-way sync spec |
-| `Detectors` | actor presence, seq gap, id churn, R5 SLO, today stage plan |
-| `Knowledge` | DIP-0002 private-layer leak, learning prune, briefing dedupe, stream store, backup rotation |
-| `Research` | research queue drain, item addressing, router bounds |
+| `Credentials` | `cred_broker/` verifier, cache/serve branch, resolution and parser contracts; uncached get/doctor agreement |
+| `Guards` | restricted-host abstraction, effective effect permissions, readable injection-gate path, three-stage hook composition |
+| `Knowledge` | `context/` layer restrictions and all-selected-output preflight; historical sections archived separately |
+| `V3Policy` | ABAC precedence and matching, loader rejection, shell token/target abstraction and restricted dynamic-target refusal |
+| `V3Algorithms` | HLC, lease fencing, nonce registry, capability acceptance, circuit breaker and DAG ordering |
+| `V3Ledger` | task fold transitions, recurrence, event rewrapping and sync refusal |
+| `V3Runner` | approvals, snapshot consistency, settlement and publication fencing |
+| `V3GitSync` | sync FSM, scalar and one-sided semantic merge, inbox-ID and old-inode interleavings |
 
-Whole-project checks:
-- `lake build` builds both libraries.
-- `lake env lean AuditAll.lean` checks mechanically that every theorem (1,979
-  at the time of writing) depends only on `propext`, `Classical.choice` and
-  `Quot.sound`.
+Read `findings/v3-*.md` and `survey/v3-*.md` for exact guarantees,
+counterexamples, assumptions, replay commands and mutation results. In
+particular, Python-to-Lean refinement is tested on fixtures, not proved by
+translation. Classifiers, clocks, filesystems, external checks and
+cryptographic primitives remain explicit trust boundaries.
 
-## Not covered
+```
+lake build
+python3 formal_check.py --project . --base 7ba586cf
+```
 
-The seq high-water-mark guard, signatures, `ledger_transport` converge/publish
-as a whole (only its lock is modelled), and every non-core module. A model is
-only as faithful as its reading of the Python. The replays and the
-mutation checks guard against a vacuous proof, but not against modelling the
-wrong code path.
+From the Data root, replay tests are under
+`.datacore/specs/datacore-lean/tests/` and use `.datacore/venv/bin/python`.
+Mutation scripts there compile modified **temporary copies**, requiring a
+clean baseline and a failure in each named theorem. Their evidence is saved
+in `findings/`. All five owner decisions are applied locally; the previously
+pending policy regressions now run in normal pytest collection. Application
+evidence and the final correctness/optimization review are in `findings/apply-*.md`.
+
+Final checks: 989 combined tests pass; 116 newly authored audit theorems have
+killed semantic mutations. The active gate audits 1,063 theorem constants with
+no gaps or disallowed axioms. The historical project separately audits 2,580.
+The repository-wide pytest invocation still stops at 114 collection errors;
+this is not a claim that the full suite passes.
+
+`verify.yaml` now maps refactored implementation packages as well as facades.
+Its source map is a drift dependency list, not whole-file verification.
+The vendored checker matches the dev module. The local pre-push hook finds
+it once tracked; no hook configuration was changed. Historical drift warnings
+against older commits persist until the local reconciliation is committed,
+because the checker compares committed `base...HEAD` changes.
+
+## Separate historical build
+
+The owner selected archive with a separate historical build. The exact
+pre-audit proof tree at main 7ba586cf is preserved in [historical/v2](historical/v2/ARCHIVE.md),
+including its toolchain, build configuration, models, decisions, surveys and
+findings. A source manifest records all 62 original files byte-for-byte.
+
+The active build imports only DatacoreSpec. The six empty-coverage models,
+the old six-file LedgerSpec library, LedgerPolicy, LedgerSeal and the old
+Phase-1 Projector are outside the active gate. Projector's surviving facade
+now uses the new task ledger, not the implementation its old model describes.
+Mixed models retain relevant core sections; old ledger glue and sections
+belonging to extracted modules build in the historical project.
+
+The protected Phase-4 projector eval explicitly builds its old model.
+DatacoreSpec/Projector.lean is a compatibility link to the archived source;
+it is absent from the active root imports and coverage map. Its explicit
+historical check remains available without adding to active theorem counts.
+
+Run the historical build explicitly from historical/v2:
+
+```sh
+lake build
+lake env lean AuditAll.lean
+```
+
+Historical counts are reported separately and never added to active v3
+assurance. Historical Python replay references are retained for provenance;
+these commands rebuild Lean proofs, not deleted Python implementations.
+The checker remains unchanged. No new dependency or build framework was added.

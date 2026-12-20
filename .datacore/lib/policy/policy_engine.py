@@ -121,12 +121,29 @@ def _matches_basics(rule: Rule, action: Action) -> bool:
     return all(action.env.get(k) == v for k, v in rule.require_env.items())
 
 
-def _rule_matches(rule: Rule, action: Action, cmds: list[shell_ast.ShellCommand], hosts: set[str]) -> bool:
+def _rule_matches(rule: Rule, action: Action, cmds: list[shell_ast.ShellCommand], hosts: set[str] | None) -> bool:
     if not _matches_basics(rule, action):
         return False
-    if rule.restricted_hosts and not (hosts & {h.lower() for h in rule.restricted_hosts}):
+    if rule.restricted_hosts and hosts is not None and not (hosts & {h.lower() for h in rule.restricted_hosts}):
         return False
     return _matches_path(action, rule.path_globs) and _matches_git(cmds, action, rule) and _matches_space_isolation(action, rule)
+
+
+def _rule_effect(rule: Rule, hosts: set[str] | None) -> str:
+    return "DENY" if hosts is None and rule.restricted_hosts else rule.effect
+
+
+def _rule_decision(rule: Rule, hosts: set[str] | None) -> Decision:
+    unresolved = hosts is None and bool(rule.restricted_hosts)
+    return Decision(_rule_effect(rule, hosts), rule.id, rule.source, rule.layer,
+                    "Unresolved network target under restricted-host rule" if unresolved else rule.reason)
+
+
+def _unresolved_target(cmd: shell_ast.ShellCommand) -> bool:
+    # shlex loses quoting: expansions in recognized network arguments are conservatively unknown.
+    network = cmd.executable in shell_ast.NETWORK_BINS or (
+        cmd.executable == "git" and _git_subcommand(cmd.args)[0] in shell_ast.GIT_NETWORK_SUBS)
+    return network and any("$" in arg or "`" in arg for arg in cmd.args)
 
 
 def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") -> Decision:
@@ -135,7 +152,9 @@ def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") ->
         try:
             cmds = shell_ast.extract_commands(action.command)
             hosts = shell_ast.extract_network_targets(cmds)
-        except shell_ast.ShellParseError as exc:
+            if any(_unresolved_target(cmd) for cmd in cmds):
+                hosts = None  # Unknown is distinct from a known empty target set.
+        except (shell_ast.ShellParseError, ValueError) as exc:
             return Decision("DENY", "core.shell_parse_error", "engine", "guardrail", str(exc))
     try:
         matched = [r for r in rules if _rule_matches(r, action, cmds, hosts)]
@@ -144,5 +163,4 @@ def evaluate(action: Action, rules: list[Rule], default_effect: str = "DENY") ->
     if not matched:
         eff = default_effect if default_effect in EFFECT_RANK else "DENY"
         return Decision(eff, f"default.{eff.lower()}", "engine", "guardrail", "No matching rule")
-    w = max(matched, key=lambda r: EFFECT_RANK.get(r.effect, 3))
-    return Decision(w.effect, w.id, w.source, w.layer, w.reason)
+    return _rule_decision(max(matched, key=lambda r: EFFECT_RANK.get(_rule_effect(r, hosts), 3)), hosts)
