@@ -12,4 +12,4 @@ The fix is not a better guess. It is that `import datacore` works, so nobody has
 to guess. See DIP-0047.
 """
 
-__all__ = ["ledger"]
+__all__ = ["ledger", "runtime"]

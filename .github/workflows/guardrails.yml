@@ -1,4 +1,4 @@
-name: Core Guardrails & Algorithms CI
+name: Core Guardrails, Packaging & Full Test Suite CI
 
 on:
   push:
@@ -7,28 +7,33 @@ on:
     branches: [main]
 
 jobs:
-  guardrails:
+  guardrails-and-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest ruff pyyaml python-dateutil cryptography org-workspace
-      - name: Lint and complexity check on core algos and policy packages
+      - name: Install package and test dependencies
+        run: >
+          python -m pip install --upgrade pip setuptools pytest ruff
+          pyyaml python-dateutil cryptography org-workspace ruamel.yaml
+      - name: Lint and complexity check on modular core packages
         run: >
           ruff check --select E,F,C901 --line-length 140
           --config "lint.mccabe.max-complexity=10"
-          .datacore/lib/algos .datacore/lib/policy
-      - name: Run core guardrails, algorithms, and policy engine tests
-        run: >
-          pytest -v
-          .datacore/lib/tests/test_core_boundaries.py
-          .datacore/lib/tests/test_complexity_ratchet.py
-          .datacore/lib/tests/test_algos.py
-          .datacore/lib/tests/test_policy_engine.py
-          .datacore/lib/tests/test_secret_redact.py
-          .datacore/lib/tests/test_taskledger.py
-          .datacore/lib/tests/test_taskledger_cli.py
-          .datacore/lib/tests/test_gitsync.py
+          .datacore/lib/algos .datacore/lib/policy .datacore/lib/datacore/runtime.py
+          .datacore/lib/context .datacore/lib/cred_broker .datacore/lib/hooks/restricted_hosts
+          .datacore/lib/context_merge.py .datacore/lib/credential_access.py .datacore/lib/creds.py
+          .datacore/lib/hooks/restricted_hosts_guard.py .datacore/lib/space_catalog.py
+      - name: Run full core test suite (zero-red gate)
+        run: pytest -q .datacore/lib/tests/
+      - name: Fresh-install packaging smoke test
+        run: |
+          python -m venv /tmp/dc-smoke-venv
+          /tmp/dc-smoke-venv/bin/pip install --upgrade pip setuptools
+          /tmp/dc-smoke-venv/bin/pip install --no-build-isolation ".[org]"
+          (cd /tmp && /tmp/dc-smoke-venv/bin/python -c "import pathlib, datacore, datacore.runtime, taskledger, gitsync, jobcheck, delegation, creds, space_catalog, command_steps, algos, policy, context, cred_broker, hooks.restricted_hosts_guard as rhg, jobs; assert rhg.CONFIG.is_file() and 'site-packages' in str(rhg.CONFIG), f'missing {rhg.CONFIG}'; assert (pathlib.Path(jobs.__file__).parent / 'manifest.yaml').is_file(); print('packaging smoke OK')")
+          for bin in datacore-ledger datacore-taskrun datacore-publish datacore-sync datacore-jobcheck; do
+            /tmp/dc-smoke-venv/bin/$bin --help >/dev/null
+          done

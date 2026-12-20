@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,14 +88,10 @@ def dirty_paths(repo: Path) -> list[str]:
 
 
 def require_resolved(repo: Path) -> list[Change]:
-    try:
-        dev_lib = Path(__file__).resolve().parent.parent / 'modules' / 'dev' / 'lib'
-        if dev_lib.is_dir() and str(dev_lib) not in sys.path:
-            sys.path.append(str(dev_lib))
-        from publication_state import require_clear
-        require_clear(repo)
-    except ImportError:
-        pass
+    from datacore.runtime import load_optional_module
+    pub_state = load_optional_module('publication_state', owner_module='dev')
+    if pub_state is not None and hasattr(pub_state, 'require_clear'):
+        pub_state.require_clear(repo)
     inventory = changes(repo)
     if any(change.unmerged for change in inventory):
         raise RuntimeError('Unresolved Git index requires explicit resolution before publication')

@@ -73,6 +73,8 @@ class Fleet:
         for f in BROKER_LIBS:
             if (LIB / f).exists():
                 shutil.copy2(LIB / f, self.root / ".datacore" / "lib" / f)
+        if (LIB / "cred_broker").is_dir():
+            shutil.copytree(LIB / "cred_broker", self.root / ".datacore" / "lib" / "cred_broker")
         shutil.copy2(DC / "config" / "credential-stores.yaml",
                      self.root / ".datacore" / "config" / "credential-stores.yaml")
         self.bin = tmp / "bin"

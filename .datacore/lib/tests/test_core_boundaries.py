@@ -88,6 +88,23 @@ def test_no_domain_leaked_filenames_in_core() -> None:
     assert not bad, "Domain-specific scripts belong in their module, not .datacore/lib/:\n" + "\n".join(bad)
 
 
+def test_no_cross_module_sys_path_hacks_in_core() -> None:
+    """Only datacore/runtime.py may resolve optional sibling module lib paths."""
+    offenders: list[str] = []
+    for path in iter_core_python_files():
+        rel = path.relative_to(LIB_DIR).as_posix()
+        if rel == "datacore/runtime.py":
+            continue
+        source = path.read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(source.splitlines(), 1):
+            if "sys.path" in line and "modules" in line:
+                offenders.append(f"{rel}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Core modules must use datacore.runtime.load_optional_module instead of "
+        "mutating sys.path to reach sibling modules:\n" + "\n".join(offenders)
+    )
+
+
 def test_detector_catches_forbidden_import() -> None:
     hits = find_forbidden_imports(
         "import modules.crm.lib.contacts\n"

@@ -23,11 +23,15 @@ import sys, os, time
 def install_policy_guard():
     """Install at the runtime's common dispatch hook before any conversation."""
     from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    _dev_lib = Path(__file__).resolve().parents[2] / 'modules' / 'dev' / 'lib'
-    if _dev_lib.is_dir(): sys.path.insert(0, str(_dev_lib))
+    core_lib = str(Path(__file__).resolve().parents[1])
+    if core_lib not in sys.path:
+        sys.path.insert(0, core_lib)
+    from datacore.runtime import load_optional_module
     from hermes_cli import plugins
-    from hermes_plugin import pre_tool_call
+    plugin = load_optional_module("hermes_plugin", owner_module="dev")
+    if plugin is None or not hasattr(plugin, "pre_tool_call"):
+        raise RuntimeError("Datacore hermes_plugin is not available")
+    pre_tool_call = plugin.pre_tool_call
     original = plugins.get_pre_tool_call_block_message
     if not callable(original):
         raise RuntimeError("Hermes runtime does not expose the required tool policy hook")

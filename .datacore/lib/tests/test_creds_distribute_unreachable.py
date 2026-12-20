@@ -94,4 +94,8 @@ def test_a_file_the_machines_git_checkout_tracks_is_not_copied_over(tmp_path):
     status = sp.run(git + ["status", "--porcelain", "--untracked-files=no", "--", ".datacore/lib"],
                     capture_output=True, text=True).stdout
     assert status == "", f"the delivery left the checkout modified:\n{status}\n{out.stdout[-800:]}"
+    assert not (data / ".datacore" / "lib" / "cred_broker").exists(), (
+        f"cred_broker should not be dropped untracked into a git-tracked checkout:\n{out.stdout[-800:]}"
+    )
+    assert "cred_broker:from-git" in out.stdout
     assert tracked.read_text() == "# the version this machine's git checkout has\n"

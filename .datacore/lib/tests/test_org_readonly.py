@@ -22,7 +22,8 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parent.parent
-ADAPTER = LIB / "org_workspace_adapter.py"
+_GTD_ADAPTER = LIB.parent / "modules" / "gtd" / "lib" / "org_workspace_adapter.py"
+ADAPTER = _GTD_ADAPTER if _GTD_ADAPTER.exists() else (LIB / "org_workspace_adapter.py")
 PROJECT = LIB / "ledger_project_org.py"
 READONLY = LIB / "org_readonly.py"
 SPACE_HOOK = LIB.parent / "hooks" / "space-pre-commit"
@@ -37,6 +38,8 @@ def _run(*args, cwd=None):
 
 
 def _adapter(*args):
+    if not ADAPTER.exists():
+        pytest.skip("gtd module org_workspace_adapter.py not installed")
     r = _run(ADAPTER, *args)
     return r, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else {})
 
