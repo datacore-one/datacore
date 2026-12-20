@@ -120,53 +120,61 @@ def audit_agents_alternation() -> str:
     return "|".join(re.escape(n) for n in names) or "(?!)"
 
 
+def _validate_str_list(spec: dict, key: str) -> list[str]:
+    if key not in spec:
+        return []
+    val = spec[key]
+    if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
+        raise ValueError(f"{key} must be a list of strings")
+    return [str(v) for v in val]
+
+
+def _fill_pattern(raw: str, cache: dict[str, str]) -> str:
+    if FLEET_HOSTS in raw:
+        if "hosts" not in cache:
+            cache["hosts"] = fleet_hosts_alternation()
+        raw = raw.replace(FLEET_HOSTS, cache["hosts"])
+    if AUDIT_AGENTS in raw:
+        if "auditors" not in cache:
+            cache["auditors"] = audit_agents_alternation()
+        raw = raw.replace(AUDIT_AGENTS, cache["auditors"])
+    return raw
+
+
+def _compile_effect_spec(spec: object, cache: dict[str, str]) -> dict:
+    if not isinstance(spec, dict):
+        raise ValueError("effect specification must be a mapping")
+    tools = _validate_str_list(spec, "tools")
+    tool_patterns = _validate_str_list(spec, "tool_patterns")
+    patterns = _validate_str_list(spec, "patterns")
+    approved = _validate_str_list(spec, "approved")
+    if "per_transaction" in spec and not isinstance(spec["per_transaction"], bool):
+        raise ValueError("per_transaction must be true or false")
+    return {
+        "scripts": _load_scripts(spec.get("scripts")),
+        "tools": tools,
+        "tool_patterns": [re.compile(r, re.I) for r in tool_patterns],
+        "patterns": [re.compile(_fill_pattern(r, cache), re.I) for r in patterns],
+        "per_transaction": bool(spec.get("per_transaction", False)),
+        "approved": [re.compile(r, re.I) for r in approved],
+    }
+
+
 def load_effects(path: Path | None = None) -> dict[str, dict]:
     """{effect: {tools, tool_patterns, patterns}} from tool_effects.yaml.
     An unreadable or malformed vocabulary cannot authorize tool use."""
     import yaml
-    p = Path(path or DEFAULT_EFFECTS_FILE)
     from yaml_safety import UniqueStringKeyLoader
+    p = Path(path or DEFAULT_EFFECTS_FILE)
     try:
         data = yaml.load(p.read_text(encoding="utf-8"), Loader=UniqueStringKeyLoader)
     except (OSError, UnicodeError, ValueError, yaml.YAMLError):
         raise ValueError('tool effects configuration is unreadable or ambiguous') from None
-    if not isinstance(data, dict) or not isinstance(data.get("effects"), dict) or not data["effects"]:
+    effects_raw = data.get("effects") if isinstance(data, dict) else None
+    if not isinstance(effects_raw, dict) or not effects_raw:
         raise ValueError("tool effects must contain a nonempty effects mapping")
-    out: dict[str, dict] = {}
-    hosts: str | None = None
-    auditors: str | None = None
-
-    def _fill(r: str) -> str:
-        nonlocal hosts, auditors
-        if FLEET_HOSTS in r:
-            if hosts is None:
-                hosts = fleet_hosts_alternation()
-            r = r.replace(FLEET_HOSTS, hosts)
-        if AUDIT_AGENTS in r:
-            if auditors is None:
-                auditors = audit_agents_alternation()
-            r = r.replace(AUDIT_AGENTS, auditors)
-        return r
-    for name, spec in (data.get("effects") or {}).items():
-        if not isinstance(spec, dict):
-            raise ValueError("effect specification must be a mapping")
-        for key in ("tools", "tool_patterns", "patterns"):
-            if key in spec and (not isinstance(spec[key], list) or any(not isinstance(v, str) for v in spec[key])):
-                raise ValueError(f"{key} must be a list of strings")
-        if "approved" in spec and (not isinstance(spec["approved"], list)
-                                   or any(not isinstance(v, str) for v in spec["approved"])):
-            raise ValueError("approved must be a list of strings")
-        if "per_transaction" in spec and not isinstance(spec["per_transaction"], bool):
-            raise ValueError("per_transaction must be true or false")
-        out[str(name)] = {
-            "scripts": _load_scripts(spec.get("scripts")),
-            "tools": [str(t) for t in (spec.get("tools") or [])],
-            "tool_patterns": [re.compile(str(r), re.I) for r in (spec.get("tool_patterns") or [])],
-            "patterns": [re.compile(_fill(str(r)), re.I) for r in (spec.get("patterns") or [])],
-            "per_transaction": bool(spec.get("per_transaction", False)),
-            "approved": [re.compile(str(r), re.I) for r in (spec.get("approved") or [])],
-        }
-    return out
+    cache: dict[str, str] = {}
+    return {str(name): _compile_effect_spec(spec, cache) for name, spec in effects_raw.items()}
 
 
 #: Fields that are prose ABOUT a call, not part of it, per tool. Claude Code's
@@ -220,22 +228,24 @@ def _normalize_calls(tool_name: str, tool_input, *, derived_paths=None,
     )
 
 
+def _matches_patterns(patterns, value: str) -> bool:
+    return bool(patterns) and any(r.search(value) for r in patterns)
+
+
+def _spec_matches(tool_name: str, tool_input, text: str, spec: dict) -> bool:
+    tools = spec.get("tools")
+    if tools and not any(fnmatch.fnmatch(tool_name, t) for t in tools):
+        return False
+    if _matches_patterns(spec.get("tool_patterns"), tool_name):
+        return True
+    if spec.get("scripts") and _runs_script(tool_name, tool_input, spec["scripts"]):
+        return True
+    return bool(text) and _matches_patterns(spec.get("patterns"), text)
+
+
 def _classify_one(tool_name: str, tool_input, effects: dict[str, dict]) -> set[str]:
     text = call_text(tool_input, tool_name)
-    hit: set[str] = set()
-    for name, spec in effects.items():
-        tools = spec.get("tools") or []
-        if tools and not any(fnmatch.fnmatch(tool_name, t) for t in tools):
-            continue
-        if any(r.search(tool_name) for r in spec.get("tool_patterns") or []):
-            hit.add(name)
-            continue
-        if spec.get("scripts") and _runs_script(tool_name, tool_input, spec["scripts"]):
-            hit.add(name)
-            continue
-        if text and any(r.search(text) for r in spec.get("patterns") or []):
-            hit.add(name)
-    return hit
+    return {name for name, spec in effects.items() if _spec_matches(tool_name, tool_input, text, spec)}
 
 
 def classify(tool_name: str, tool_input, effects: dict[str, dict] | None = None) -> set[str]:
@@ -266,25 +276,34 @@ _RUNNERS = re.compile(r"^(python(\d+(\.\d+)?)?|pypy\d*|bash|sh|zsh|dash|ksh|fish
                       r"parallel|ssh)$")
 
 
+def _valid_read_only_flags(flags) -> bool:
+    if not isinstance(flags, dict):
+        return False
+    for f, n in flags.items():
+        if not str(f).startswith("--") or type(n) is not int or n not in (0, 1):
+            return False
+    return True
+
+
+def _parse_script_entry(script, spec) -> dict:
+    spec = spec or {}
+    flags = (spec.get("read_only_flags") or {}) if isinstance(spec, dict) else None
+    if not isinstance(script, str) or not re.fullmatch(r"[\w.-]+\.py", script) or not _valid_read_only_flags(flags):
+        raise ValueError(f"scripts entry {script!r} is malformed")
+    stem = script[:-3]
+    return {
+        "stem": re.compile(rf"(?<![\w]){re.escape(stem)}(?![\w])"),
+        "read_only": {str(f): int(n) for f, n in flags.items()},
+    }
+
+
 def _load_scripts(raw) -> dict[str, dict]:
     """{script file name: {stem, read_only}} from an effect's `scripts:`."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise ValueError("scripts must be a mapping of script name to its read-only flags")
-    out = {}
-    for script, spec in raw.items():
-        spec = spec or {}
-        flags = spec.get("read_only_flags") or {} if isinstance(spec, dict) else None
-        if (not isinstance(script, str) or not re.fullmatch(r"[\w.-]+\.py", script) or flags is None
-                or not isinstance(flags, dict)
-                or any(not str(f).startswith("--") or type(n) is not int or n not in (0, 1)
-                       for f, n in flags.items())):
-            raise ValueError(f"scripts entry {script!r} is malformed")
-        stem = script[:-3]
-        out[script] = {"stem": re.compile(rf"(?<![\w]){re.escape(stem)}(?![\w])"),
-                       "read_only": {str(f): int(n) for f, n in flags.items()}}
-    return out
+    return {script: _parse_script_entry(script, spec) for script, spec in raw.items()}
 
 
 def _names(text: str, scripts: dict) -> bool:
@@ -295,6 +314,22 @@ def _is_redirect(tok: str) -> bool:
     return bool(tok) and set(tok) <= set("<>&")
 
 
+def _consume_read_only_token(args: list[str], i: int, read_only: dict[str, int]) -> int | None:
+    tok = args[i]
+    if _is_redirect(tok):
+        return i + 2                                 # the operator and its target (file or fd)
+    if tok.isdigit() and i + 1 < len(args) and _is_redirect(args[i + 1]):
+        return i + 1                                 # the fd of `2>&1`
+    flag, eq, _ = tok.partition("=")
+    if flag not in read_only:
+        return None
+    n = read_only[flag]
+    if eq:
+        return i + 1 if n == 1 else None
+    nxt = i + 1 + n
+    return nxt if nxt <= len(args) else None
+
+
 def _read_only_run(args: list[str], read_only: dict[str, int]) -> bool:
     """Every argument after the script is one of its read-only flags (with its
     value); redirections are skipped. Anything else is not known to be harmless,
@@ -303,56 +338,57 @@ def _read_only_run(args: list[str], read_only: dict[str, int]) -> bool:
         return False
     i = 0
     while i < len(args):
-        tok = args[i]
-        if _is_redirect(tok):
-            i += 2                                   # the operator and its target (file or fd)
-            continue
-        if tok.isdigit() and i + 1 < len(args) and _is_redirect(args[i + 1]):
-            i += 1                                   # the fd of `2>&1`
-            continue
-        flag, eq, value = tok.partition("=")
-        if flag not in read_only:
+        nxt = _consume_read_only_token(args, i, read_only)
+        if nxt is None:
             return False
-        n = read_only[flag]
-        if eq:
-            if n != 1:
-                return False
-            i += 1
-        else:
-            i += 1 + n
-            if i > len(args):
-                return False
+        i = nxt
     return True
+
+
+def _views_rg(rest: list[str]) -> bool:
+    return not any(t == "--pre" or t.startswith("--pre=") or t == "--search-zip" for t in rest)
+
+
+def _views_find(rest: list[str]) -> bool:
+    return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete") or t.startswith("-fprint")
+                   or t == "-fls" for t in rest)
+
+
+def _views_sed(rest: list[str]) -> bool:
+    opts = [t for t in rest if t.startswith("-")]
+    if "-n" not in opts or any(o not in ("-n", "-E", "-r") for o in opts):
+        return False
+    script = next((t for t in rest if not t.startswith("-")), None)
+    return bool(script and _SED_SCRIPT.match(script))
+
+
+def _views_git(rest: list[str]) -> bool:
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        if rest[i] != "-C" or i + 1 >= len(rest):
+            return False                         # -c and friends can run commands
+        i += 2
+    if i >= len(rest) or rest[i] not in _GIT_READ:
+        return False
+    return not any(t in ("-O", "--ext-diff", "--textconv") or t.startswith("--open-files-in-pager")
+                   for t in rest[i + 1:])
+
+
+_VIEW_CHECKERS = {
+    "rg": _views_rg,
+    "find": _views_find,
+    "sed": _views_sed,
+    "git": _views_git,
+}
 
 
 def _views(argv: list[str]) -> bool:
     """A command that only reads the files it names."""
     a0 = os.path.basename(argv[0])
-    rest = argv[1:]
     if a0 in _VIEWERS:
         return True
-    if a0 == "rg":
-        return not any(t == "--pre" or t.startswith("--pre=") or t == "--search-zip" for t in rest)
-    if a0 == "find":
-        return not any(t in ("-exec", "-execdir", "-ok", "-okdir", "-delete") or t.startswith("-fprint")
-                       or t == "-fls" for t in rest)
-    if a0 == "sed":
-        opts = [t for t in rest if t.startswith("-")]
-        if "-n" not in opts or any(o not in ("-n", "-E", "-r") for o in opts):
-            return False
-        script = next((t for t in rest if not t.startswith("-")), None)
-        return bool(script and _SED_SCRIPT.match(script))
-    if a0 == "git":
-        i = 0
-        while i < len(rest) and rest[i].startswith("-"):
-            if rest[i] != "-C" or i + 1 >= len(rest):
-                return False                         # -c and friends can run commands
-            i += 2
-        if i >= len(rest) or rest[i] not in _GIT_READ:
-            return False
-        return not any(t in ("-O", "--ext-diff", "--textconv") or t.startswith("--open-files-in-pager")
-                       for t in rest[i + 1:])
-    return False
+    checker = _VIEW_CHECKERS.get(a0)
+    return checker(argv[1:]) if checker is not None else False
 
 
 def _command_runs_script(argv: list[str], scripts: dict) -> bool:
@@ -377,20 +413,24 @@ def _command_runs_script(argv: list[str], scripts: dict) -> bool:
     return not _read_only_run(argv[i + 1:], script["read_only"])
 
 
-def _runs_script(tool_name: str, tool_input, scripts: dict) -> bool:
-    """Does this call RUN one of the posting scripts in a way that may post?
+def _is_shell_call(tool_name: str, tool_input) -> bool:
+    return (tool_name in _SHELL_TOOLS and isinstance(tool_input, dict)
+            and isinstance(tool_input.get("command"), str))
 
-    A shell command is read structurally (see tool_effects.yaml); any other
-    tool, or any field of the call besides `command`, that names a script
-    counts (fail closed)."""
-    if not (tool_name in _SHELL_TOOLS and isinstance(tool_input, dict)
-            and isinstance(tool_input.get("command"), str)):
-        return _names(call_text(tool_input, tool_name), scripts)
+
+def _other_fields_name_script(tool_name: str, tool_input: dict, scripts: dict) -> bool:
     prose = _PROSE_FIELDS.get(tool_name, frozenset())
     rest = {k: v for k, v in tool_input.items() if k != "command" and k not in prose}
-    if rest and _names(call_text(rest, tool_name), scripts):
-        return True
-    line = tool_input["command"]
+    return bool(rest) and _names(call_text(rest, tool_name), scripts)
+
+
+def _argv_runs_script(argv: list[str], scripts: dict, feeds: bool) -> bool:
+    if _names(" ".join(argv), scripts):
+        return _command_runs_script(argv, scripts)
+    return bool(feeds and argv and _RUNNERS.match(os.path.basename(argv[0])))
+
+
+def _shell_line_runs_script(line: str, scripts: dict) -> bool:
     if not _names(line, scripts):
         return False
     if "`" in line or "$(" in line or "<(" in line:
@@ -399,16 +439,27 @@ def _runs_script(tool_name: str, tool_input, scripts: dict) -> bool:
     if not commands:
         return True
     feeds = "|" in line or "<" in line
-    for argv in commands:
-        if _names(" ".join(argv), scripts):
-            if _command_runs_script(argv, scripts):
-                return True
-        elif feeds and argv and _RUNNERS.match(os.path.basename(argv[0])):
-            return True                              # `echo 'import x_poster' | python3`
-    return False
+    return any(_argv_runs_script(argv, scripts, feeds) for argv in commands)
+
+
+def _runs_script(tool_name: str, tool_input, scripts: dict) -> bool:
+    """Does this call RUN one of the posting scripts in a way that may post?
+
+    A shell command is read structurally (see tool_effects.yaml); any other
+    tool, or any field of the call besides `command`, that names a script
+    counts (fail closed)."""
+    if not _is_shell_call(tool_name, tool_input):
+        return _names(call_text(tool_input, tool_name), scripts)
+    if _other_fields_name_script(tool_name, tool_input, scripts):
+        return True
+    return _shell_line_runs_script(tool_input["command"], scripts)
 
 
 # ── principals ──────────────────────────────────────────────────────────────
+def _str_set(items) -> set[str]:
+    return {str(e) for e in items} if items else set()
+
+
 def limits_for(principal: str, policy_path: Path | None = None) -> tuple[set[str], set[str]]:
     """(never_effects, cosign_effects) for a principal from approvals_policy.yaml.
     An unlisted principal is refused (ValueError), which evaluate_hook turns
@@ -423,9 +474,9 @@ def limits_for(principal: str, policy_path: Path | None = None) -> tuple[set[str
     policy = load_policy(path)
     if policy.principals is None or principal not in policy.principals:
         raise ValueError("executor principal has no declared policy")
-    entry = (policy.principals or {}).get(principal) or {}
-    never = {str(e) for e in (entry.get("never_effects") or [])}
-    cosign = set(policy.cosign_effects) | {str(e) for e in (entry.get("cosign_effects") or [])}
+    entry = policy.principals[principal] or {}
+    never = _str_set(entry.get("never_effects"))
+    cosign = set(policy.cosign_effects) | _str_set(entry.get("cosign_effects"))
     return never, cosign
 
 
@@ -480,6 +531,77 @@ def _split_commands(command: str) -> list[list[str]] | None:
     return commands
 
 
+def _initial_workdir(tool_input: dict) -> str | None:
+    for key in ("workdir", "cwd"):
+        val = tool_input.get(key)
+        if isinstance(val, str):
+            expanded = os.path.expanduser(val)
+            if os.path.isabs(expanded):
+                return expanded
+    return None
+
+
+def _parse_git_global_opts(argv: list[str], base: str | None) -> tuple[int, str | None, bool]:
+    i, where, ok = 1, base, True
+    while i < len(argv) and argv[i].startswith("-"):
+        opt = argv[i]
+        if opt == "-C" and i + 1 < len(argv):
+            where = _chdir(where, argv[i + 1])
+            i += 2
+            continue
+        if opt == "-c" and i + 1 < len(argv):
+            i += 2
+            continue
+        if opt.startswith(("--git-dir", "--work-tree", "--namespace", "--exec-path")):
+            ok = False
+        i += 1
+    return i, where, ok
+
+
+def _parse_git_push_remote(rest: list[str]) -> tuple[str | None, bool]:
+    positional: list[str] = []
+    ok = True
+    j = 0
+    while j < len(rest):
+        a = rest[j]
+        if a in ("-o", "--push-option", "--receive-pack", "--exec"):
+            j += 2
+            continue
+        if a.startswith("--repo"):
+            ok = False
+        elif not a.startswith("-"):
+            positional.append(a)
+        j += 1
+    return (positional[0] if positional else None), ok
+
+
+def _resolve_remote_url(remote: str, where: str | None) -> str | None:
+    if _URLISH.match(remote):
+        return _strip_userinfo(remote)
+    if not where or not os.path.isdir(where) or "/" in remote or remote.startswith("."):
+        return None
+    try:
+        import subprocess
+        r = subprocess.run(["git", "-C", where, "remote", "get-url", "--push", remote],
+                           capture_output=True, text=True, timeout=5)
+        url = r.stdout.strip()
+        return _strip_userinfo(url) if r.returncode == 0 and url else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _git_push_destination(argv: list[str], base: str | None) -> tuple[bool, str | None]:
+    if os.path.basename(argv[0]) != "git":
+        return False, None
+    i, where, ok = _parse_git_global_opts(argv, base)
+    if i >= len(argv) or argv[i] != "push":
+        return False, None
+    remote, push_ok = _parse_git_push_remote(argv[i + 1:])
+    if not ok or not push_ok or not remote:
+        return True, None
+    return True, _resolve_remote_url(remote, where)
+
+
 def _push_destinations(tool_input) -> list[str | None] | None:
     """The destination URL of every `git push` in a shell command, in order;
     None for a push whose repository or remote cannot be told. None overall
@@ -490,56 +612,18 @@ def _push_destinations(tool_input) -> list[str | None] | None:
     process's working directory: the gateway's cwd is not its terminal's."""
     if not isinstance(tool_input, dict) or not isinstance(tool_input.get("command"), str):
         return None
-    base = next((str(tool_input[k]) for k in ("workdir", "cwd")
-                 if isinstance(tool_input.get(k), str) and os.path.isabs(os.path.expanduser(tool_input[k]))), None)
-    base = os.path.expanduser(base) if base else None
     commands = _split_commands(tool_input["command"])
     if commands is None:
         return None
+    base = _initial_workdir(tool_input)
     out: list[str | None] = []
     for argv in commands:
         if argv[0] in ("cd", "pushd"):
             base = _chdir(base, argv[1]) if len(argv) > 1 else os.path.expanduser("~")
             continue
-        if os.path.basename(argv[0]) != "git":
-            continue
-        i, where, ok = 1, base, True
-        while i < len(argv) and argv[i].startswith("-"):
-            opt = argv[i]
-            if opt == "-C" and i + 1 < len(argv):
-                where = _chdir(where, argv[i + 1]); i += 2; continue
-            if opt == "-c" and i + 1 < len(argv):
-                i += 2; continue
-            if opt.startswith(("--git-dir", "--work-tree", "--namespace", "--exec-path")):
-                ok = False
-            i += 1
-        if i >= len(argv) or argv[i] != "push":
-            continue
-        rest = argv[i + 1:]
-        positional, j = [], 0
-        while j < len(rest):
-            a = rest[j]
-            if a in ("-o", "--push-option", "--receive-pack", "--exec"):
-                j += 2; continue
-            if a.startswith("--repo"):
-                ok = False
-            elif not a.startswith("-"):
-                positional.append(a)
-            j += 1
-        if not ok or not positional:
-            out.append(None); continue
-        remote = positional[0]
-        if _URLISH.match(remote):
-            out.append(_strip_userinfo(remote)); continue
-        if not where or not os.path.isdir(where) or "/" in remote or remote.startswith("."):
-            out.append(None); continue
-        try:
-            import subprocess
-            r = subprocess.run(["git", "-C", where, "remote", "get-url", "--push", remote],
-                               capture_output=True, text=True, timeout=5)
-            out.append(_strip_userinfo(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None)
-        except (OSError, subprocess.TimeoutExpired):
-            out.append(None)
+        is_push, dest = _git_push_destination(argv, base)
+        if is_push:
+            out.append(dest)
     return out
 
 
@@ -561,6 +645,23 @@ def standing_grants_for(principal: str, policy_path: Path | None = None) -> list
     return [(str(g["effect"]), re.compile(str(g["command"]))) for g in (entry.get("standing_grants") or [])]
 
 
+def _other_fields_trigger_effect(tool_name: str, tool_input: dict, only: dict[str, dict]) -> bool:
+    rest = {k: v for k, v in tool_input.items() if k not in ("command", "description")}
+    return bool(rest) and bool(classify(tool_name, rest, only))
+
+
+def _effect_causing_commands(tool_name: str, command: str, only: dict[str, dict]) -> list[str]:
+    commands = _split_commands(command)
+    if not commands:
+        return []
+    return [" ".join(argv) for argv in commands
+            if classify(tool_name, {"command": " ".join(argv)}, only)]
+
+
+def _all_covered_by(hits: list[str], rxs: list[re.Pattern]) -> bool:
+    return bool(hits) and all(_matches_patterns(rxs, h) for h in hits)
+
+
 def standing_grant_covers(effect: str, grants: list[tuple[str, re.Pattern]], tool_name: str,
                           tool_input, effects: dict[str, dict]) -> bool:
     """True when a standing grant releases `effect` for this call: a shell
@@ -570,15 +671,10 @@ def standing_grant_covers(effect: str, grants: list[tuple[str, re.Pattern]], too
     if not rxs or not isinstance(tool_input, dict) or not isinstance(tool_input.get("command"), str):
         return False
     only = {effect: effects.get(effect) or {}}
-    rest = {k: v for k, v in tool_input.items() if k not in ("command", "description")}
-    if rest and classify(tool_name, rest, only):
+    if _other_fields_trigger_effect(tool_name, tool_input, only):
         return False
-    commands = _split_commands(tool_input["command"])
-    if not commands:
-        return False
-    hits = [" ".join(argv) for argv in commands
-            if classify(tool_name, {"command": " ".join(argv)}, only)]
-    return bool(hits) and all(any(rx.search(h) for rx in rxs) for h in hits)
+    hits = _effect_causing_commands(tool_name, tool_input["command"], only)
+    return _all_covered_by(hits, rxs)
 
 
 def principal_for(actor: str | None = None) -> str:
@@ -621,6 +717,34 @@ def _grant_covers(effect: str, spec: dict, granted: set[str], tool_name: str, to
     return effect in granted and any(r.search(text) for r in spec.get("approved") or [])
 
 
+def _apply_standing_grants(needs: set[str], principal: str, tool_name: str, tool_input,
+                           effects: dict[str, dict], policy_path: Path | None) -> set[str]:
+    standing = standing_grants_for(principal, policy_path)
+    if not standing:
+        return needs
+    return {e for e in needs if (effects.get(e) or {}).get("per_transaction")
+            or not standing_grant_covers(e, standing, tool_name, tool_input, effects)}
+
+
+def _unmet_cosign_effects(principal: str, required: set[str], granted, tool_name: str,
+                          tool_input, effects: dict[str, dict], policy_path: Path | None) -> set[str]:
+    grants = {str(g).strip() for g in granted if str(g).strip()}
+    needs = {e for e in required
+             if not _grant_covers(e, effects.get(e) or {}, grants, tool_name, tool_input)}
+    # A push to the principal's own repository is not a shared push (owner
+    # decision 2026-09-30). Only push.shared is released,
+    # and only when every push in the call provably lands in an own repo; a
+    # force push was refused above as history.rewrite, a tag push stays prod.deploy.
+    if "push.shared" in needs and pushes_only_to_own(tool_input, own_repos_for(principal, policy_path)):
+        needs.discard("push.shared")
+    # A standing grant (owner decision 2026-09-30): one co-signed effect, only for
+    # the commands it names. Never-effects were refused above; a
+    # per-transaction effect (payment) always needs that exact call's grant.
+    if needs:
+        needs = _apply_standing_grants(needs, principal, tool_name, tool_input, effects, policy_path)
+    return needs
+
+
 def _decide_one(principal: str, tool_name: str, tool_input, granted,
                 effects: dict[str, dict], policy_path: Path | None) -> Decision:
     never, cosign = limits_for(principal, policy_path)
@@ -633,23 +757,7 @@ def _decide_one(principal: str, tool_name: str, tool_input, granted,
         return Decision(False, hit, f"{principal} may never cause {what} "
                                     f"(approvals_policy.yaml never_effects); the call is refused "
                                     f"and recorded — do not retry it another way", "never")
-    grants = {str(g).strip() for g in granted if str(g).strip()}
-    needs = {e for e in hit & cosign
-             if not _grant_covers(e, effects.get(e) or {}, grants, tool_name, tool_input)}
-    # A push to the principal's own repository is not a shared push (owner
-    # decision 2026-09-30). Only push.shared is released,
-    # and only when every push in the call provably lands in an own repo; a
-    # force push was refused above as history.rewrite, a tag push stays prod.deploy.
-    if "push.shared" in needs and pushes_only_to_own(tool_input, own_repos_for(principal, policy_path)):
-        needs.discard("push.shared")
-    # A standing grant (owner decision 2026-09-30): one co-signed effect, only for
-    # the commands it names. Never-effects were refused above; a
-    # per-transaction effect (payment) always needs that exact call's grant.
-    if needs:
-        standing = standing_grants_for(principal, policy_path)
-        if standing:
-            needs = {e for e in needs if (effects.get(e) or {}).get("per_transaction")
-                     or not standing_grant_covers(e, standing, tool_name, tool_input, effects)}
+    needs = _unmet_cosign_effects(principal, hit & cosign, granted, tool_name, tool_input, effects, policy_path)
     if needs:
         what = ", ".join(sorted(needs))
         return Decision(False, hit, f"{what} needs a co-signed grant before it runs and this task "
@@ -818,16 +926,38 @@ def _check_containment(ctx: dict, calls: list[tuple[str, dict]], live_env, cwd: 
     return None
 
 
+def _parse_hook_payload(payload: object) -> tuple[str, object, str | None] | None:
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str) or not payload["tool_name"]:
+        return None
+    tool_name = payload["tool_name"]
+    tool_input = payload.get("tool_input") or {}
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+    return tool_name, tool_input, cwd
+
+
+def _check_effect_policy(ctx: dict, calls: list[tuple[str, object]], effects: dict[str, dict] | None,
+                         policy_path: Path | None, record: bool) -> dict | None:
+    loaded = effects if effects is not None else load_effects()
+    for norm_name, norm_input in calls:
+        decision = _decide_one(ctx["principal"], norm_name, norm_input, ctx["granted"], loaded, policy_path)
+        if not decision.allow:
+            if record:
+                record_refusal(decision, principal=ctx["principal"], tool_name=norm_name,
+                               space_dir=ctx["space"], task_id=ctx["task"],
+                               detail=call_text(norm_input, norm_name)[:200])
+            return deny_output(decision.reason)
+    return None
+
+
 def evaluate_hook(payload: dict, env=None, *, record: bool = True,
                   effects: dict[str, dict] | None = None,
                   policy_path: Path | None = None) -> dict | None:
     """The PreToolUse decision for one call. Returns the hook's JSON output
     when the call is refused or paused, None when it may proceed."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_name"), str) or not payload["tool_name"]:
+    parsed = _parse_hook_payload(payload)
+    if parsed is None:
         return deny_output("invalid tool-policy request")
-    tool_name = payload["tool_name"]
-    tool_input = (payload or {}).get("tool_input") or {}
-    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+    tool_name, tool_input, cwd = parsed
     try:
         ctx = context_from_env(env)
         calls = _normalize_calls(
@@ -835,23 +965,14 @@ def evaluate_hook(payload: dict, env=None, *, record: bool = True,
             tool_kind=payload.get("toolKind"), cwd=cwd,
         )
         live_env = os.environ if env is None else env
-        denied = (_check_containment(ctx, calls, live_env, cwd, record)
-                  or _check_unified_policy(ctx, calls, live_env, cwd, record))
-        if denied is not None:
-            return denied
-        effects = effects if effects is not None else load_effects()
-        for norm_name, norm_input in calls:
-            decision = _decide_one(ctx["principal"], norm_name, norm_input, ctx["granted"], effects, policy_path)
-            if not decision.allow:
-                if record:
-                    record_refusal(decision, principal=ctx["principal"], tool_name=norm_name,
-                                   space_dir=ctx["space"], task_id=ctx["task"],
-                                   detail=call_text(norm_input, norm_name)[:200])
-                return deny_output(decision.reason)
+        return (
+            _check_containment(ctx, calls, live_env, cwd, record)
+            or _check_unified_policy(ctx, calls, live_env, cwd, record)
+            or _check_effect_policy(ctx, calls, effects, policy_path, record)
+        )
     except Exception as e:  # noqa: BLE001 — unavailable policy cannot authorize work
         print(f"[tool-policy] policy unavailable ({type(e).__name__}); call refused", file=sys.stderr)
         return deny_output("execution policy unavailable; restore valid policy before retrying")
-    return None
 
 
 def hook_main() -> int:
