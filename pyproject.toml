@@ -58,6 +58,7 @@ py-modules = [
     "git_privacy",
     "gitsync",
     "hook_state",
+    "install_doctor",
     "job_alerts",
     "jobcheck",
     "journal_store",

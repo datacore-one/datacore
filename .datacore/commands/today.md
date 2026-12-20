@@ -290,13 +290,20 @@ Report inline: "Email: 244 → 39 (205 archived)"
 
 ## Step 7: Scan GitHub
 
-Use `gh` CLI across all spaces:
+Use `gh` CLI across all spaces (read-only queries only):
 
 ```bash
-gh pr list --search "review-requested:@me" --json title,url,updatedAt 2>/dev/null
-gh pr list --author @me --json title,url,state 2>/dev/null
+gh pr list --search "review-requested:@me" --json number,title,url,updatedAt,mergeable,statusCheckRollup 2>/dev/null
+gh pr list --author @me --json number,title,url,state 2>/dev/null
 gh api notifications --jq '.[] | select(.unread)' 2>/dev/null
 ```
+
+(When scanning a specific repo, pass `--repo <owner/repo>`. If a listing omits `mergeable` or `statusCheckRollup`, inspect each PR individually with `gh pr view <number> --json mergeable,statusCheckRollup`.)
+
+**Precheck before surfacing review requests (MEM-55).** Technical pull requests must reach the owner already prechecked — never list an unchecked PR or a broken PR as ready for review:
+- Inspect `mergeable` and `statusCheckRollup` for every PR awaiting review.
+- Present only clean PRs (`mergeable == "MERGEABLE"` and all checks green) as ready for the owner's review.
+- Any PR with a merge conflict (`CONFLICTING`), failing CI (`FAILURE`/`ERROR`), or non-green/missing checks must either be withheld from the ready list or separated and explicitly marked **not ready** with the exact blocker (e.g. `not ready: merge conflict, failing CI`).
 
 Then check sprint files against their PRs, for every space that has sprints:
 
