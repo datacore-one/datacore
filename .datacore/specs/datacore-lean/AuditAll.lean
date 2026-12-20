@@ -1,9 +1,8 @@
 import Lean
-import LedgerSpec
 import DatacoreSpec
 open Lean Elab Command
 
-/-- Every theorem under LedgerSpec/DatacoreSpec may depend only on Lean's
+/-- Every theorem under active DatacoreSpec may depend only on Lean's
 three standard axioms. Prints a count and any offender. -/
 elab "#audit_all" : command => do
   let env ← getEnv
@@ -11,7 +10,7 @@ elab "#audit_all" : command => do
   let mut n := 0
   let mut bad : Array (Lean.Name × Array Lean.Name) := #[]
   for (nm, ci) in env.constants.toList do
-    let isOurs := (`LedgerSpec).isPrefixOf nm || (`DatacoreSpec).isPrefixOf nm
+    let isOurs := (`DatacoreSpec).isPrefixOf nm
     let isThm : Bool := match (ci : Lean.ConstantInfo) with
       | Lean.ConstantInfo.thmInfo _ => true
       | _ => false

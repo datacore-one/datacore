@@ -1,6 +1,17 @@
 /-!
 # Guards — the decision functions of Datacore's pre-execution guards
 
+V3 reconciliation (main 7ba586cf): restricted-host logic moved to
+`hooks/restricted_hosts/{policy,shell_parser,shell_eval,git_targets}.py`.
+The directory abstraction below remains conditional on its resolution
+contract; it is not a formal shell-parser equivalence proof. Policy's old
+`granted` list means EFFECTIVELY covered effects after per-call matching,
+own-repository and standing-grant checks, not raw environment grants.
+The injection gate proofs assume readable armed state and an existing spill;
+its intentional missing-file/state recovery paths are outside those claims.
+Ownership, Egress and Retry sections are preserved only in historical/v2.
+`HookV3` below models the live three-stage gate added around effect checking.
+
 Each guard's decision is modelled as a pure function over an abstract command
 or payload, branch for branch with the Python. Where the Python classifies
 strings (is this token `git`? an option? an env assignment?), the model takes
@@ -13,9 +24,6 @@ Python's actual classification of the handful of tokens involved.
 | 1 | `hooks/restricted_hosts_guard.py` | old: refuted (4 bypasses; a loop body read once); fixed: **candidate directories are sound**, also with directories spelled through variables and with loops, given the resolution contract |
 | 2 | `tool_policy.decide` / `call_text` / `classify` | never ⇒ deny for all grants: **proved**; S1+Q4: **every input field is matched but Bash's `description`** |
 | 3 | `hooks/injection_integrity_guard.py` | old: refuted (any mention clears); fixed: **clears only on a full read**; S2: **armed Bash reads only the spill** |
-| 4 | `hooks/log_ownership_guard.py` | old: refuted (evil merge, forged author); S3/S4: **every unpushed write is judged; an unlistable range refuses** |
-| 5 | `egress_scan.py --enforce`, `egress_runtime_check.py` | old: refuted (unknowns pass); fixed: **exit 0 ⇒ nothing unknown**; S5: **runtime exit 0 ⇒ something verified** |
-| 6 | `hooks.py` retry schedule / validate | old: refuted (one lifetime budget); fixed: **budget per task**; S6: **validation passes only known checks** |
 | 7 | `pre_push_scan.py` exit contract | old: refuted (YAMLError ⇒ 1); fixed: **every failure ⇒ 2**; both always block |
 | 8 | `commit_gate.decide` | **proved**: allowed ⊎ withheld = dirty, allowed ⊆ produced |
 
@@ -967,263 +975,6 @@ theorem old_allows_curl_while_armed :
 
 end Gate
 
-/-! ## 4. log_ownership_guard — a write to another actor's log is refused -/
-namespace Ownership
-
-variable {A F : Type}
-
-/-- A commit in the push range. `files` is what `git show --cc --name-only`
-lists: for a merge, only paths whose result differs from EVERY parent.
-`onRemote`: some remote-tracking ref contains it. `writtenBy` is ghost state
-(who really made it); the guard never sees it. -/
-structure Commit (A F : Type) where
-  author    : A
-  writtenBy : A
-  isMerge   : Bool
-  onRemote  : Bool
-  files     : List F
-
-/-- Before 2026-09-23: authored here, merges skipped. -/
-def refusesOld [DecidableEq A] (me : A) (foreign : F → Bool) (cs : List (Commit A F)) : Bool :=
-  cs.any (fun c => !c.isMerge && c.author = me && c.files.any foreign)
-
-/-- The first fix (merges seen), still filtering by author email. -/
-def refusesAuthor [DecidableEq A] (me : A) (foreign : F → Bool) (cs : List (Commit A F)) : Bool :=
-  cs.any (fun c => c.author = me && c.files.any foreign)
-
-/-- Decision S3: every commit no remote has is judged, whatever its author. -/
-def refusesNew (foreign : F → Bool) (cs : List (Commit A F)) : Bool :=
-  cs.any (fun c => !c.onRemote && c.files.any foreign)
-
-/-- **Every write to a foreign log that no remote has yet is refused** —
-merges and foreign author emails included. -/
-theorem unpushed_writes_are_judged (foreign : F → Bool) (cs : List (Commit A F))
-    (c : Commit A F) (hc : c ∈ cs) (hr : c.onRemote = false) (f : F) (hf : f ∈ c.files)
-    (hfor : foreign f = true) : refusesNew foreign cs = true :=
-  List.any_eq_true.mpr ⟨c, hc, by simp [hr]; exact ⟨f, hf, hfor⟩⟩
-
-/-- Merges are judged like any commit (the evil-merge fix, kept). -/
-theorem ownership_sees_merge_writes (foreign : F → Bool) (cs : List (Commit A F))
-    (c : Commit A F) (hc : c ∈ cs) (_hm : c.isMerge = true) (hr : c.onRemote = false)
-    (f : F) (hf : f ∈ c.files) (hfor : foreign f = true) : refusesNew foreign cs = true :=
-  unpushed_writes_are_judged foreign cs c hc hr f hf hfor
-
-/-- Honest sync still passes: commits a remote already has (fetched, then
-merged) are carried, not written. -/
-theorem carried_commits_pass (foreign : F → Bool) (cs : List (Commit A F))
-    (h : ∀ c ∈ cs, c.files.any foreign = true → c.onRemote = true) :
-    refusesNew foreign cs = false := by
-  cases hcs : refusesNew foreign cs with
-  | false => rfl
-  | true =>
-    obtain ⟨c, hc, hx⟩ := List.any_eq_true.mp hcs
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hx
-    have := h c hc hx.2
-    simp [this] at hx
-
-/-- Counterexample to the old code: an evil merge. -/
-theorem old_misses_evil_merge :
-    refusesOld "miles" (· == "winston.jsonl")
-      [{ author := "miles", writtenBy := "miles", isMerge := true, onRemote := false,
-         files := ["winston.jsonl"] }] = false ∧
-    refusesNew (A := String) (· == "winston.jsonl")
-      [{ author := "miles", writtenBy := "miles", isMerge := true, onRemote := false,
-         files := ["winston.jsonl"] }] = true := by
-  decide
-
-/-- Counterexample to the author filter: a commit written here under another
-author's email passed; S3 refuses it. -/
-theorem author_filter_is_forgeable :
-    refusesAuthor "miles" (· == "winston.jsonl")
-      [{ author := "winston", writtenBy := "miles", isMerge := false, onRemote := false,
-         files := ["winston.jsonl"] }] = false ∧
-    refusesNew (A := String) (· == "winston.jsonl")
-      [{ author := "winston", writtenBy := "miles", isMerge := false, onRemote := false,
-         files := ["winston.jsonl"] }] = true := by
-  decide
-
-/-- `main` over one range: `none` when `git rev-list` (or a `git show`)
-cannot list it. Before S4 an unlistable range was allowed. -/
-def verdictOld (foreign : F → Bool) : Option (List (Commit A F)) → Bool
-  | none => false
-  | some cs => refusesNew foreign cs
-
-def verdict (foreign : F → Bool) : Option (List (Commit A F)) → Bool
-  | none => true
-  | some cs => refusesNew foreign cs
-
-/-- **Decision S4: a range that cannot be listed refuses the push.** -/
-theorem unlistable_range_refuses (foreign : F → Bool) :
-    verdict (A := A) foreign none = true := rfl
-
-theorem old_unlistable_range_allowed (foreign : F → Bool) :
-    verdictOld (A := A) foreign none = false := rfl
-
-end Ownership
-
-/-! ## 5. egress_scan --enforce / egress_runtime_check -/
-namespace Egress
-
-/-- What `scan_module` returns, as far as the verdict sees it. -/
-inductive Scan
-  | error                                   -- manifest unreadable
-  | ok (optedIn : Bool) (undeclared undecorated badKind unparsed : Nat)
-
-def badOld : Scan → Nat
-  | .error => 0                             -- printed, then `continue`
-  | .ok o u d k _ => (if o then u else 0) + d + k
-
-def badNew : Scan → Nat
-  | .error => 1
-  | .ok o u d k p => (if o then u + p else 0) + d + k
-
-def total (bad : Scan → Nat) : List Scan → Nat
-  | [] => 0
-  | m :: ms => bad m + total bad ms
-
-def enforce (bad : Scan → Nat) (ms : List Scan) : Nat :=
-  if total bad ms = 0 then 0 else 1
-
-theorem total_zero (bad : Scan → Nat) :
-    ∀ ms, total bad ms = 0 → ∀ m ∈ ms, bad m = 0 := by
-  intro ms
-  induction ms with
-  | nil => intro _ m hm; simp at hm
-  | cons x xs ih =>
-    intro h m hm
-    simp only [total] at h
-    rcases List.mem_cons.mp hm with rfl | hm
-    · omega
-    · exact ih (by omega) m hm
-
-/-- **Fixed:** `--enforce` exiting 0 means no manifest error and nothing
-unparseable or undeclared in an opted-in module. -/
-theorem enforce_counts_unknowns (ms : List Scan) (h : enforce badNew ms = 0) :
-    ∀ m ∈ ms, m ≠ .error ∧ ∀ u d k p, m = .ok true u d k p → p = 0 ∧ u = 0 := by
-  unfold enforce at h
-  split at h
-  · rename_i hs
-    intro m hm
-    have hz := total_zero badNew ms hs m hm
-    refine ⟨fun he => by simp [he, badNew] at hz, fun u d k p hm' => ?_⟩
-    subst hm'; simp [badNew] at hz; omega
-  · simp at h
-
-theorem old_passes_broken_manifest : enforce badOld [.error] = 0 := by decide
-
-/-- `egress_runtime_check` rows: `some true` ok, `some false` FAIL, `none` n-a.
-Before S5 the exit code was 0 when every row was n-a. -/
-def runtimeExitOld (rows : List (Option Bool)) : Nat :=
-  if rows.any (· == some false) then 1 else 0
-
-theorem old_all_na_exits_zero (n : Nat) : runtimeExitOld (List.replicate n none) = 0 := by
-  induction n with
-  | zero => rfl
-  | succ n ih => simp_all [runtimeExitOld, List.replicate_succ]
-
-/-- Decision S5: 1 on a broken row, else 3 when no row is verified, else 0.
-(`--functional` failing returns 1 first; not modelled.) -/
-def runtimeExit (rows : List (Option Bool)) : Nat :=
-  if rows.any (· == some false) then 1
-  else if rows.any (· == some true) then 0
-  else 3
-
-/-- **Exit 0 means something was verified and nothing is broken.** -/
-theorem runtime_exit_zero_means_something_verified (rows : List (Option Bool))
-    (h : runtimeExit rows = 0) : some true ∈ rows ∧ some false ∉ rows := by
-  unfold runtimeExit at h
-  split at h
-  · simp at h
-  · rename_i hb
-    split at h
-    · rename_i ht
-      obtain ⟨x, hx, hx1⟩ := List.any_eq_true.mp ht
-      refine ⟨by simpa using (show x = some true by simpa using hx1) ▸ hx, ?_⟩
-      intro hf; exact hb (List.any_eq_true.mpr ⟨_, hf, by simp⟩)
-    · simp at h
-
-theorem runtime_all_na_exits_three (n : Nat) : runtimeExit (List.replicate n none) = 3 := by
-  induction n with
-  | zero => rfl
-  | succ n ih => simp_all [runtimeExit, List.replicate_succ]
-
-end Egress
-
-/-! ## 6. hooks.py — the retry budget -/
-namespace Retry
-
-variable {K : Type} [DecidableEq K]
-
-/-- `_hook_retry_schedule` on a counter map. -/
-def step (max : Nat) (cnt : K → Nat) (k : K) : Bool × (K → Nat) :=
-  if max ≤ cnt k then (false, cnt) else (true, fun j => if j = k then cnt k + 1 else cnt j)
-
-def run (max : Nat) (key : K → K) : (K → Nat) → List K → (K → Nat)
-  | cnt, [] => cnt
-  | cnt, t :: ts => run max key (step max cnt (key t)).2 ts
-
-/-- **Fixed (keyed by task):** errors of OTHER tasks never touch this task's
-budget, so its first error retries. -/
-theorem step_other (max : Nat) (cnt : K → Nat) (j k : K) (h : j ≠ k) :
-    (step max cnt j).2 k = cnt k := by
-  simp only [step]; split
-  · rfl
-  · simp [Ne.symm h]
-
-theorem retry_budget_is_per_task (max : Nat) (hmax : 0 < max) (k : K) :
-    ∀ (hist : List K) (cnt : K → Nat), cnt k = 0 → (∀ j ∈ hist, j ≠ k) →
-      (step max (run max id cnt hist) k).1 = true := by
-  intro hist
-  induction hist with
-  | nil =>
-    intro cnt h0 _
-    have hle : ¬ max ≤ cnt k := by omega
-    simp [run, step, hle]
-  | cons j hist ih =>
-    intro cnt h0 hne
-    apply ih
-    · show (step max cnt (id j)).2 k = 0
-      rw [step_other max cnt (id j) k (hne j (by simp))]; exact h0
-    · intro x hx; exact hne x (by simp [hx])
-
-/-- The old code: every task's key is `"default"`. After three transient
-errors of task A, task B's first error is not retried. -/
-theorem old_budget_is_global :
-    (step 3 (run 3 (fun _ => "default") (fun _ => 0) ["A", "A", "A"]) "default").1 = false := by
-  decide
-
-/-- Before S6: `execute_validate_hooks` skipped unknown hook types, so a list
-of only unknown (e.g. misspelt) validators passed. -/
-def validateOld (known : String → Bool) (check : String → Bool) : List String → Bool
-  | [] => true
-  | h :: hs => if known h then (check h && validateOld known check hs) else validateOld known check hs
-
-theorem old_unknown_validators_pass (known check : String → Bool) (hs : List String)
-    (h : ∀ x ∈ hs, known x = false) : validateOld known check hs = true := by
-  induction hs with
-  | nil => rfl
-  | cons x xs ih => simp [validateOld, h x (by simp), ih (fun y hy => h y (by simp [hy]))]
-
-/-- Decision S6: an unknown hook type fails validation. -/
-def validate (known : String → Bool) (check : String → Bool) : List String → Bool
-  | [] => true
-  | h :: hs => known h && check h && validate known check hs
-
-/-- **Validation passes only when every hook is known and its check passed.** -/
-theorem validate_passes_only_known (known check : String → Bool) :
-    ∀ hs, validate known check hs = true → ∀ x ∈ hs, known x = true ∧ check x = true := by
-  intro hs
-  induction hs with
-  | nil => intro _ x hx; simp at hx
-  | cons y ys ih =>
-    intro h x hx
-    simp only [validate, Bool.and_eq_true] at h
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact ⟨h.1.1, h.1.2⟩
-    · exact ih h.2 x hx
-
-end Retry
-
 /-! ## 7. pre_push_scan — exit contract 0 clean / 1 violation / 2 scanner error -/
 namespace PrePush
 
@@ -1304,5 +1055,32 @@ theorem sizes (dirty : List P) (produced : Option (List P)) :
         omega
 
 end CommitGate
+
+/-! ## V3 hook composition: containment, unified ABAC, legacy effects
+`tool_policy.evaluate_hook` evaluates in order; an exception is a refusal.
+The result of each checker is abstracted, not its parser or external I/O.
+-/
+namespace HookV3
+inductive Check | pass | deny | error
+  deriving DecidableEq
+
+def allows : List Check → Bool
+  | [] => true
+  | .pass :: rest => allows rest
+  | .deny :: _ => false
+  | .error :: _ => false
+
+theorem all_checks_required (checks : List Check) :
+    allows checks = true ↔ ∀ c ∈ checks, c = .pass := by
+  induction checks with
+  | nil => simp [allows]
+  | cons c cs ih => cases c <;> simp [allows, ih]
+
+theorem exception_refuses (rest : List Check) : allows (.error :: rest) = false := rfl
+
+theorem denial_refuses (rest : List Check) : allows (.deny :: rest) = false := rfl
+
+theorem all_pass_reachable : allows [.pass, .pass, .pass] = true := rfl
+end HookV3
 
 end DatacoreSpec.Guards

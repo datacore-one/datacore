@@ -17,9 +17,10 @@ Open an issue at [github.com/datacore-one/datacore/issues](https://github.com/da
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
 3. Make your changes
 4. Ensure no personal data is included (see Privacy Policy below)
-5. Commit your changes (`git commit -m 'Add amazing feature'`)
-6. Push to the branch (`git push origin feature/amazing-feature`)
-7. Open a Pull Request
+5. Run the local verification checks (see Verification below)
+6. Commit explicit paths (`git add <files>`, never blind `git add -A`)
+7. Push to the branch (`git push origin feature/amazing-feature`)
+8. Open a Pull Request
 
 ### Agent-Authored Contributions
 
@@ -29,39 +30,50 @@ opened. What makes an agent-authored PR easy to land:
 
 1. Say so. Name the agent and the tool in the PR body, and the issue it answers.
 2. One concern per PR, on a branch cut from current `main`.
-3. Run the checks before opening it: `python3 .datacore/lib/validate_module.py <module>`
-   for module changes, `python3 .datacore/lib/validate_org_dates.py --fix` for anything
-   carrying org timestamps, and the pre-commit hooks (see Git Hooks below).
+3. Run the checks before opening it:
+   - `pytest -c .datacore/pytest.ini .datacore/lib/tests` for core library and spec changes
+   - `python3 .datacore/lib/context_merge.py validate` for `.base.md` context changes
+   - `python3 .datacore/lib/date_utils.py validate <file>` for files carrying date + day-of-week stamps
+   - The git hooks (see Git Hooks below)
 4. CI does not run on a fork's first PR until a maintainer approves it. That is
    GitHub's default for new contributors, not a judgement.
 5. When two PRs answer the same issue, the fuller one lands and the other is
    closed with thanks.
+
+### Developing `datacore-core`
+
+Datacore v3.0 packages `.datacore/lib` as `datacore-core` (Python 3.11+, MIT):
+
+```bash
+pip install -e ".[org,dev]"
+pytest -c .datacore/pytest.ini .datacore/lib/tests
+```
+
+Always run core tests with `-c .datacore/pytest.ini` so `.datacore/conftest.py` isolates `DATACORE_STATE` to a temporary directory and never touches `~/.datacore/state`.
 
 ### Develop Modules
 
 Create specialized modules for specific domains:
 
 **Small improvements to existing modules:**
-1. Fork the module repo
-2. Make improvements
-3. Submit PR
+1. Fork the module repo under `datacore-one/datacore-<module>`
+2. Make improvements and run the module's own `tests/` suite
+3. Submit a PR to the module repo
 
 **Register a new module:**
-1. Create module structure (see `.datacore/CATALOG.md`)
-2. Use the `module-registrar` agent: `:AI:module:register:`
-3. Agent creates DIP (for significant changes), repo, and PR
+1. Create module structure (see [`.datacore/CATALOG.md`](.datacore/CATALOG.md))
+2. Include `module.yaml`, docs, and tests; never commit user data inside a module
+3. Open a PR adding the module entry to `.datacore/CATALOG.md`
 
-See [DIP-0001](.datacore/dips/DIP-0001-contribution-model.md) for the full contribution model.
+See [DIP-0001](https://github.com/datacore-one/datacore-dips/blob/main/DIP-0001-contribution-model.md) for the full contribution model.
 
 ### Significant Changes (DIP Process)
 
-For major changes, submit a Datacore Improvement Proposal:
-1. Copy `.datacore/dips/DIP-0000-template.md`
+For major architectural changes, submit a Datacore Improvement Proposal in [datacore-one/datacore-dips](https://github.com/datacore-one/datacore-dips):
+1. Copy `DIP-0000-template.md`
 2. Fill in all sections
-3. Submit PR with status: Draft
+3. Submit a PR with `Status: Draft`
 4. Iterate based on feedback
-
-See [.datacore/dips/](.datacore/dips/) for existing proposals.
 
 ## Privacy Policy
 
@@ -69,11 +81,11 @@ See [.datacore/dips/](.datacore/dips/) for existing proposals.
 
 Before submitting:
 - [ ] No personal identifiers (names, emails, usernames)
-- [ ] No task/project details
-- [ ] No file paths with personal folders
+- [ ] No task/project details or private space paths
+- [ ] No credentials, API keys, or local hostnames
 - [ ] Templates use generic examples
 
-See `.datacore/specs/privacy-policy.md` for full guidelines.
+See [`.datacore/specs/privacy-policy.md`](.datacore/specs/privacy-policy.md) for full guidelines.
 
 ## Git Hooks (DIP-0002)
 
@@ -89,7 +101,7 @@ ln -sf ../../.datacore/hooks/pre-push .git/hooks/pre-push
 - **pre-commit**: Validates staged `.base.md` files for PII (emails, phone numbers, API keys, dollar amounts). Blocks commit if found.
 - **pre-push**: Same validation on all `.base.md` files in the push range. Safety net for commits made with `--no-verify` or in other environments. Also runs `git-lfs pre-push`.
 
-The hooks call `context_merge.py validate` under the hood. If you need to bypass validation temporarily (e.g., for a test), use `--no-verify` — but never push unvalidated `.base.md` files.
+The hooks call `python3 .datacore/lib/context_merge.py validate` under the hood. Never push unvalidated `.base.md` files.
 
 ## Layered Context (DIP-0002)
 
@@ -106,7 +118,7 @@ Context files use four privacy layers:
 
 ## Dynamic Space Discovery
 
-Never hardcode space names like `0-personal` or `1-teamspace`. Use the filesystem discovery pattern:
+Never hardcode space names like `0-personal` or `1-teamspace`. Use the canonical space discovery helper in `.datacore/lib/spaces.py` or the filesystem discovery pattern:
 
 ```python
 spaces = [p for p in data_dir.iterdir()
@@ -116,8 +128,8 @@ spaces = [p for p in data_dir.iterdir()
 ## Code Style
 
 - Markdown files: Clear headings, consistent formatting
-- Python: PEP 8 style (internal scripts are Python, not TypeScript)
-- Agent/command definitions: Follow existing patterns
+- Python: Python 3.11+, PEP 8 style, small composable modules (Functional Core / Imperative Shell)
+- Agent/command definitions: Follow existing patterns in `.datacore/agents/` and `.datacore/commands/`
 - Tags: Registered in `.datacore/tags.yaml` before use
 
 ## Contributor Recognition
@@ -140,11 +152,9 @@ We recognize contributions through a tiered badge system. Badges are awarded bas
 |-------------|------|-----------------------|
 | <!-- Add contributors here --> | | |
 
-A full points-based reward system with leaderboards and bounties is planned. See the [contribution pipeline design](docs/plans/2026-03-03-contribution-pipeline-design.md) for details.
-
 ## Questions?
 
-Open a discussion or issue on GitHub.
+Open a discussion or issue at [github.com/datacore-one/datacore/issues](https://github.com/datacore-one/datacore/issues).
 
 ---
 

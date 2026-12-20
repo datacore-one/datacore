@@ -791,7 +791,7 @@ jobs:
   - name: box-restore-check
     machine: box
     schedule: "10 3 * * 0"
-    cmd: "~/Data/.datacore/lib/cos_restore_check.sh >> ~/.datacore/cos/restore-check.log 2>&1"
+    cmd: "~/Data/.datacore/modules/chief-of-staff/lib/cos_restore_check.sh >> ~/.datacore/cos/restore-check.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/restore-check.log"
@@ -1188,7 +1188,7 @@ jobs:
   - name: nightshift-review-verdicts
     machine: nightshift
     schedule: "systemd nightshift-review-verdicts.timer, daily 02:40 UTC"
-    cmd: "python3 ~/Data/.datacore/modules/dev/lib/review_verdicts.py --data-dir ~/Data"
+    cmd: "python3 ~/Data/.datacore/modules/github/lib/review_verdicts.py --data-dir ~/Data"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/review-verdicts.txt"
@@ -1464,23 +1464,19 @@ jobs:
 #                            success marker (ExecStartPost) and check that.
 #                            Blocked on bringing the root-owned unit under
 #                            version control; it is untracked today.
-  # The checklist itself must be contracted, or it becomes one more thing that
-  # silently stops running — which is how every failure found on 2026-08-13
-  # survived for hours or days. Freshness catches "the job died"; the regex
-  # catches "the job ran and found problems". Two different failures, one
-  # artifact, and silent absence is the case that hid everything.
-  - name: bridge-v2-verify
+  # Ledger health replaces the ledger portion of the retired v2 checklist.
+  # Other retained checks have explicit owner diagnostic contracts below.
+  - name: box-ledger-health
     machine: box
-    # A checklist over the whole fleet: its failures belong to other jobs and
-    # hosts. 45 failed runs and 1 success up to 2026-11-03.
+    # Current ledger integrity: all applicable spaces, including unreadable ones.
     repair: host
     schedule: "0 6,18 * * *"
-    cmd: "~/Data/.datacore/lib/v2_verify_run.sh"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/ledger-health.log -- python3 ~/Data/.datacore/lib/ledger_health.py --root ~/Data --report"
     on_fail: telegram
     artifacts:
-      - path: "~/.datacore/state/v2-verify.log"
-        check: regex
-        arg: '\b0 FAIL'
+      - path: "~/.datacore/state/ledger-health.log"
+        check: last_line_regex
+        arg: '^OK [1-9][0-9]* space\(s\) verified$'
         max_age_hours: 26
 
   # box-weekly-plan (cos_weekly_plan.sh, Sunday 07:00) was retired 2026-09-30 by the
@@ -1701,7 +1697,7 @@ jobs:
     every: day
     after: "05:00"
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick once its window opens (every day, not before its after hour)"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/review-board.log -- python3 ~/Data/.datacore/modules/dev/lib/review_board.py"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/review-board.log -- python3 ~/Data/.datacore/modules/gtd/lib/review_board.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/review-board.log"
@@ -2172,7 +2168,7 @@ jobs:
   - name: box-peer-checker-watch
     machine: box
     schedule: "45 7 * * *"
-    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine box --out ~/.datacore/state/peer-checker-watch.json"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine box --job-health --out ~/.datacore/state/peer-checker-watch.json"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/peer-checker-watch.json"
@@ -2183,12 +2179,72 @@ jobs:
   - name: nightshift-peer-checker-watch
     machine: nightshift
     schedule: "50 7 * * *"
-    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine nightshift --out ~/.datacore/state/peer-checker-watch.json"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine nightshift --job-health --out ~/.datacore/state/peer-checker-watch.json"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/peer-checker-watch.json"
         check: regex
         arg: '"ok": true'
         max_age_hours: 26
+
+  # Current owner diagnostics replacing the retired v2 checklist. Atomic
+  # artifacts plus explicit final verdicts preserve missing/unknown as red.
+  - name: box-install-monitor
+    machine: box
+    schedule: "10 5 * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/install-monitor.log -- python3 ~/Data/.datacore/modules/dev/lib/install_doctor.py --root ~/Data --monitor"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/install-monitor.log"
+        check: last_line_regex
+        arg: '^OK [1-9][0-9]* installation checks$'
+        max_age_hours: 26
+
+  - name: box-egress-source-monitor
+    machine: box
+    schedule: "20 5 * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/egress-source.log -- python3 ~/Data/.datacore/modules/dev/lib/egress_scan.py --enforce --require-coverage"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/egress-source.log"
+        check: last_line_regex
+        arg: '^OK [1-9][0-9]* egress writes checked$'
+        max_age_hours: 26
+
+  - name: box-egress-runtime-monitor
+    machine: box
+    schedule: "30 5 * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/egress-runtime.log -- python3 ~/Data/.datacore/modules/dev/lib/egress_runtime_check.py --functional"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/egress-runtime.log"
+        check: last_line_regex
+        arg: '^OK [1-9][0-9]* egress functions verified$'
+        max_age_hours: 26
+
+  - name: box-roadmap-monitor
+    machine: box
+    schedule: "40 5 * * *"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/roadmap-monitor.log -- python3 ~/Data/.datacore/modules/roadmap/lib/roadmap_validate.py --all ~/Data"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/roadmap-monitor.log"
+        check: last_line_regex
+        arg: '^OK [1-9][0-9]* roadmaps$'
+        max_age_hours: 26
+
+  - name: mac-lens-store-monitor
+    scope: local
+    why_local: "measures the local Lens SQLite store on this workstation without opening or mutating it"
+    machine: mac
+    trigger: join
+    schedule: "on join: visitor_join.py runs it after every converged join"
+    cmd: "cd ~/Data/.datacore/modules/lens && ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/lens-store.log -- python3 -m lib.cli store-health"
+    on_fail: telegram
+    artifacts:
+      - path: "~/.datacore/state/lens-store.log"
+        check: last_line_regex
+        arg: '^OK lens store: [0-9]+ bytes, ceiling 2000000000$'
+        max_age_hours: 48
 
 unverified_jobs_see_comment_above: true

@@ -14,6 +14,9 @@ LIB = Path(__file__).resolve().parents[1]
 if str(LIB) not in sys.path:
     sys.path.insert(0, str(LIB))
 
+# The repair workflow and its shared integration fixture belong to chief-of-staff.
+sys.path.append(str(LIB.parent / "modules/chief-of-staff/tests"))
+
 # ONE UMASK FOR EVERY RUN. A host whose login umask is 002 (each user in a
 # private group) creates the sandbox homes these tests build as group-writable,
 # and the private-state check then refuses them ("private state ancestor

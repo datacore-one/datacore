@@ -387,7 +387,8 @@ def test_poc_obeys_anti_monolith_gate_and_sub_millisecond_speed() -> None:
                 assert span <= 50, f"{py.name}:{node.name} span={span} > 50"
                 cc = _strict_mccabe(node)
                 assert cc <= 10, f"{py.name}:{node.name} mccabe={cc} > 10"
-    assert total_loc <= 500, f"Total non-test code LOC={total_loc} > 500"
+    # Owner-approved unknown-target refusal adds 11 lines to the 499-line PoC.
+    assert total_loc <= 510, f"Total non-test code LOC={total_loc} > 510"
 
     # Benchmark: 1,000 evaluations must complete well under 0.5s (< 0.5ms/eval)
     rules = _sample_rules()

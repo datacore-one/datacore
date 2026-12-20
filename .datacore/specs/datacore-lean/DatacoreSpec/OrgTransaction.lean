@@ -30,7 +30,7 @@ that edits a file inside that window is overwritten. `file_lock` only
 serializes cooperative writers. How long `serialized` waits for the lock
 (`timeout=`, decision Q12) is also left out: a timeout raises before
 `recover` or any micro-step runs, so it adds no reachable state. The lock's
-exclusion itself is modelled in `Dates.HookLock`.
+exclusion is assumed here; historical Dates.HookLock is in historical/v2.
 -/
 
 namespace DatacoreSpec.OrgTransaction

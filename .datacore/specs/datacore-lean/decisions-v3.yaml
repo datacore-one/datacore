@@ -1,0 +1,152 @@
+slug: datacore-v3-formal-audit
+title: Datacore v3 formal verification decisions
+eyebrow: Datacore · formal verification · 2026-12-20
+lede: All five owner decisions are applied locally and reviewed. Test evidence and limitations are in
+  the implementation report. No commit, push or deployment.
+sources:
+- .datacore/specs/datacore-lean/findings/v3-reconciliation.md
+- .datacore/specs/datacore-lean/findings/v3-gitsync.md
+- .datacore/specs/datacore-lean/findings/v3-policy-algos.md
+- 2-datacore/1-tracks/dev/reports/2026-12-20-v3-formal-decisions-implementation-report.md
+sections:
+- key: proofs
+  prefix: P
+  label: Proof coverage
+  rows:
+  - area: Legacy proof retirement
+    owner_decision: archive
+    owner_note: 'APPLIED: separate byte-preserved historical build; default imports and active coverage
+      exclude retired proofs. Explicit projector compatibility build retained for unchanged promise eval.'
+    title: Separate v2 historical proofs from the active v3 verification gate?
+    context: 'Six manifest entries have covers: []; LedgerPolicy, LedgerSeal and six LedgerSpec models
+      compile without live coverage. Mixed models also retain sections about deleted code. Old knowledge/guard
+      replay suites reference deleted or relocated code. Retaining them in the headline count overstates
+      current assurance.'
+    ref: 2-datacore/1-tracks/dev/reports/2026-12-20-formal-verification-baseline-report.md
+    suggested: archive
+    options:
+    - value: archive
+      label: Archive with a separate historical build
+      consequence: Preserve v2 sources, toolchain and evidence under a versioned historical project; remove
+        retired imports and empty entries from the active v3 manifest after approval. Keep reusable live
+        sections.
+    - value: label
+      label: Keep them in the default build
+      consequence: Retain existing build targets but prominently separate historical counts and coverage.
+        Extra build work and misleading counts need continuing maintenance.
+    - value: retire
+      label: Retire from the build; preserve source history
+      consequence: Remove legacy models from active imports and manifest after approval while preserving
+        repository history and the audit record. Historical reproducibility requires checking out the
+        older revision.
+    implementation_status: applied
+- key: sync
+  prefix: S
+  label: Sync safety
+  rows:
+  - area: Inbox merge
+    owner_decision: contract
+    owner_note: 'APPLIED: both production callers validate unique local IDs using the existing inbox splitter.
+      Low-level merge behavior retained.'
+    title: What should semantic inbox merge do with duplicate task IDs?
+    context: 'Replayed counterexample: base task removed upstream, unchanged original plus a differently
+      worded duplicate ID locally. The duplicate is appended as new, restoring the processed ID. The no-resurrection
+      theorem holds under unique local IDs.'
+    ref: .datacore/specs/datacore-lean/findings/v3-gitsync.md
+    suggested: refuse
+    options:
+    - value: refuse
+      label: Refuse duplicates and preserve both copies
+      consequence: Detect duplicate IDs before merging and hold for reconciliation; keep all bytes and
+        report the IDs.
+    - value: contract
+      label: Require unique IDs as a documented precondition
+      consequence: Keep behavior and narrow the guarantee. Callers must validate uniqueness before invoking
+        merge; unchecked callers remain exposed.
+    implementation_status: applied
+  - area: Concurrent inbox writers
+    owner_decision: leave
+    owner_note: 'APPLIED AS NO CHANGE: old-inode retirement behavior retained, with counterexample and
+      evidence limits saved for future reference.'
+    title: How should sync retire old inbox inodes while writers may still append?
+    context: 'Deterministic replay: a writer appends through an old open file descriptor after the final
+      carry-over scan but before the aside directory is removed. Sync reports success while the late entry
+      is missing from the live inbox and retained history.'
+    ref: .datacore/specs/datacore-lean/findings/v3-gitsync.md
+    suggested: coordinate
+    options:
+    - value: leave
+      label: Leave behavior unchanged; retain the finding
+      consequence: Owner selected this in chat. Preserve the reproduction and evidence limits for future
+        investigation; no coordination, retention or quiescence change. Revisit on matching incident evidence
+        or demonstrated writer overlap.
+    - value: coordinate
+      label: Coordinate writers and retain old files until safe
+      consequence: Introduce a stable writer/sync protocol and explicit retirement acknowledgement, preserving
+        aside files until every writer is known to have switched. Requires changes across writer call
+        sites.
+    - value: retain
+      label: Retain aside files for explicit reconciliation
+      consequence: Stop automatic retirement of aside files, report pending reconciliation and preserve
+        late writes. Requires bounded retention/cleanup rules approved separately.
+    - value: quiescence
+      label: Require writers to be stopped during adoption
+      consequence: State and enforce a quiescence precondition. Adoption refuses while writer safety cannot
+        be established; agents do not stop live services without authorization.
+    implementation_status: applied
+- key: policy
+  prefix: A
+  label: Policy parser boundary
+  rows:
+  - area: Dynamic network targets
+    owner_decision: deny
+    owner_note: 'APPLIED: unresolved targets of recognized network commands are denied under applicable
+      restricted-host rules; existing scopes and precedence retained.'
+    title: How should restricted-host rules handle unresolved shell variables?
+    context: A fake ssh executable observed blocked.invalid for an env-wrapped shell command while the
+      pure policy parser extracted no host and a broad ALLOW rule won. This demonstrates an engine gap
+      under that policy, not an installed whole-hook bypass.
+    ref: .datacore/specs/datacore-lean/findings/v3-policy-algos.md
+    suggested: deny
+    options:
+    - value: deny
+      label: Refuse unresolved network targets
+      consequence: When host restrictions apply, treat unresolved network operands as unknown and deny.
+        May reject valid dynamic commands; narrower literal commands remain usable.
+    - value: resolve
+      label: Support a bounded expansion analysis
+      consequence: Specify supported shell constructs, propagate possible environment bindings, and deny
+        unsupported or ambiguous network targets. Requires new parser models and correspondence tests.
+    - value: literal
+      label: Declare literal-only engine coverage
+      consequence: Keep behavior and explicitly rely on a separately verified outer guard for dynamic
+        targets. The engine alone provides no restricted-host guarantee for these commands.
+    implementation_status: applied
+- key: recurrence
+  prefix: R
+  label: Concurrent recurrence
+  rows:
+  - area: Recurrence concurrency
+    owner_decision: serialize
+    owner_note: 'APPLIED: existing local ledger lock spans completion and successor admission; no new
+      lease system. Cross-host idempotence and crash atomicity remain excluded.'
+    title: How should task completion and recurrence admission coordinate concurrent writers?
+    context: The sequential recurrence fix refuses a close whose resulting state did not change. A second
+      writer can legitimately close the task between the first writer's rejected event and its state read;
+      both calls then create a successor. A disposable live-code interleaving reproduces two successors.
+    ref: .datacore/specs/datacore-lean/findings/v3-independent-review.md
+    suggested: serialize
+    options:
+    - value: serialize
+      label: Serialize local close and successor admission
+      consequence: Use the shared ledger lock across the full local operation, preserving existing key
+        checks; explicitly retain multi-host reconciliation as a separate obligation.
+    - value: idempotent
+      label: Define an idempotent recurrence identity
+      consequence: Design and verify a stable successor identity and duplicate reconciliation across writers
+        and hosts. This changes persistent recurrence semantics and needs a dedicated migration plan.
+    - value: precondition
+      label: Enforce one recurrence closer
+      consequence: Require a single authorized recurrence closer and refuse concurrent admission. The
+        current general multi-writer API no longer promises exactly one successor.
+    implementation_status: applied

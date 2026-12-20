@@ -1,6 +1,15 @@
 /-!
 # Credentials — the broker (`creds.py get/doctor`), precedence, routing floor
 
+V3 reconciliation (main 7ba586cf): the CLI files are facades. Verification
+lives in `cred_broker/verify.py`, resolution in `resolve.py`, parsers in
+`env_stores.py`, and get/doctor/cache/locks in `manager_ops.py`. The original
+`getNew` and `doctorNew` are uncached verifier calls, NOT complete commands.
+`serve` is the verdict branch; `serveV3` below includes the cache shortcut.
+The facade always supplies the OAuth resolver assumed by `verify`.
+No proof here establishes provider freshness, hash collision resistance,
+network correctness or filesystem race freedom.
+
 Models, branch for branch:
 
 * `credential_access.verify_value` and `_entry_verifier` (verifier selection),
@@ -717,5 +726,43 @@ theorem pick_old_unknown_constraint_open :
     pickOld levels isCls .high none (some .confidential) = some .high ∧
     pickNew levels isCls .high none (some .confidential) = none := by
   decide
+
+/-! ## V3 broker cache shortcut — `cred_broker.manager_ops.run_get`
+
+Cache observations are integers here; Python uses finite wall-clock seconds.
+`binding` means matching id, variable and value digest. Hash equality is an
+input observation, not a cryptographic theorem. Malformed timestamps and
+non-mapping cache rows are represented by `none`.
+-/
+def cacheHitV3 (ttl now : Int) (nonempty binding : Bool) (stamp : Option Int) : Bool :=
+  if ttl ≤ 0 ∨ !nonempty ∨ !binding then false else
+  match stamp with
+  | none => false
+  | some t => decide (0 ≤ now - t ∧ now - t < ttl)
+
+def serveV3 (strict noVerify cacheHit : Bool) (freshVerdict : Verdict) : Outcome :=
+  if noVerify || cacheHit then ⟨true, 0, .silent⟩
+  else serve strict false freshVerdict
+
+theorem v3_cache_rejects_future (ttl now t : Int) (h : now < t) :
+    cacheHitV3 ttl now true true (some t) = false := by
+  simp [cacheHitV3]; omega
+
+theorem v3_cache_rejects_expired (ttl now t : Int) (h : ttl ≤ now - t) :
+    cacheHitV3 ttl now true true (some t) = false := by
+  simp [cacheHitV3]; omega
+
+theorem v3_cache_binds_value (ttl now : Int) (s : Option Int) :
+    cacheHitV3 ttl now true false s = false := by simp [cacheHitV3]
+
+theorem v3_strict_uncached_refuses (v : Verdict) (h : v ≠ .ok) :
+    (serveV3 true false false v).served = false := by
+  cases v <;> simp_all [serveV3, serve]
+
+/-- Reachability and counterexample to an unconditional fresh-probe claim.
+The fresh result is never queried on this branch, even under strict mode. -/
+theorem v3_cache_can_serve_without_fresh_probe :
+    cacheHitV3 10 100 true true (some 99) = true ∧
+    serveV3 true false true .fail = ⟨true, 0, .silent⟩ := by decide
 
 end DatacoreSpec.Credentials

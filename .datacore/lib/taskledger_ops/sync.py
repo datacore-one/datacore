@@ -89,27 +89,33 @@ def _verified_result_commits(repo) -> set[str]:
     return ok
 
 
-def _commit_touched_files(repo, commit_sha: str) -> list[str]:
-    touched = _tl()._out(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha) or ""
-    return touched.splitlines()
+def _commit_touched_files(repo, commit_sha: str) -> list[str] | None:
+    touched = _tl()._out(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha)
+    return None if touched is None else touched.splitlines()
 
 
-def _unverified_commits(repo) -> list[str]:
+def _unverified_commits(repo) -> list[str] | None:
     tl = _tl()
     verified = tl._verified_result_commits(repo)
-    raw = tl._out(repo, "rev-list", "origin/main..HEAD") or ""
-    return [s for s in raw.splitlines() if s and s not in verified]
+    raw = tl._out(repo, "rev-list", "origin/main..HEAD")
+    return None if raw is None else [s for s in raw.splitlines() if s and s not in verified]
 
 
-def _unpushed_non_artifact_files(repo, diff: str) -> list[str]:
+def _unpushed_non_artifact_files(repo, diff: str) -> list[str] | None:
     """Return unpushed paths outside ledger/log touched by commits other than verified runner artifact commits."""
     tl = _tl()
     other_set = {p for p in diff.splitlines() if p and not tl._outside_main_ok(p)}
     if not other_set:
         return []
+    commits = tl._unverified_commits(repo)
+    if commits is None:
+        return None
     bad: dict[str, None] = {}
-    for commit_sha in tl._unverified_commits(repo):
-        for path in tl._commit_touched_files(repo, commit_sha):
+    for commit_sha in commits:
+        touched = tl._commit_touched_files(repo, commit_sha)
+        if touched is None:
+            return None
+        for path in touched:
             if path in other_set:
                 bad[path] = None
     return list(bad)
@@ -134,6 +140,8 @@ def safe_to_sync(repo, online=True):
     if diff is None:  # unknown is not empty: nothing is pushed
         return "cannot tell what is unpushed: the comparison with origin/main failed"
     bad = tl._unpushed_non_artifact_files(repo, diff)
+    if bad is None:
+        return "cannot tell what is unpushed: commit or changed-path inspection failed"
     return "unpushed work outside the ledger: " + ", ".join(bad[:5]) if bad else ""
 
 

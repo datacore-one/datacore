@@ -587,12 +587,15 @@ class Ledger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def add(self, title, state="TODO", **fields):
-        key = fields.get("key")
         self._prepare_write()
         with _locked(self.repo / DIR):
-            if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
-                raise ValueError(f"a task with key {key} is open or was cancelled")
-            return self._append_unlocked("create", None, {"title": title, "state": state, **dates(fields)})["task"]
+            return self._add_unlocked(title, state, **fields)
+
+    def _add_unlocked(self, title, state="TODO", **fields):
+        key = fields.get("key")
+        if key and any(t.get("key") == key and t["state"] != "DONE" for t in state_of(self.repo)[0].values()):
+            raise ValueError(f"a task with key {key} is open or was cancelled")
+        return self._append_unlocked("create", None, {"title": title, "state": state, **dates(fields)})["task"]
 
     def ensure(self, title, key, state="TODO", **fields):
         """(id, added): the task under `key`, added only when none is open or was cancelled. Repairs, cadences
@@ -605,16 +608,26 @@ class Ledger:
             return self._append_unlocked("create", None, {"title": title, "state": state, "key": key, **dates(fields)})["task"], True
 
     def set(self, task, **fields):
-        before = state_of(self.repo)[0].get(task) if fields.get("state") in CLOSING else None
+        """Serialize local close and recurrence admission; each append stays durable separately."""
+        self._prepare_write()
         fields = dates(fields)
-        event = self.append("set", task, fields)
-        rule = before and {**before, **fields}.get("repeat")
+        with _locked(self.repo / DIR):
+            before = state_of(self.repo)[0].get(task) if fields.get("state") in CLOSING else None
+            event = self._append_unlocked("set", task, fields)
+            if before:
+                self._repeat_unlocked(task, before, fields)
+            return event
+
+    def _repeat_unlocked(self, task, before, fields):
+        rule = {**before, **fields}.get("repeat")
         if rule and before["state"] not in CLOSING and before.get("scheduled"):
+            after = state_of(self.repo)[0].get(task)
+            if not after or after["state"] != fields.get("state"):
+                return  # a refused close cannot create its next occurrence
             keep = {k: v for k, v in {**before, **fields}.items()  # a run's bookkeeping stays with this occurrence
                     if k not in FIXED | RUN | {"state", "title", "scheduled"} and v is not None}
-            self.add(before["title"], scheduled=next_date(before["scheduled"], rule, self.now()[:10]),
-                     **{**keep, "series": before.get("series") or task, "previous": task})
-        return event
+            self._add_unlocked(before["title"], scheduled=next_date(before["scheduled"], rule, self.now()[:10]),
+                               **{**keep, "series": before.get("series") or task, "previous": task})
 
     def claim(self, task):
         return self.append("claim", task, {})

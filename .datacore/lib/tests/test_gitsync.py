@@ -1014,6 +1014,21 @@ def test_R4_inbox_entries_a_duplicate_id_side_still_never_resurrects(tmp_path):
     assert merged is not None and ":ID: b1" not in merged
 
 
+def test_inbox_contract_invalid_ids_keep_local_copy_and_report_remote_history(tmp_path):
+    origin, local = make_origin(tmp_path, files={"org/inbox.org": INBOX_BASE})
+    push_change(origin, tmp_path, "org/inbox.org", INBOX_BASE.split("** TODO B")[0])
+    remote_ref = git(origin, "rev-parse", "--short", "main")
+    duplicate = INBOX_BASE + "** TODO B again\n:PROPERTIES:\n:ID: b1\n:END:\n"
+    write(local, "org/inbox.org", duplicate)
+    reviews = []
+    result = sync.sync_repo(local, SPACE, file_task=lambda *args: reviews.append(args))
+    assert result["state"] == "synced", result
+    assert (local / "org/inbox.org").read_text() == duplicate
+    assert len(reviews) == 1
+    assert "duplicate inbox IDs" in reviews[0][1] and remote_ref in reviews[0][1]
+    assert git(origin, "show", f"{remote_ref}:org/inbox.org") + "\n" == INBOX_BASE.split("** TODO B")[0]
+
+
 def test_R5_the_deletion_hold_names_the_command_that_clears_it_and_alerts(tmp_path, monkeypatch):
     sent = alerts_to(tmp_path, monkeypatch)
     files = {f"notes/n{i}.md": f"{i}\n" for i in range(12)}

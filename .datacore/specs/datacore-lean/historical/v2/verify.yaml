@@ -1,0 +1,43 @@
+# Which source files each Lean model describes. Read by formal_check.py
+# (vendored from the dev module's /verify): when a covered file changes and its
+# model does not, the model may describe code that no longer exists.
+# Paths: `model` relative to this directory, `covers` relative to the repo root.
+# The nightshift module is its own repository, so only its files that live in
+# this repository are listed; its lifecycle model is checked in that repo.
+# Models of the old ledger (deleted 2026-12-06) still build but cover no code:
+# LedgerSpec/Hlc.lean, LedgerSpec/Item.lean, LedgerSpec/Converge.lean, LedgerSpec/Chain.lean, LedgerSpec/Author.lean, LedgerSpec/HubFinality.lean, DatacoreSpec/LedgerPolicy.lean, DatacoreSpec/LedgerSeal.lean.
+# Legacy ledger_transport.py and git_fleet_sync.py deleted in v3.0.0 Step-13 (2026-12-19); replaced by gitsync.py.
+libraries: [LedgerSpec, DatacoreSpec]
+allowed_axioms: [propext, Classical.choice, Quot.sound]
+models:
+  - model: DatacoreSpec/GtdState.lean
+    covers: []
+  - model: DatacoreSpec/OrgTransaction.lean
+    covers: [.datacore/lib/org_transaction.py]
+  - model: DatacoreSpec/OrgTools.lean
+    covers: [.datacore/lib/org_union_merge.py]
+  - model: DatacoreSpec/Dates.lean
+    covers: [.datacore/lib/date_utils.py]
+  - model: DatacoreSpec/NightshiftGates.lean
+    covers: [.datacore/lib/jobs/awake.py, .datacore/lib/delegation_requirements.py]
+  - model: DatacoreSpec/NightshiftLifecycle.lean
+    covers: []
+  - model: DatacoreSpec/Projector.lean
+    covers: [.datacore/lib/ledger_project_org.py]
+  - model: DatacoreSpec/Credentials.lean
+    covers: [.datacore/lib/creds.py, .datacore/lib/credential_access.py, .datacore/lib/env_utils.py, .datacore/lib/config_plane.py, .datacore/lib/model_routing.py]
+  - model: DatacoreSpec/Guards.lean
+    covers: [.datacore/lib/hooks/restricted_hosts_guard.py, .datacore/lib/hooks/injection_integrity_guard.py, .datacore/lib/tool_policy.py, .datacore/lib/pre_push_scan.py, .datacore/lib/commit_gate.py]
+  - model: DatacoreSpec/Publication.lean
+    covers: []
+  - model: DatacoreSpec/GitFleet.lean
+    covers: [.datacore/lib/actor_identity.py]
+  - model: DatacoreSpec/Reconcile.lean
+    covers: []
+  - model: DatacoreSpec/Detectors.lean
+    covers: []
+  - model: DatacoreSpec/Knowledge.lean
+    covers: [.datacore/lib/context_merge.py]
+  - model: DatacoreSpec/Research.lean
+    # Research module extracted to standalone datacore-one/datacore-research in v3.0 PR #576.
+    covers: []
