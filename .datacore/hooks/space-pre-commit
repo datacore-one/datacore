@@ -171,7 +171,7 @@ if [ -s "$bigfile" ]; then
   cat "$bigfile"
   printf "\nMove each into this space's media/ folder (outside git, backed up to the storage host);\n"
   printf "a symlink stays in its place. Then stage the symlink:\n"
-  printf "  python3 ~/Data/.datacore/lib/media_store.py move <path> && git add <path>\n"
+  printf "  python3 ~/Data/.datacore/modules/research/lib/media_store.py move <path> && git add <path>\n"
   fail=1
 fi
 if [ -s "$tagfile" ]; then
@@ -179,8 +179,8 @@ if [ -s "$tagfile" ]; then
   cat "$tagfile"
   printf "\nOrg tags allow only [a-zA-Z0-9_@#%%] — a hyphen silently voids every tag\n"
   printf "on the heading. Repair with:\n"
-  printf "  python3 .datacore/lib/org_tag_normalize.py --dry-run\n"
-  printf "  python3 .datacore/lib/org_tag_normalize.py --apply\n"
+  printf "  python3 ~/Data/.datacore/modules/gtd/lib/org_tag_normalize.py --dry-run\n"
+  printf "  python3 ~/Data/.datacore/modules/gtd/lib/org_tag_normalize.py --apply\n"
   fail=1
 fi
 if [ -s "$vfile" ]; then
@@ -206,7 +206,10 @@ fi
 # that exists to catch this. The date was a Thursday. The commit is the one
 # chokepoint every write path passes through whatever tool produced the bytes.
 _dv=""
-for _c in "$(git rev-parse --show-toplevel)/.datacore/lib/validate_org_dates.py" \
+for _c in "$(git rev-parse --show-toplevel)/.datacore/modules/gtd/lib/validate_org_dates.py" \
+          "$(git rev-parse --show-toplevel)/../.datacore/modules/gtd/lib/validate_org_dates.py" \
+          "$HOME/Data/.datacore/modules/gtd/lib/validate_org_dates.py" \
+          "$(git rev-parse --show-toplevel)/.datacore/lib/validate_org_dates.py" \
           "$HOME/Data/.datacore/lib/validate_org_dates.py"; do
   [ -f "$_c" ] && { _dv="$_c"; break; }
 done
@@ -214,9 +217,12 @@ if [ -n "$_dv" ]; then
   if ! python3 "$_dv" --staged; then
     printf "\n\033[1;31mWRONG WEEKDAY\033[0m — a date stamp names a day it is not.\n"
     printf "Repair and re-stage:\n"
-    printf "  python3 .datacore/lib/validate_org_dates.py --fix <file> && git add <file>\n"
+    printf "  python3 ~/Data/.datacore/modules/gtd/lib/validate_org_dates.py --fix <file> && git add <file>\n"
     fail=1
   fi
+elif git diff --cached --name-only --diff-filter=ACM | grep -qE '\.(org|md)$'; then
+  printf "\n\033[1;31mVALIDATOR MISSING\033[0m — .org/.md staged but validate_org_dates.py not found.\n" >&2
+  fail=1
 fi
 
 # A staged roadmap.yaml must still validate.
@@ -234,7 +240,9 @@ fi
 # reason the first version of this check silently never fired.
 if git diff --cached --name-only | grep -q '^roadmap\.yaml$'; then
   _rv=""
-  for _c in "$HOME/Data/.datacore/lib/roadmap_validate.py" \
+  for _c in "$(git rev-parse --show-toplevel)/../.datacore/modules/roadmap/lib/roadmap_validate.py" \
+            "$HOME/Data/.datacore/modules/roadmap/lib/roadmap_validate.py" \
+            "$HOME/Data/.datacore/lib/roadmap_validate.py" \
             "$(git rev-parse --show-toplevel)/../.datacore/lib/roadmap_validate.py"; do
     [ -f "$_c" ] && { _rv="$_c"; break; }
   done
@@ -244,6 +252,9 @@ if git diff --cached --name-only | grep -q '^roadmap\.yaml$'; then
       python3 "$_rv" 2>&1 | tail -20
       fail=1
     fi
+  else
+    printf "\n\033[1;31mVALIDATOR MISSING\033[0m — roadmap.yaml staged but roadmap_validate.py not found.\n" >&2
+    fail=1
   fi
 fi
 
@@ -265,7 +276,9 @@ fi
 _staged_org=$(git diff --cached --name-only --diff-filter=ACM | grep '^org/.*\.org$' || true)
 if [ -n "$_staged_org" ]; then
   _gate=""
-  for _c in "$HOME/Data/.datacore/lib/ai_task_gate.py" \
+  for _c in "$(git rev-parse --show-toplevel)/../.datacore/modules/gtd/lib/ai_task_gate.py" \
+            "$HOME/Data/.datacore/modules/gtd/lib/ai_task_gate.py" \
+            "$HOME/Data/.datacore/lib/ai_task_gate.py" \
             "$(git rev-parse --show-toplevel)/../.datacore/lib/ai_task_gate.py"; do
     [ -f "$_c" ] && { _gate="$_c"; break; }
   done
@@ -273,6 +286,9 @@ if [ -n "$_staged_org" ]; then
     if ! python3 "$_gate" $_staged_org; then
       fail=1
     fi
+  else
+    printf "\n\033[1;31mVALIDATOR MISSING\033[0m — org/*.org staged but ai_task_gate.py not found.\n" >&2
+    fail=1
   fi
 fi
 

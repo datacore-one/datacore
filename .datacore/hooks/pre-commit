@@ -313,11 +313,16 @@ fi
 # whichever tool produced the bytes, so the check belongs here too.
 
 DATE_VALIDATOR=""
-if [ -f "$REPO_ROOT/.datacore/lib/validate_org_dates.py" ]; then
-    DATE_VALIDATOR="$REPO_ROOT/.datacore/lib/validate_org_dates.py"
-elif [ -f "$HOME/Data/.datacore/lib/validate_org_dates.py" ]; then
-    DATE_VALIDATOR="$HOME/Data/.datacore/lib/validate_org_dates.py"
-fi
+for _cand in \
+    "$REPO_ROOT/.datacore/modules/gtd/lib/validate_org_dates.py" \
+    "$HOME/Data/.datacore/modules/gtd/lib/validate_org_dates.py" \
+    "$REPO_ROOT/.datacore/lib/validate_org_dates.py" \
+    "$HOME/Data/.datacore/lib/validate_org_dates.py"; do
+    if [ -f "$_cand" ]; then
+        DATE_VALIDATOR="$_cand"
+        break
+    fi
+done
 
 if [ -n "$DATE_VALIDATOR" ]; then
     echo "Checking day-of-week names against their dates..."
@@ -325,10 +330,13 @@ if [ -n "$DATE_VALIDATOR" ]; then
         echo ""
         echo "Commit blocked: a date stamp names the wrong weekday."
         echo "Repair and re-stage:"
-        echo "  python3 .datacore/lib/validate_org_dates.py --fix <file> && git add <file>"
+        echo "  python3 .datacore/modules/gtd/lib/validate_org_dates.py --fix <file> && git add <file>"
         exit 1
     fi
     echo "Day-of-week check passed"
+elif git diff --cached --name-only --diff-filter=ACM | grep -qE '\.(org|md)$'; then
+    echo "Commit blocked: .org/.md file(s) staged but validate_org_dates.py not found." >&2
+    exit 1
 fi
 
 exit 0

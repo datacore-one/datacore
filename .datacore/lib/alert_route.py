@@ -72,15 +72,16 @@ def _default_sender(root: Path | None) -> Path:
     return bases[0] / rel_candidates[0]
 
 
-def _telegram_cmd(target: Path) -> tuple[list[str], dict[str, str] | None]:
+def _telegram_cmd(target: Path, *, alert: bool = True) -> tuple[list[str], dict[str, str] | None]:
     if target.name == "send.py" and target.parent.name == "cos":
         env = dict(os.environ)
         cos_root = str(target.parents[1])
         env["PYTHONPATH"] = f"{cos_root}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else cos_root
-        return [sys.executable, "-m", "cos", "send", "--alert"], env
+        args = ["send", "--alert"] if alert else ["send"]
+        return [sys.executable, "-m", "cos", *args], env
     if target.name == "tg_format.py":
         return [sys.executable, str(target), "--deliver", "alert_route"], None
-    return [sys.executable, str(target), "--alert"], None
+    return ([sys.executable, str(target), "--alert"] if alert else [sys.executable, str(target)]), None
 
 
 def send_telegram(
