@@ -107,6 +107,14 @@
     "mccabe": 12,
     "span": 43
   },
+  "apply_focus_context.py::find_projects": {
+    "mccabe": 11,
+    "span": 34
+  },
+  "apply_focus_context.py::main": {
+    "mccabe": 14,
+    "span": 29
+  },
   "approvals_policy.py::_with_local_overlay": {
     "mccabe": 15,
     "span": 45
