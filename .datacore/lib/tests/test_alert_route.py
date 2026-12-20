@@ -73,6 +73,25 @@ def test_send_telegram_prefers_v3_cos_send_alert(tmp_path, monkeypatch):
     assert out.read_text(encoding="utf-8") == "send --alert:v3 alert"
 
 
+def test_delegation_send_owner_invokes_cos_module_not_script(tmp_path, monkeypatch):
+    import delegation
+    out = tmp_path / "cos-owner.txt"
+    cos_dir = tmp_path / ".datacore/modules/chief-of-staff/cos"
+    cos_dir.mkdir(parents=True)
+    (cos_dir / "__init__.py").write_text("", encoding="utf-8")
+    (cos_dir / "send.py").write_text("", encoding="utf-8")
+    (cos_dir / "__main__.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        f"Path({str(out)!r}).write_text(' '.join(sys.argv[1:]) + ':' + sys.stdin.read())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DATACORE_ROOT", str(tmp_path))
+    assert delegation._send("owner msg", "owner") is True
+    assert out.read_text(encoding="utf-8") == "send:owner msg"
+    (cos_dir / "__main__.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    assert delegation._send("owner msg", "owner") is False
+
+
 def test_alert_command_handles_malformed_yaml(tmp_path, monkeypatch):
     bad = tmp_path / "bad.yaml"
     bad.write_text("command: [unclosed\n", encoding="utf-8")

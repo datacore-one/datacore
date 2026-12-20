@@ -696,9 +696,12 @@ def _send(text, to):
     import alert_route
     if to == "alerts":
         return bool(alert_route.send_command(text))
+    target = alert_route._default_sender(None)
+    if not target.exists():
+        return False
+    cmd, env = alert_route._telegram_cmd(target, alert=False)
     try:
-        return subprocess.run([sys.executable, str(alert_route._default_sender(None))], input=text,
-                              capture_output=True, text=True, timeout=60).returncode == 0
+        return subprocess.run(cmd, input=text, capture_output=True, text=True, env=env, timeout=60).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
