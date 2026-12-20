@@ -25,8 +25,8 @@
 #   - modules/nightshift/lib/cli.py (nightshift-overnight's status line)
 #   - modules/outbox/lib/archive_sync.py (nightshift-outbox: stdout-only JSON, no persisted file found)
 #   - modules/nightshift/CLAUDE.md ("Output Location" + service unit Descriptions for inbox-process)
-#   - .datacore/lib/audit_public_repos_wrapper.sh (public-repo-audit-last.json)
-#   - .datacore/lib/agent_stream_rsync.sh + com.datacore.agent-stream-rsync.plist (mac rsync)
+#   - .datacore/modules/dev/lib/audit_public_repos_wrapper.sh (public-repo-audit-last.json)
+#   - .datacore/modules/dev/lib/agent_stream_rsync.sh + com.datacore.agent-stream-rsync.plist (mac rsync)
 #   - modules/lens/scripts/com.datacore.lens.plist + modules/lens/CLAUDE.base.md + docs/OVERVIEW.md (mac lens runner)
 #   - live filesystem check on this Mac: ~/.datacore/lens/observations.db and
 #     /tmp/datacore-agent-stream-rsync.log both exist (confirmed directly, not inferred)
@@ -60,7 +60,7 @@ jobs:
   - name: box-agent-outcomes
     machine: box
     schedule: "45 5 * * 0"
-    cmd: "python3 ~/Data/.datacore/lib/agent_outcomes.py >> ~/.datacore/cos/agent-outcomes.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/agent_outcomes.py >> ~/.datacore/cos/agent-outcomes.log 2>&1"
     on_fail: telegram
     artifacts:
       # One header line per weekly run ("<ts> agent-outcomes: N rows over D days")
@@ -91,7 +91,7 @@ jobs:
   - name: box-reliability-scoreboard
     machine: box
     schedule: "20 7 * * *"
-    cmd: "python3 ~/Data/.datacore/lib/reliability_scoreboard.py >> ~/.datacore/cos/scoreboard.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/reliability_scoreboard.py >> ~/.datacore/cos/scoreboard.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/reliability-scoreboard.log"
@@ -232,7 +232,7 @@ jobs:
     # session its `trigger: arrival` duties, then writes the record.
     trigger: wake
     schedule: "session: launchd io.datacore.join ticks every 5 min while awake (RunAtLoad); joins on a full wake, on retry, and every 4 waking hours"
-    cmd: "python3 ~/Data/.datacore/lib/visitor_join.py --tick"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/visitor_join.py --tick"
     on_fail: telegram
     artifacts:
       # THE VISITOR'S ONE ALARM. Only a join that CONVERGED rewrites this file,
@@ -251,7 +251,7 @@ jobs:
     # lid rather than about the fleet. Verified to run on this host before moving.
     machine: nightshift
     schedule: "25 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/actor-presence.log -- python3 ~/Data/.datacore/lib/detectors/actor_presence.py"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/actor-presence.log -- python3 ~/Data/.datacore/modules/dev/lib/detectors/actor_presence.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/actor-presence.log"
@@ -274,7 +274,7 @@ jobs:
     # lid rather than about the fleet. Verified to run on this host before moving.
     machine: nightshift
     schedule: "40 * * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/id-churn.log -- python3 ~/Data/.datacore/lib/detectors/id_churn.py"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/id-churn.log -- python3 ~/Data/.datacore/modules/dev/lib/detectors/id_churn.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/id-churn.log"
@@ -298,7 +298,7 @@ jobs:
     # past the wake, and config_drift_run.sh still resolves the socket itself.
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "~/Data/.datacore/lib/config_drift_run.sh"
+    cmd: "~/Data/.datacore/modules/dev/lib/config_drift_run.sh"
     on_fail: telegram
     artifacts:
       # since: arrival, not join. When the only finding is "unreachable",
@@ -543,7 +543,7 @@ jobs:
     machine: mac
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pending-decisions.log -- python3 ~/Data/.datacore/lib/detectors/pending_decisions.py"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/pending-decisions.log -- python3 ~/Data/.datacore/modules/dev/lib/detectors/pending_decisions.py"
     # Exit 1 is "ran, found stale decisions" -- a finding, which the regex
     # below reports; only exit 2 is the detector failing to run.
     exit_ok: [0, 1]
@@ -802,7 +802,7 @@ jobs:
   - name: box-reconcile-timers
     machine: box
     schedule: "20 * * * *"
-    cmd: "~/Data/.datacore/lib/ops_reconcile_timers.sh"
+    cmd: "~/Data/.datacore/modules/dev/lib/ops_reconcile_timers.sh"
     on_fail: telegram
     artifacts:
       # reconcile.log is written only on drift ("a growing log IS the alert"),
@@ -936,7 +936,7 @@ jobs:
   - name: box-audit-check
     machine: box
     schedule: "40 6 * * *"
-    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/cross_model_audit.py check --send >> ~/.datacore/state/audit-check.log 2>&1"
+    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/dev/lib/cross_model_audit.py check --send >> ~/.datacore/state/audit-check.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/audit-check.log"
@@ -954,7 +954,7 @@ jobs:
   - name: box-audit-nightly
     machine: box
     schedule: "25 1 * * 2"
-    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/cross_model_audit.py nightly --commit >> ~/.datacore/state/audit-nightly.log 2>&1"
+    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/dev/lib/cross_model_audit.py nightly --commit >> ~/.datacore/state/audit-nightly.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/audit-nightly.log"
@@ -965,7 +965,7 @@ jobs:
   - name: box-audit-calibration
     machine: box
     schedule: "25 2 * * 0"
-    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/cross_model_audit.py calibrate --commit >> ~/.datacore/state/audit-calibration.log 2>&1"
+    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/dev/lib/cross_model_audit.py calibrate --commit >> ~/.datacore/state/audit-calibration.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/audit-calibration.log"
@@ -976,7 +976,7 @@ jobs:
   - name: box-audit-publish
     machine: box
     schedule: "50 6 * * *"
-    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/cross_model_audit.py check --write >> ~/.datacore/state/audit-publish.log 2>&1"
+    cmd: "DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/dev/lib/cross_model_audit.py check --write >> ~/.datacore/state/audit-publish.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/audit-publish.log"
@@ -1107,7 +1107,7 @@ jobs:
   - name: nightshift-workspace-gc
     machine: nightshift
     schedule: "20 7 * * *"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/workspace-gc.log -- python3 ~/Data/.datacore/lib/agent_workspace_gc.py --apply"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/workspace-gc.log -- python3 ~/Data/.datacore/modules/dev/lib/agent_workspace_gc.py --apply"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/workspace-gc.log"
@@ -1188,7 +1188,7 @@ jobs:
   - name: nightshift-review-verdicts
     machine: nightshift
     schedule: "systemd nightshift-review-verdicts.timer, daily 02:40 UTC"
-    cmd: "python3 ~/Data/.datacore/lib/review_verdicts.py --data-dir ~/Data"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/review_verdicts.py --data-dir ~/Data"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/review-verdicts.txt"
@@ -1255,7 +1255,7 @@ jobs:
   - name: nightshift-public-repo-audit
     machine: nightshift
     schedule: "45 5 * * *"
-    cmd: "~/Data/.datacore/lib/audit_public_repos_wrapper.sh"
+    cmd: "~/Data/.datacore/modules/dev/lib/audit_public_repos_wrapper.sh"
     on_fail: telegram
     artifacts:
       # audit_public_repos_wrapper.sh writes LAST_RESULT directly and
@@ -1298,7 +1298,7 @@ jobs:
     # only while the machine is awake. Its bound is in awake hours.
     trigger: awake
     schedule: "while awake: launchd StartInterval 30s stream (com.datacore.agent-stream-rsync.plist)"
-    cmd: "~/Data/.datacore/lib/agent_stream_rsync.sh"
+    cmd: "~/Data/.datacore/modules/dev/lib/agent_stream_rsync.sh"
     on_fail: telegram
     artifacts:
       # StandardOutPath from the plist. rsync with --update prints nothing
@@ -1365,7 +1365,7 @@ jobs:
     # time the mac needs it is when a person arrives.
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/artifact-pull.log -- python3 ~/Data/.datacore/lib/artifact_sync.py --role client"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/artifact-pull.log -- python3 ~/Data/.datacore/modules/dev/lib/artifact_sync.py --role client"
     artifacts:
       # The pull's own record, in session time: it ran for this join and its
       # last pair came back ok. rsync -a keeps the box's mtime on the briefing,
@@ -1375,7 +1375,7 @@ jobs:
         check: last_line_regex
         arg: "^ok: "
         since: join
-      # .datacore/lib/artifact_sync.py (Task 6.1): rsync-over-ssh pull of the
+      # .datacore/modules/dev/lib/artifact_sync.py (Task 6.1): rsync-over-ssh pull of the
       # box's CoS briefing artifacts. This is the local (mac-side) copy of
       # the same app-briefing.json checked by box-briefing above -- same
       # check/keys/freshness contract, since a stale or malformed pulled
@@ -1566,7 +1566,7 @@ jobs:
   - name: nightshift-promise-scoreboard
     machine: nightshift
     schedule: "30 4 * * *"
-    cmd: "python3 ~/Data/.datacore/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
     on_fail: telegram
     artifacts:
       # The last line is the run's verdict. "alert NOT delivered" or "FAILED to
@@ -1592,7 +1592,7 @@ jobs:
   - name: nightshift-agent-evals
     machine: nightshift
     schedule: "20 13 * * 0"
-    cmd: "python3 ~/Data/.datacore/lib/promise_nightly.py --agents >> ~/.datacore/state/agent-evals.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/promise_nightly.py --agents >> ~/.datacore/state/agent-evals.log 2>&1"
     on_fail: telegram
     # A person, not a repair agent: an agent "repairing" this job would re-run
     # paid model evals the owner scheduled weekly on purpose. Until the first
@@ -1634,7 +1634,7 @@ jobs:
   - name: box-promise-scoreboard
     machine: box
     schedule: "40 1 * * *"
-    cmd: "~/.datacore/eval-venv/bin/python ~/Data/.datacore/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
+    cmd: "~/.datacore/eval-venv/bin/python ~/Data/.datacore/modules/dev/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: ~/.datacore/state/promise-nightly.log
@@ -1648,7 +1648,7 @@ jobs:
   - name: hermes-promise-scoreboard
     machine: hermes
     schedule: "10 2 * * *"
-    cmd: "DATACORE_PROMISES_DIR=~/Data/1-datacore/1-tracks/dev/datacore-upgrade/promises python3 ~/.datacore/v2-runner/.datacore/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
+    cmd: "DATACORE_PROMISES_DIR=~/Data/1-datacore/1-tracks/dev/datacore-upgrade/promises python3 ~/.datacore/v2-runner/.datacore/modules/dev/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: ~/.datacore/state/promise-nightly.log
@@ -1670,7 +1670,7 @@ jobs:
     trigger: arrival
     every: day
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick of each day (every: day)"
-    cmd: "~/.pyenv/versions/3.11.1/bin/python3 ~/Data/.datacore/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
+    cmd: "~/.pyenv/versions/3.11.1/bin/python3 ~/Data/.datacore/modules/dev/lib/promise_nightly.py >> ~/.datacore/state/promise-nightly.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: ~/.datacore/state/promise-nightly.log
@@ -1701,7 +1701,7 @@ jobs:
     every: day
     after: "05:00"
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick once its window opens (every day, not before its after hour)"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/review-board.log -- python3 ~/Data/.datacore/lib/review_board.py"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/review-board.log -- python3 ~/Data/.datacore/modules/dev/lib/review_board.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/review-board.log"
@@ -1724,7 +1724,7 @@ jobs:
     # is asleep when a repair is abandoned.
     machine: box
     schedule: "25 * * * *"
-    cmd: ~/Data/.datacore/lib/audit_trio_run.sh escalations
+    cmd: ~/Data/.datacore/modules/dev/lib/audit_trio_run.sh escalations
     exit_ok: [0, 1]
     on_fail: telegram
     artifacts:
@@ -1748,7 +1748,7 @@ jobs:
     # the join that begins a session rather than after every join.
     trigger: arrival
     schedule: "on arrival: visitor_join.py runs it after the first converged join of a session"
-    cmd: ~/Data/.datacore/lib/audit_trio_run.sh suites
+    cmd: ~/Data/.datacore/modules/dev/lib/audit_trio_run.sh suites
     exit_ok: [0, 1]
     on_fail: telegram
     artifacts:
@@ -1777,7 +1777,7 @@ jobs:
     machine: mac
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/config-resolution.log -- python3 ~/Data/.datacore/lib/config_resolution_probe.py
+    cmd: ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/config-resolution.log -- python3 ~/Data/.datacore/modules/dev/lib/config_resolution_probe.py
     exit_ok: [0, 1]
     on_fail: telegram
     artifacts:
@@ -1823,7 +1823,7 @@ jobs:
     # audit.jsonl's age says when the box triaged, never whether this ran.
     # From where the box's work lives (16 December 2026): since 25 October the
     # triage writes inside Winston's pod; the host's copy stopped on 25 October.
-    cmd: '{ python3 ~/Data/.datacore/lib/fleet_reach.py pull box Data/.datacore/state/mail/ ~/Data/.datacore/state/mail/; rc=$?; echo "exit=$rc $(date)"; } >> ~/.datacore/state/mail-state-pull.log 2>&1; exit $rc'
+    cmd: '{ python3 ~/Data/.datacore/modules/dev/lib/fleet_reach.py pull box Data/.datacore/state/mail/ ~/Data/.datacore/state/mail/; rc=$?; echo "exit=$rc $(date)"; } >> ~/.datacore/state/mail-state-pull.log 2>&1; exit $rc'
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/mail-state-pull.log"
@@ -1853,7 +1853,7 @@ jobs:
     # lens 0): the analysis runs here and only profile.json crosses. Until this
     # install's manifest.local.yaml line says the same, the box keeps its own
     # analysis (box-lens-analyze); retire that job once the profile arrives.
-    cmd: "python3 ~/Data/.datacore/modules/chief-of-staff/server/lib/lens_analyze.py --profile-out ~/.datacore/cos/lens/profile.json >/dev/null && ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/lens-push.log -- python3 ~/Data/.datacore/lib/sqlite_push.py --plain ~/.datacore/cos/lens/profile.json box .datacore/cos/lens/profile.json"
+    cmd: "python3 ~/Data/.datacore/modules/chief-of-staff/server/lib/lens_analyze.py --profile-out ~/.datacore/cos/lens/profile.json >/dev/null && ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/lens-push.log -- python3 ~/Data/.datacore/modules/dev/lib/sqlite_push.py --plain ~/.datacore/cos/lens/profile.json box .datacore/cos/lens/profile.json"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/lens-push.log"
@@ -1872,7 +1872,7 @@ jobs:
     trigger: arrival
     every: month
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick of each month (every: month)"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/knowledge-backup.log -- python3 ~/Data/.datacore/lib/sqlite_push.py ~/Data/.datacore/knowledge.db nightshift backups/knowledge/knowledge.db"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/knowledge-backup.log -- python3 ~/Data/.datacore/modules/dev/lib/sqlite_push.py ~/Data/.datacore/knowledge.db nightshift backups/knowledge/knowledge.db"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/knowledge-backup.log"
@@ -1891,7 +1891,7 @@ jobs:
     trigger: arrival
     every: month
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick of each month (every: month)"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/knowledge-personal-backup.log -- python3 ~/Data/.datacore/lib/sqlite_push.py ~/Data/0-personal/.datacore/knowledge.db nightshift backups/knowledge/knowledge-personal.db"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/knowledge-personal-backup.log -- python3 ~/Data/.datacore/modules/dev/lib/sqlite_push.py ~/Data/0-personal/.datacore/knowledge.db nightshift backups/knowledge/knowledge-personal.db"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/knowledge-personal-backup.log"
@@ -2056,7 +2056,7 @@ jobs:
     every: day
     after: "08:40"
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick once its window opens (every day, not before its after hour)"
-    cmd: "python3 ~/Data/.datacore/lib/smoke.py >> ~/.datacore/state/smoke.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/smoke.py >> ~/.datacore/state/smoke.log 2>&1"
     exit_ok: [0, 1]
     on_fail: telegram
     artifacts:
@@ -2172,7 +2172,7 @@ jobs:
   - name: box-peer-checker-watch
     machine: box
     schedule: "45 7 * * *"
-    cmd: "python3 ~/Data/.datacore/lib/jobs/peer_checker_watch.py --exclude-machine box --out ~/.datacore/state/peer-checker-watch.json"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine box --out ~/.datacore/state/peer-checker-watch.json"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/peer-checker-watch.json"
@@ -2183,7 +2183,7 @@ jobs:
   - name: nightshift-peer-checker-watch
     machine: nightshift
     schedule: "50 7 * * *"
-    cmd: "python3 ~/Data/.datacore/lib/jobs/peer_checker_watch.py --exclude-machine nightshift --out ~/.datacore/state/peer-checker-watch.json"
+    cmd: "python3 ~/Data/.datacore/modules/dev/lib/jobs/peer_checker_watch.py --exclude-machine nightshift --out ~/.datacore/state/peer-checker-watch.json"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/peer-checker-watch.json"

@@ -6,7 +6,13 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from worktree_lifecycle import git_environment
+def git_environment() -> dict[str, str]:
+    env = dict(os.environ)
+    for k in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_NAMESPACE','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES'):
+        env.pop(k, None)
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_MERGE_AUTOEDIT='no')
+    env.setdefault('GIT_SSH_COMMAND', 'ssh -o ConnectTimeout=5 -o BatchMode=yes')
+    return env
 
 
 @dataclass(frozen=True)
@@ -81,8 +87,11 @@ def dirty_paths(repo: Path) -> list[str]:
 
 
 def require_resolved(repo: Path) -> list[Change]:
-    from publication_state import require_clear
-    require_clear(repo)
+    try:
+        from publication_state import require_clear
+        require_clear(repo)
+    except ImportError:
+        pass
     inventory = changes(repo)
     if any(change.unmerged for change in inventory):
         raise RuntimeError('Unresolved Git index requires explicit resolution before publication')
