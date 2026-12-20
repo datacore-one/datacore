@@ -121,3 +121,42 @@ class TestLogOwnershipGuardAuthorship:
             + r.stdout + r.stderr
         )
         assert "winston.jsonl" in (r.stdout + r.stderr)
+
+    def test_jobcheck_log_allowed_only_for_own_machine(self, tmp_path):
+        """jobcheck@<machine> logs belong to the host mapped to <machine>, never another host."""
+        import socket
+        import subprocess
+        from pathlib import Path
+
+        g = self._repo(tmp_path)
+        host = socket.gethostname().split(".")[0].lower()
+        reg_dir = tmp_path / ".datacore" / "registry"
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        (reg_dir / "infrastructure.yaml").write_text(
+            "servers:\n"
+            "  box:\n"
+            "    ledger_actors: [winston]\n"
+            f"    access:\n      hostname: {host}\n"
+            "  nightshift:\n"
+            "    ledger_actors: [nightshift, miles]\n"
+            "    access:\n      hostname: other-host\n"
+        )
+        guard = Path(__file__).resolve().parents[1] / "hooks" / "log_ownership_guard.py"
+        env = {**os.environ, "DATACORE_ROOT": str(tmp_path)}
+        env.pop("DATACORE_ACTOR", None)
+
+        (tmp_path / "ledger").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "ledger" / "jobcheck@box.jsonl").write_text('{"ok":1}\n')
+        g("add", "ledger/jobcheck@box.jsonl")
+        g("commit", "-q", "-m", "box writes jobcheck@box")
+        ok = subprocess.run([sys.executable, str(guard), "base-ref..HEAD"], cwd=tmp_path,
+                            capture_output=True, text=True, env=env)
+        assert ok.returncode == 0, f"own jobcheck@box refused:\n{ok.stdout}{ok.stderr}"
+
+        (tmp_path / "ledger" / "jobcheck@nightshift.jsonl").write_text('{"forged":1}\n')
+        g("add", "ledger/jobcheck@nightshift.jsonl")
+        g("commit", "-q", "-m", "box writes foreign jobcheck@nightshift")
+        bad = subprocess.run([sys.executable, str(guard), "base-ref..HEAD"], cwd=tmp_path,
+                             capture_output=True, text=True, env=env)
+        assert bad.returncode == 1, "foreign jobcheck@nightshift was allowed through"
+        assert "jobcheck@nightshift.jsonl" in (bad.stdout + bad.stderr)
