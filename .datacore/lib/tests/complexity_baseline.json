@@ -307,30 +307,6 @@
     "mccabe": 18,
     "span": 104
   },
-  "org_readonly.py::_commit_taskledger": {
-    "mccabe": 21,
-    "span": 51
-  },
-  "org_readonly.py::_parse_print": {
-    "mccabe": 13,
-    "span": 17
-  },
-  "org_readonly.py::_without_state_noise": {
-    "mccabe": 12,
-    "span": 24
-  },
-  "org_readonly.py::hook": {
-    "mccabe": 23,
-    "span": 42
-  },
-  "org_readonly.py::plan": {
-    "mccabe": 33,
-    "span": 82
-  },
-  "org_readonly.py::trial_check": {
-    "mccabe": 32,
-    "span": 50
-  },
   "org_transaction.py::recover": {
     "mccabe": 20,
     "span": 38
@@ -402,34 +378,6 @@
   "spaces.py::discover_spaces": {
     "mccabe": 25,
     "span": 96
-  },
-  "taskledger.py::cycle": {
-    "mccabe": 11,
-    "span": 23
-  },
-  "taskledger.py::fold": {
-    "mccabe": 25,
-    "span": 43
-  },
-  "taskledger.py::main": {
-    "mccabe": 19,
-    "span": 69
-  },
-  "taskledger.py::old_ledger_writes": {
-    "mccabe": 11,
-    "span": 15
-  },
-  "taskledger.py::render": {
-    "mccabe": 10,
-    "span": 59
-  },
-  "taskledger.py::render.task": {
-    "mccabe": 24,
-    "span": 24
-  },
-  "taskledger.py::sync": {
-    "mccabe": 26,
-    "span": 58
   },
   "taskrun.py::_approved": {
     "mccabe": 50,

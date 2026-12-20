@@ -48,7 +48,8 @@ GENERATED_ELSEWHERE = ("nightshift.org",)
 REFUSED_DIR = Path(".datacore") / "state" / "projection" / "refused"
 TRIAL = Path(".datacore") / "state" / "projection" / "readonly-trial.json"
 _GTD_LIB = LIB.parent / "modules" / "gtd" / "lib"
-ADAPTER = (_GTD_LIB / "org_workspace_adapter.py") if (_GTD_LIB / "org_workspace_adapter.py").exists() else (LIB / "org_workspace_adapter.py")
+_GTD_ADAPTER = _GTD_LIB / "org_workspace_adapter.py"
+ADAPTER = _GTD_ADAPTER if _GTD_ADAPTER.exists() else (LIB / "org_workspace_adapter.py")
 
 _regenerating: ContextVar[bool] = ContextVar("org_readonly_regenerating", default=False)
 
@@ -166,6 +167,7 @@ _SKIP_PROPS = {"ID", "CREATED"}  # printed by the ledger itself, never set
 # fields in the property drawer, upper-cased; a task the tool adds must not keep them as properties).
 _TOP_FIELDS = {"assignee", "runner", "route", "check", "requested_by", "asked_by", "approved_by", "hops", "key",
                "waiting_for", "plan", "attempt", "failures", "series", "previous"}
+_FIELDS = ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
 
 
 def _bodies(text):
@@ -200,6 +202,27 @@ def _bodies(text):
     return out
 
 
+def _opt_date(value):
+    return _date(value) if value else None
+
+
+def _node_record(node, body):
+    raw_props = node.properties or {}
+    props = {k: node.get_property(k) for k in raw_props if k not in _SKIP_PROPS}
+    tags = sorted(node.tags) if node.tags else None
+    return {
+        "title": node.heading,
+        "state": node.todo or None,
+        "priority": node.priority or None,
+        "tags": tags,
+        "scheduled": _opt_date(node.scheduled),
+        "deadline": _opt_date(node.deadline),
+        "body": body or None,
+        "parent": _parent_id(node),
+        "props": props,
+    }
+
+
 def _parse_print(text):
     """id -> what a printed list says about each task, in one normal form (headings, planning, drawer, body)."""
     ws, _path = _ws_from_text(text)
@@ -207,15 +230,8 @@ def _parse_print(text):
     out = {}
     for node in ws.all_nodes():
         tid = node.get_property("ID")
-        if not tid:
-            continue
-        props = {k: node.get_property(k) for k in (node.properties or {}) if k not in _SKIP_PROPS}
-        body = bodies.get(tid, "")
-        out[tid] = {"title": node.heading, "state": node.todo or None, "priority": node.priority or None,
-                    "tags": sorted(node.tags or []) or None,
-                    "scheduled": _date(node.scheduled) if node.scheduled else None,
-                    "deadline": _date(node.deadline) if node.deadline else None,
-                    "body": body or None, "parent": _parent_id(node), "props": props}
+        if tid:
+            out[tid] = _node_record(node, bodies.get(tid, ""))
     return out
 
 
@@ -239,6 +255,46 @@ def _merge_props(current: dict, b_props: dict, a_props: dict, taskledger_mod) ->
     return change
 
 
+def _build_create_data(a, payload):
+    props = dict(a["props"])
+    data = {k: a[k] for k in _FIELDS if a[k] is not None}
+    for k in list(props):
+        if k.lower() in _TOP_FIELDS:
+            data[k.lower()] = props.pop(k)
+    for k in _TOP_FIELDS:
+        if payload.get(k) not in (None, ""):
+            data.setdefault(k, payload[k])
+    if props:
+        data["properties"] = props
+    return data
+
+
+def _apply_task_update(space_path, tid, b, a, current, led, dry_run, ovr, taskledger_mod) -> bool:
+    change = ovr.split_field_changes(space_path, tid, b, a, current, dry_run=dry_run)
+    change.update(_merge_props(current, b["props"], a["props"], taskledger_mod))
+    if not change:
+        return False
+    if current.get("state") in taskledger_mod.FINAL:
+        change["reopen"] = True
+    if not dry_run:
+        led.set(tid, **change)
+    return True
+
+
+def _apply_commit_entries(space_path, before, after, state, led, creates, dry_run, ovr, taskledger_mod):
+    created = updated = 0
+    for tid, a in after.items():
+        if tid not in state:
+            payload = creates.get(tid) if creates else None
+            data = _build_create_data(a, dict(payload or {}))
+            if not dry_run:
+                led.append("create", tid, taskledger_mod.dates(data))
+            created += 1
+        elif tid in before:
+            updated += int(_apply_task_update(space_path, tid, before[tid], a, state[tid], led, dry_run, ovr, taskledger_mod))
+    return created, updated
+
+
 def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
     """A switched space (review B2-B4, B6): the difference between the text the edit started from (`base`) and the
     edited text becomes the task ledger's create and set, and only for the keys that changed. A drawer property
@@ -246,55 +302,30 @@ def _commit_taskledger(space, text, writer, dry_run, base=None, creates=None):
     import org_view_reconcile as ovr
     import taskledger
     from ledger_project_org import project_space, taskledger_text
+    space_path = Path(space)
     base_text = base if base is not None else taskledger_text(space)
-    clean_text = text if dry_run else ovr.strip_duplicate_ids(Path(space), text)
+    clean_text = text if dry_run else ovr.strip_duplicate_ids(space_path, text)
     before, after = _parse_print(base_text), _parse_print(clean_text)
     state = taskledger.state_of(space)[0]
     led = taskledger.Ledger(space, writer)
-    created = updated = 0
-    for tid, a in after.items():
-        if tid not in state:
-            payload = dict((creates or {}).get(tid) or {})
-            props = dict(a["props"])
-            data = {k: a[k] for k in ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
-                    if a[k] is not None}
-            for k in list(props):
-                if k.lower() in _TOP_FIELDS:
-                    data[k.lower()] = props.pop(k)
-            for k in _TOP_FIELDS:
-                if payload.get(k) not in (None, ""):
-                    data.setdefault(k, payload[k])
-            if props:
-                data["properties"] = props
-            if not dry_run:
-                led.append("create", tid, taskledger.dates(data))
-            created += 1
-            continue
-        b = before.get(tid)
-        if b is None:  # in the list only after the edit started: nothing to compare it with, so nothing is changed
-            continue
-        current = state[tid]
-        change = ovr.split_field_changes(Path(space), tid, b, a, current, dry_run=dry_run)
-        change.update(_merge_props(current, b["props"], a["props"], taskledger))
-        if change:
-            if current.get("state") in taskledger.FINAL:
-                change["reopen"] = True
-            if not dry_run:
-                led.set(tid, **change)
-            updated += 1
-    if not dry_run:
-        ovr.reconcile_removed_and_reordered(Path(space), ovr.heading_order(base_text), ovr.heading_order(clean_text), before, after)
+    created, updated = _apply_commit_entries(space_path, before, after, state, led, creates, dry_run, ovr, taskledger)
     result = {"created": created, "updated": updated, "dismissed": 0, "writer": writer}
     if dry_run:
         result["dry_run"] = True
-    else:
-        result["projection"] = project_space(space)
+        return result
+    ovr.reconcile_removed_and_reordered(space_path, ovr.heading_order(base_text), ovr.heading_order(clean_text), before, after)
+    result["projection"] = project_space(space)
     return result
 
 
 # -- the editor hook ---------------------------------------------------------
 
 _STATE_NOISE = re.compile(r"^\s*(- State \"[A-Z]+\"\s+from\s+\"?[A-Z]*\"?.*|CLOSED: \[.*\])\s*$")
+
+
+def _clean_logbook(drawer):
+    kept = [ln for ln in drawer[1:-1] if not _STATE_NOISE.match(ln)]
+    return [drawer[0], *kept, drawer[-1]] if kept else []
 
 
 def _without_state_noise(org):
@@ -304,16 +335,12 @@ def _without_state_noise(org):
     for line in str(org.get("body") or "").splitlines():
         if line.strip() == ":LOGBOOK:":
             drawer = [line]
-            continue
-        if drawer:
+        elif drawer:
             drawer.append(line)
             if line.strip() == ":END:":
-                kept = [l for l in drawer[1:-1] if not _STATE_NOISE.match(l)]
-                if kept:
-                    lines.extend([drawer[0], *kept, line])
+                lines.extend(_clean_logbook(drawer))
                 drawer = []
-            continue
-        if not _STATE_NOISE.match(line):
+        elif not _STATE_NOISE.match(line):
             lines.append(line)
     lines.extend(drawer)
     org["body"] = "\n".join(lines).strip("\n")
@@ -332,9 +359,6 @@ def _date(value):
 
 def _cmd(*parts):
     return shlex.join(["python3", str(ADAPTER), *map(str, parts)])
-
-
-_FIELDS = ("title", "state", "priority", "tags", "scheduled", "deadline", "body", "parent")
 
 
 def _unidentified(text):
@@ -364,6 +388,86 @@ def _add_to_inbox(inbox, title, state=None, tags=None, scheduled=None, deadline=
     return _cmd(*argv)
 
 
+def _diff_task_fields(a, b):
+    diff = {k for k in _FIELDS if a[k] != b[k]}
+    if a["props"] != b["props"]:
+        diff.add("props")
+    if "state" in diff and (diff & {"body", "props"}):
+        clean_a = _without_state_noise({"body": a["body"], "properties": a["props"]})
+        clean_b = _without_state_noise({"body": b["body"], "properties": b["props"]})
+        if clean_a == clean_b:
+            diff -= {"body", "props"}  # what an editor writes by itself on a state change
+    return diff
+
+
+def _refuse_unrecognized_diff(tid, a, b, diff, base_argv):
+    # Something no recognised command covers: the whole item is refused,
+    # with the exact command for every part that has one.
+    use, why = list(base_argv), []
+    if "title" in diff:
+        use += ["--heading", a["title"]]
+        why.append("title")
+    if "tags" in diff:
+        use += ["--tags", ":" + ":".join(a["tags"] or []) + ":"]
+        why.append("tags")
+    if "props" in diff:
+        for k, v in a["props"].items():
+            if b["props"].get(k) != v:
+                use += ["--property", f"{k}={v}"]
+        why.append("properties")
+    rest = diff - {"title", "tags", "props"}
+    if rest:
+        why.append("/".join(sorted(rest)) + " (no adapter command edits these; use the app)")
+    return (tid, "changed " + ", ".join(why), _cmd(*use))
+
+
+def _plan_task_edit(f, tid, a, b):
+    diff = _diff_task_fields(a, b)
+    if not diff:
+        return None, None
+    argv = ["update", "--file", f, "--id", tid]
+    if "state" in diff and a["state"]:
+        argv += ["--state", a["state"]]
+        diff.discard("state")
+    for k in ("scheduled", "deadline"):
+        if k in diff:
+            argv += [f"--{k}", _date(a[k]) if a[k] else "none"]
+            diff.discard(k)
+    if not diff:
+        return argv, None
+    return None, _refuse_unrecognized_diff(tid, a, b, diff, argv)
+
+
+def _unidentified_refusals(inbox, unidentified):
+    out = []
+    for node in unidentified:
+        sched = str(node.scheduled) if node.scheduled else None
+        dead = str(node.deadline) if node.deadline else None
+        cmd = _add_to_inbox(inbox, node.heading, node.todo, sorted(node.shallow_tags or []), sched, dead)
+        out.append((node.heading, "new tasks go to the inbox, not the task list", cmd))
+    return out
+
+
+def _plan_current_tasks(f, inbox, base, current, state):
+    commands, refusals, changed = [], [], False
+    for tid, a in current.items():
+        b = base.get(tid)
+        if b is None:
+            if tid not in state:  # in the ledger and not in this print (closed earlier): not an edit
+                changed = True
+                cmd = _add_to_inbox(inbox, a["title"], a["state"], a["tags"], a["scheduled"], a["deadline"], tid)
+                refusals.append((a["title"], "new tasks go to the inbox, not the task list", cmd))
+            continue
+        cmd, ref = _plan_task_edit(f, tid, a, b)
+        if cmd is not None:
+            changed = True
+            commands.append(cmd)
+        elif ref is not None:
+            changed = True
+            refusals.append(ref)
+    return commands, refusals, changed
+
+
 def plan(space, text=None):
     """What the hand edit in `space`'s list asks for: (commands, refusals, changed).
 
@@ -371,80 +475,27 @@ def plan(space, text=None):
     The list is compared with what the ledger printed when the file last changed.
     """
     import taskledger
-    space = Path(space).resolve()
     from ledger_project_org import ORG
+    space = Path(space).resolve()
     target = space / ORG
     text = target.read_text(encoding="utf-8") if text is None else text
     base_text = _printed_at(space, target.stat().st_mtime) if target.exists() else ledger_text(space)
     if text in (base_text, ledger_text(space)):
         return [], [], False
-    commands, refusals = [], []
     dups, unidentified = _unidentified(text)
     if dups:
-        refusals.append(("the list", f"duplicate :ID: {', '.join(dups)}",
-                         "remove the copy in your saved edit and apply the change with the adapter"))
-        return commands, refusals, True
-    f = str(target)
-    inbox = str(target.parent / "inbox.org")
+        return [], [("the list", f"duplicate :ID: {', '.join(dups)}",
+                     "remove the copy in your saved edit and apply the change with the adapter")], True
+    f, inbox = str(target), str(target.parent / "inbox.org")
     base, current = _parse_print(base_text), _parse_print(text)
-    state = taskledger.state_of(space)[0]
-    changed = False
-    for node in unidentified:
-        changed = True
-        refusals.append((node.heading, "new tasks go to the inbox, not the task list",
-                         _add_to_inbox(inbox, node.heading, node.todo, sorted(node.shallow_tags or []),
-                                       node.scheduled and str(node.scheduled), node.deadline and str(node.deadline))))
-    for tid, a in current.items():
-        b = base.get(tid)
-        if b is None:
-            if tid in state:
-                continue  # in the ledger and not in this print (closed earlier): not an edit
-            changed = True
-            refusals.append((a["title"], "new tasks go to the inbox, not the task list",
-                             _add_to_inbox(inbox, a["title"], a["state"], a["tags"], a["scheduled"],
-                                           a["deadline"], tid)))
-            continue
-        diff = {k for k in _FIELDS if a[k] != b[k]} | ({"props"} if a["props"] != b["props"] else set())
-        if not diff:
-            continue
-        changed = True
-        if "state" in diff and diff & {"body", "props"} and \
-                _without_state_noise({"body": a["body"], "properties": a["props"]}) == \
-                _without_state_noise({"body": b["body"], "properties": b["props"]}):
-            diff -= {"body", "props"}  # what an editor writes by itself on a state change
-        argv = ["update", "--file", f, "--id", tid]
-        if "state" in diff and a["state"]:
-            argv += ["--state", a["state"]]
-            diff.discard("state")
-        for k in ("scheduled", "deadline"):
-            if k in diff:
-                argv += [f"--{k}", _date(a[k]) if a[k] else "none"]
-                diff.discard(k)
-        if not diff:
-            commands.append(argv)
-            continue
-        # Something no recognised command covers: the whole item is refused,
-        # with the exact command for every part that has one.
-        use, why = list(argv), []
-        if "title" in diff:
-            use += ["--heading", a["title"]]
-            why.append("title")
-        if "tags" in diff:
-            use += ["--tags", ":" + ":".join(a["tags"] or []) + ":"]
-            why.append("tags")
-        if "props" in diff:
-            for k, v in a["props"].items():
-                if b["props"].get(k) != v:
-                    use += ["--property", f"{k}={v}"]
-            why.append("properties")
-        rest = diff - {"title", "tags", "props"}
-        if rest:
-            why.append("/".join(sorted(rest)) + " (no adapter command edits these; use the app)")
-        refusals.append((tid, "changed " + ", ".join(why), _cmd(*use)))
-    for tid in base.keys() - current.keys():
-        changed = True
-        refusals.append((tid, "heading deleted (a task leaves the list by closing it)",
-                         _cmd("update", "--file", f, "--id", tid, "--state", "CANCELLED")))
+    refusals = _unidentified_refusals(inbox, unidentified)
+    commands, task_refusals, tasks_changed = _plan_current_tasks(f, inbox, base, current, taskledger.state_of(space)[0])
+    refusals.extend(task_refusals)
+    deleted = [(tid, "heading deleted (a task leaves the list by closing it)",
+                _cmd("update", "--file", f, "--id", tid, "--state", "CANCELLED"))
+               for tid in base.keys() - current.keys()]
+    refusals.extend(deleted)
+    changed = bool(unidentified or tasks_changed or deleted)
     return commands, refusals, changed
 
 
@@ -484,35 +535,29 @@ def _run_adapter(argv):
     return adapter.COMMAND_MAP[args.command](args)
 
 
-def hook(space, *, apply=False, quiet=False, out=print) -> int:
-    space = Path(space).resolve()
-    if not enabled(space):
-        if not quiet:
-            out(f"{space.name}: read-only lists are off; nothing to check")
-        return 0
-    from ledger_project_org import ORG
-    target = space / ORG
-    if not target.exists():
-        return 0
-    text = target.read_text(encoding="utf-8")
+def _safe_plan(space, text):
     try:
-        commands, refusals, changed = plan(space, text)
+        return plan(space, text)
     except Exception as exc:  # noqa: BLE001 - an unreadable edit is refused, never dropped
-        commands, refusals, changed = [], [("the list", f"unreadable ({type(exc).__name__}: {exc})",
-                                            "apply the change with org_workspace_adapter.py")], True
-    if not changed:
-        if not quiet:
-            out(f"{space.name}: no hand edit in {ORG}")
-        return 0
-    saved = _save_edit(space, text) if (refusals or apply) else None
+        return [], [("the list", f"unreadable ({type(exc).__name__}: {exc})",
+                     "apply the change with org_workspace_adapter.py")], True
+
+
+def _report_hook_plan(commands, refusals, apply, saved, out) -> None:
+    prefix = "APPLY " if apply else "WOULD RUN "
     for argv in commands:
-        out(("APPLY " if apply else "WOULD RUN ") + _cmd(*argv))
+        out(prefix + _cmd(*argv))
     for who, why, use in refusals:
         out(f"REFUSED {who}: {why}. Your edit is saved to {saved} ; to make this change run: {use}")
-    if not apply:
-        if commands and not refusals:
-            out(f"{len(commands)} command(s) wait; run: python3 {LIB / 'org_readonly.py'} hook --space {space} --apply")
-        return 2 if refusals else 1
+
+
+def _finish_hook_dry_run(space, commands, refusals, out) -> int:
+    if commands and not refusals:
+        out(f"{len(commands)} command(s) wait; run: python3 {LIB / 'org_readonly.py'} hook --space {space} --apply")
+    return 2 if refusals else 1
+
+
+def _apply_hook_commands(space, target, commands, refusals, saved, out) -> int:
     failed = 0
     restored = restore(space)  # first (the edit is saved): the print after a command reads hand edits back
     for argv in commands:
@@ -524,8 +569,32 @@ def hook(space, *, apply=False, quiet=False, out=print) -> int:
             failed += 1
             out(f"FAILED {_cmd(*argv)}: {result['error']} (edit saved to {saved})")
     lock(target)
-    out(restored + (f"; your edit is saved to {saved}" if saved else ""))
+    suffix = f"; your edit is saved to {saved}" if saved else ""
+    out(restored + suffix)
     return 2 if (refusals or failed) else 0
+
+
+def hook(space, *, apply=False, quiet=False, out=print) -> int:
+    space = Path(space).resolve()
+    if not enabled(space):
+        if not quiet:
+            out(f"{space.name}: read-only lists are off; nothing to check")
+        return 0
+    from ledger_project_org import ORG
+    target = space / ORG
+    if not target.exists():
+        return 0
+    text = target.read_text(encoding="utf-8")
+    commands, refusals, changed = _safe_plan(space, text)
+    if not changed:
+        if not quiet:
+            out(f"{space.name}: no hand edit in {ORG}")
+        return 0
+    saved = _save_edit(space, text) if (refusals or apply) else None
+    _report_hook_plan(commands, refusals, apply, saved, out)
+    if apply:
+        return _apply_hook_commands(space, target, commands, refusals, saved, out)
+    return _finish_hook_dry_run(space, commands, refusals, out)
 
 
 # -- the trial checker -------------------------------------------------------
@@ -540,55 +609,76 @@ def _title_groups(space):
     return {t: ids for t, ids in titles.items() if t and len(ids) > 1}
 
 
-def trial_check(space, out=print) -> int:
-    """Tasks (id, state) in the list against the ledger's print. Last line for a job contract."""
-    space = Path(space).resolve()
+def _parse_trial_nodes(text):
+    """Count IDs, map ID -> todo state, and count unidentified headings using raw orgparse."""
     from collections import Counter
-    from ledger_project_org import ORG
     from org_workspace._vendor.orgparse import loads
     from org_workspace._vendor.orgparse.node import OrgEnv
-    expected = {tid: f["state"] for tid, f in _parse_print(ledger_text(space)).items()}
-    target = space / ORG
-    text = target.read_text(encoding="utf-8") if target.exists() else ""
     # The canonical states (DIP-0009 v2.0), in case a list lacks its #+SEQ_TODO line.
     env = OrgEnv(todos=["TODO", "NEXT", "WAITING", "REVIEW"], dones=["DONE", "DEFERRED", "CANCELLED"],
                  filename="<string>")
     nodes = list(loads(text, env=env)[1:])  # a slice of the root is a one-pass iterator
-    ids = [n.get_property("ID") for n in nodes]
-    counts = Counter(i for i in ids if i)
+    counts, states, unidentified = Counter(), {}, 0
     # orgparse, not OrgWorkspace: a doubled :ID: must be counted, not refused.
-    states = {n.get_property("ID"): n.todo for n in nodes if n.get_property("ID")}
-    lost = sorted(expected.keys() - counts.keys())
-    extra = sorted(counts.keys() - expected.keys())
-    doubled = sorted(i for i, c in counts.items() if c > 1)
-    unidentified = sum(1 for i in ids if not i)
-    differ = sorted(i for i in expected.keys() & counts.keys() if expected[i] != states.get(i))
+    for node in nodes:
+        tid = node.get_property("ID")
+        if tid:
+            counts[tid] += 1
+            states[tid] = node.todo
+        else:
+            unidentified += 1
+    return counts, states, unidentified
+
+
+def _new_title_twins(space):
     try:
         baseline = set(json.loads((space / TRIAL).read_text())["same_title_ids"])
     except (OSError, ValueError, KeyError):
-        baseline = None
-    twins = []
-    if baseline is not None:
-        for title, group in _title_groups(space).items():
-            if any(i not in baseline for i in group):
-                twins.append(group)
-    for tid in lost:
-        out(f"lost: {tid} is live in the ledger and missing from {ORG}")
-    for tid in doubled:
-        out(f"doubled: {tid} appears {counts[tid]} times in {ORG}")
-    for group in twins:
+        return []
+    return [group for group in _title_groups(space).values() if any(i not in baseline for i in group)]
+
+
+def _trial_findings(space, expected, counts, states, unidentified) -> dict:
+    return {
+        "lost": sorted(expected.keys() - counts.keys()),
+        "extra": sorted(counts.keys() - expected.keys()),
+        "doubled": sorted(i for i, c in counts.items() if c > 1),
+        "differ": sorted(i for i in expected.keys() & counts.keys() if expected[i] != states.get(i)),
+        "twins": _new_title_twins(space),
+        "unidentified": unidentified,
+    }
+
+
+def _report_trial_findings(org_name, expected, counts, states, findings, out) -> None:
+    for tid in findings["lost"]:
+        out(f"lost: {tid} is live in the ledger and missing from {org_name}")
+    for tid in findings["doubled"]:
+        out(f"doubled: {tid} appears {counts[tid]} times in {org_name}")
+    for group in findings["twins"]:
         out(f"doubled: ledger items {', '.join(sorted(group))} share one title (new since the trial started)")
-    for tid in extra:
-        out(f"extra: {tid} is in {ORG} but not in the ledger's view")
-    for tid in differ:
-        out(f"state differs: {tid} is {states.get(tid)} in {ORG}, {expected[tid]} in the ledger")
-    if unidentified:
-        out(f"unidentified: {unidentified} heading(s) without an :ID: (a hand edit; run the hook)")
-    n_doubled = len(doubled) + len(twins)
-    bad = lost or n_doubled or extra or differ or unidentified
+    for tid in findings["extra"]:
+        out(f"extra: {tid} is in {org_name} but not in the ledger's view")
+    for tid in findings["differ"]:
+        out(f"state differs: {tid} is {states.get(tid)} in {org_name}, {expected[tid]} in the ledger")
+    if findings["unidentified"]:
+        out(f"unidentified: {findings['unidentified']} heading(s) without an :ID: (a hand edit; run the hook)")
+
+
+def trial_check(space, out=print) -> int:
+    """Tasks (id, state) in the list against the ledger's print. Last line for a job contract."""
+    from ledger_project_org import ORG
+    space = Path(space).resolve()
+    expected = {tid: f["state"] for tid, f in _parse_print(ledger_text(space)).items()}
+    target = space / ORG
+    text = target.read_text(encoding="utf-8") if target.exists() else ""
+    counts, states, unidentified = _parse_trial_nodes(text)
+    findings = _trial_findings(space, expected, counts, states, unidentified)
+    _report_trial_findings(ORG, expected, counts, states, findings, out)
+    n_doubled = len(findings["doubled"]) + len(findings["twins"])
+    bad = any((findings["lost"], n_doubled, findings["extra"], findings["differ"], unidentified))
     word = "FAIL" if bad else "OK"
-    tail = "" if not bad else f", {len(extra)} extra, {len(differ)} state-differ, {unidentified} unidentified"
-    out(f"{word} {space.name} {len(expected)} task(s), {len(lost)} lost, {n_doubled} doubled{tail}")
+    tail = f", {len(findings['extra'])} extra, {len(findings['differ'])} state-differ, {unidentified} unidentified" if bad else ""
+    out(f"{word} {space.name} {len(expected)} task(s), {len(findings['lost'])} lost, {n_doubled} doubled{tail}")
     return 1 if bad else 0
 
 
