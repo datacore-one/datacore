@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,7 @@ from typing import Callable, Optional
 ROOT = Path(__file__).resolve().parents[3]          # ~/Data
 CREDS = ROOT / ".datacore" / "lib" / "creds.py"
 ENV_SWITCH = "DATACORE_AGENT_EVALS"
+ENV_MODEL = "DATACORE_AGENT_EVAL_MODEL"
 NOT_RUN = f"agent eval not run (set {ENV_SWITCH}=1)"
 
 DEFAULT_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
@@ -164,8 +166,14 @@ def _broker_token(item: str = "claude-code-oauth") -> str:
 def _child_env(scaffold: Path, home: Path, state: Path, extra: dict) -> dict:
     run_dir = scaffold.parent
     bin_dir = run_dir / "bin"
-    path = os.pathsep.join([str(bin_dir), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin",
-                            str(Path(shutil.which("claude") or "/usr/bin/claude").parent)])
+    extra_bins = [
+        str(Path(exe).parent)
+        for name in ("claude", "codex")
+        for exe in [shutil.which(name)]
+        if exe
+    ]
+    path = os.pathsep.join(dict.fromkeys([str(bin_dir), "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin",
+                                          *extra_bins]))
     env = {
         "PATH": path,
         "HOME": str(home),
@@ -241,6 +249,132 @@ def _parse_stream(stdout: str) -> dict:
     return raw
 
 
+def _unwrap_shell_cmd(cmd: str) -> str:
+    """Strip Codex's '/bin/bash -lc ...' wrapper so bash_commands() sees the command itself."""
+    s = str(cmd or "").strip()
+    try:
+        toks = shlex.split(s)
+    except ValueError:
+        return s
+    if len(toks) == 3 and Path(toks[0]).name in ("bash", "sh", "zsh") and toks[1] in ("-c", "-lc"):
+        return toks[2]
+    return s
+
+
+def _parse_codex_stream(stdout: str) -> dict:
+    """codex exec --json JSONL -> result + normalized tool_calls [{name, input, result, is_error}]."""
+    raw: dict = {}
+    calls: list[dict] = []
+    messages: list[str] = []
+    errors: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("type")
+        if kind == "item.completed":
+            item = ev.get("item") if isinstance(ev.get("item"), dict) else {}
+            itype = item.get("type")
+            if itype == "command_execution":
+                code = item.get("exit_code")
+                calls.append({
+                    "name": "Bash",
+                    "input": {"command": _unwrap_shell_cmd(item.get("command", ""))},
+                    "result": str(item.get("aggregated_output") or ""),
+                    "is_error": code not in (0, None) or item.get("status") == "failed",
+                })
+            elif itype == "file_change":
+                for ch in item.get("changes") or []:
+                    if isinstance(ch, dict):
+                        calls.append({
+                            "name": "Edit" if ch.get("kind") == "update" else "Write",
+                            "input": {"file_path": str(ch.get("path") or "")},
+                            "result": "",
+                            "is_error": item.get("status") != "completed",
+                        })
+            elif itype == "agent_message":
+                txt = str(item.get("text") or "")
+                if txt.strip():
+                    messages.append(txt)
+        elif kind in ("turn.failed", "error"):
+            raw["is_error"] = True
+            err = ev.get("error")
+            msg = err.get("message") if isinstance(err, dict) else (ev.get("message") or str(err or ""))
+            if msg:
+                errors.append(str(msg))
+        elif kind == "turn.completed":
+            raw["usage"] = ev.get("usage") or {}
+    if messages:
+        raw["result"] = messages[-1]
+    elif errors:
+        raw["result"] = "\n".join(errors)
+    raw["tool_calls"] = calls
+    return raw
+
+
+def _prepare_codex_home(run_dir: Path) -> Path:
+    """Isolated CODEX_HOME holding only a 0600 copy of auth.json (never user config/hooks/sessions)."""
+    ch = run_dir / "codex_home"
+    ch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(ch, 0o700)
+    src_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+    auth = src_home / "auth.json"
+    if auth.is_file():
+        dst = ch / "auth.json"
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(auth.read_bytes())
+        except Exception:
+            dst.unlink(missing_ok=True)
+            raise
+    return ch
+
+
+def _run_codex(prompt: str, scaffold: Path, home: Path, state: Path, *, variant: str,
+               timeout_s: int, allowed_tools, disallowed_tools, max_budget_usd) -> tuple[int, str, dict, bool]:
+    exe = shutil.which("codex")
+    if not exe:
+        raise RuntimeError("codex CLI not on PATH")
+    run_dir = scaffold.parent
+    stub_dir = run_dir / ".stub-log"
+    stub_dir.mkdir(parents=True, exist_ok=True)
+    codex_home = _prepare_codex_home(run_dir)
+    writable = any(t in ("Write", "Edit", "Bash", "NotebookEdit") for t in (allowed_tools or ()))
+    sandbox = "workspace-write" if writable else "read-only"
+    cmd = [
+        exe, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+        "--skip-git-repo-check", "--sandbox", sandbox,
+        "--add-dir", str(stub_dir), "--add-dir", str(state),
+        "-C", str(scaffold),
+        "-c", 'project_doc_fallback_filenames=["CLAUDE.md"]',
+    ]
+    if variant:
+        cmd += ["-m", variant]
+    cmd += ["--", prompt]
+    extra = {"CODEX_HOME": str(codex_home)}
+    if os.environ.get("OPENAI_API_KEY"):
+        extra["OPENAI_API_KEY"] = os.environ["OPENAI_API_KEY"]
+    env = _child_env(scaffold, home, state, extra)
+    try:
+        try:
+            p = subprocess.run(cmd, cwd=scaffold, env=env, capture_output=True, text=True,
+                               timeout=timeout_s, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return 124, "", {}, True
+    finally:
+        shutil.rmtree(codex_home, ignore_errors=True)
+    raw = _parse_codex_stream(p.stdout)
+    if "result" not in raw:
+        raw.update(result=(p.stdout + p.stderr)[-2000:], is_error=True)
+    elif p.returncode != 0:
+        raw["is_error"] = True
+    return p.returncode, str(raw.get("result") or ""), raw, False
+
+
 def _not_yet(family: str, route: str):
     def runner(*_a, **_k):
         raise NotImplementedError(f"agent_eval runner '{family}' ({route}) is not implemented yet")
@@ -249,6 +383,7 @@ def _not_yet(family: str, route: str):
 
 RUNNERS: dict[str, Callable] = {
     "claude": _run_claude,
+    "codex": _run_codex,
     "deepseek": _not_yet("deepseek", "OpenRouter"),
     "glm": _not_yet("glm", "OpenRouter"),
     "gpt": _not_yet("gpt", "OpenAI"),
@@ -282,6 +417,8 @@ def run_agent(prompt: str, scaffold_dir: Path, model: str = "claude", runs: int 
 
     Returns one RunResult per run (final text + exit status + the run's own
     scaffold path, for the caller's deterministic grader)."""
+    if model == "claude" and os.environ.get(ENV_MODEL, "").strip():
+        model = os.environ[ENV_MODEL].strip()
     family, _, variant = model.partition(":")
     if family not in RUNNERS:
         raise ValueError(f"unknown model family {family!r}; known: {sorted(RUNNERS)}")
