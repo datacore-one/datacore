@@ -159,62 +159,6 @@
     "mccabe": 14,
     "span": 27
   },
-  "gitsync.py::_report": {
-    "mccabe": 22,
-    "span": 23
-  },
-  "gitsync.py::adopt": {
-    "mccabe": 18,
-    "span": 34
-  },
-  "gitsync.py::category": {
-    "mccabe": 12,
-    "span": 10
-  },
-  "gitsync.py::commit_work": {
-    "mccabe": 11,
-    "span": 26
-  },
-  "gitsync.py::inbox_merge": {
-    "mccabe": 15,
-    "span": 13
-  },
-  "gitsync.py::incoming_loss": {
-    "mccabe": 12,
-    "span": 23
-  },
-  "gitsync.py::merge": {
-    "mccabe": 14,
-    "span": 25
-  },
-  "gitsync.py::network_reason": {
-    "mccabe": 21,
-    "span": 14
-  },
-  "gitsync.py::push_ledger": {
-    "mccabe": 20,
-    "span": 31
-  },
-  "gitsync.py::run": {
-    "mccabe": 13,
-    "span": 20
-  },
-  "gitsync.py::settle": {
-    "mccabe": 26,
-    "span": 43
-  },
-  "gitsync.py::sync_repo": {
-    "mccabe": 14,
-    "span": 22
-  },
-  "gitsync.py::sync_space": {
-    "mccabe": 12,
-    "span": 39
-  },
-  "gitsync.py::take_updates": {
-    "mccabe": 18,
-    "span": 31
-  },
   "harness/normalize.py::normalize_calls": {
     "mccabe": 67,
     "span": 138
@@ -378,45 +322,5 @@
   "spaces.py::discover_spaces": {
     "mccabe": 25,
     "span": 96
-  },
-  "taskrun.py::_approved": {
-    "mccabe": 50,
-    "span": 45
-  },
-  "taskrun.py::added_here": {
-    "mccabe": 17,
-    "span": 21
-  },
-  "taskrun.py::agent_names": {
-    "mccabe": 12,
-    "span": 14
-  },
-  "taskrun.py::escaped": {
-    "mccabe": 15,
-    "span": 20
-  },
-  "taskrun.py::main": {
-    "mccabe": 17,
-    "span": 32
-  },
-  "taskrun.py::morning_busy": {
-    "mccabe": 12,
-    "span": 26
-  },
-  "taskrun.py::one": {
-    "mccabe": 11,
-    "span": 56
-  },
-  "taskrun.py::pause_reason": {
-    "mccabe": 15,
-    "span": 28
-  },
-  "taskrun.py::run": {
-    "mccabe": 51,
-    "span": 136
-  },
-  "taskrun.py::stop_left_running": {
-    "mccabe": 13,
-    "span": 27
   }
 }
