@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-LIB = Path(__file__).resolve().parents[1]
+DATACORTEX_LIB = Path(__file__).resolve().parents[2] / "modules" / "datacortex" / "lib"
 
 NOTES = {
     "1-alpha/3-knowledge/zettel/Ideas.md": "Kiwifruit orchard notes about ripening. " * 20,
@@ -54,7 +54,7 @@ def _run(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body, encoding="utf-8")
     env = dict(os.environ, DATACORE_ROOT=str(root), HOME=str(tmp_path))
-    r = subprocess.run([sys.executable, "-c", SCRIPT, str(LIB)], capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", SCRIPT, str(DATACORTEX_LIB)], capture_output=True, text=True,
                        env=env, timeout=60, cwd=str(tmp_path))
     assert r.returncode == 0, r.stderr[-2000:]
     line = next(l for l in r.stdout.splitlines() if l.startswith("RESULT"))

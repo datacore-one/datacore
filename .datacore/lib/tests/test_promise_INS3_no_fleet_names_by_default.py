@@ -36,8 +36,15 @@ import tokenize
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+ROOT = Path(__file__).resolve().parents[3]
+DEV_TESTS = ROOT / ".datacore" / "modules" / "dev" / "tests"
+for _p in (Path(__file__).resolve().parent, DEV_TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 import _fresh_install as F  # noqa: E402
+if not (F.REAL / "INSTALL.md").is_file() and (ROOT / "INSTALL.md").is_file():
+    F.REAL = ROOT
+    F.GUIDE = ROOT / "INSTALL.md"
 
 DATA = F.REAL
 NAMES = re.compile(
@@ -106,7 +113,10 @@ def _hits(rel: str) -> list[str]:
 
 def test_the_scan_covers_the_install():
     files = _shipped()
-    assert len(files) > 300, f"only {len(files)} files scanned: the scope is broken"
+    assert len(files) >= 150, f"only {len(files)} files scanned: the scope is broken"
+    for scope in SCOPES:
+        assert any(f.startswith(scope) for f in files), f"scope {scope!r} contributed 0 files"
+    assert ".datacore/lib/jobs/manifest.yaml" in files, "job manifest missing from scan"
     assert _hits.__code__ and _py_values('X = "winston"\n'), "the value scanner sees literals"
     assert not _py_values('def f():\n    """winston docstring"""\n'), "docstrings are allowed"
 

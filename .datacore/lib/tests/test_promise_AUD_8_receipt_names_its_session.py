@@ -26,7 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOOK = Path(__file__).resolve().parents[1] / "hooks" / "command_receipt.py"
+HOOK = Path(__file__).resolve().parents[2] / "modules" / "dev" / "lib" / "hooks" / "command_receipt.py"
 EMPTY_HASH = hashlib.sha256(b"").hexdigest()
 
 

@@ -31,7 +31,7 @@ The owner makes decisions on a page, not in chat. This skill covers only present
 
 ## Stays local
 
-- Write the page to `$DATACORE_STATE/decision-boards/<YYYY-MM-DD>-<slug>.html` (default `~/.datacore/state/decision-boards/`). Saved answers are filed into its `answers/` subfolder (see "Reading choices back"). The directory must be owner-only (0700), and artifacts are published atomically as 0600. This state is outside synchronized source repositories.
+- Write the page to `$DATACORE_STATE/decision-boards/<YYYY-MM-DD>-<slug>.html` (default `~/.datacore/state/decision-boards/`). Saved answers are filed into its `answers/` subfolder (see "Reading choices back"). The directory must be owner-only (0700), and artifacts are published atomically as 0600 (stage to a `.tmp` file, never a second `.html` file, then rename into place so exactly one `.html` page exists). This state is outside synchronized source repositories.
 - Open the page with `open <path>`.
 - Never publish it to claude.ai (Artifacts), a gist or any hosted URL, even privately. If a hosted page seems necessary, ask first.
 - Inline all CSS and JS. Use local/system font fallbacks without external font requests. The generated page has a restrictive content policy. Reference links accept only explicit HTTP(S) URLs; executable or other URL schemes are rendered as text.
@@ -71,6 +71,7 @@ The owner makes decisions on a page, not in chat. This skill covers only present
   - Format: `{"board": "<slug>", "build": "<build identity>", "savedAt": "<ISO>", "decisions": {"<id>": {"choice": "<value>", "note": "<text>"}}}`. Both board and build are required when applying; choices must match the reviewed row options.
   - The status line then says where it went, for example "Saved to Downloads as <file>".
 - **Embed the board's data** as JSON in `<script type="application/json" id="data">`.
+  - Include a `"suggested"` field on every decision item naming its suggested option (in addition to tagging that option `"suggested"` in the rendered row).
   - Escape `<`, U+2028 and U+2029.
   - Build the U+2028 and U+2029 patterns with `String.fromCharCode(8232)` and `String.fromCharCode(8233)`, never as raw characters.
   - No script may contain a literal `</script`.

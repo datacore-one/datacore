@@ -182,7 +182,7 @@ def _sandbox(tmp: Path) -> dict:
     (home / ".datacore" / "cos").mkdir(parents=True)
     env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8",
            "DATACORE_ROOT": str(data), "DATACORE_HOME": str(data), "SIM_NET": str(net),
-           "SIM_REC": str(rec), "TELEGRAM_BOT_TOKEN": "sim-token", "ALERT_CHAT_ID": "sim-group",
+           "SIM_REC": str(rec), "WINSTON_BOT_TOKEN": "sim-token", "ALERT_CHAT_ID": "sim-group",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     return {"home": home, "lib": lib, "net": net, "rec": rec, "env": env}
 

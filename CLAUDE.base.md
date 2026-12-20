@@ -282,11 +282,24 @@ When the user corrects a recalled fact: call `plur_learn` immediately, then `plu
   its meaning. Write "the hourly inbox import check (R-018) is red", never "R-018 is
   red" — even when the file you are summarising is written in ids and has a glossary.
   Before you send, reread the reply: any code left outside brackets gets its meaning
-  written in its place, and the code moves into brackets or goes. A label in front
-  does not count: "engram ENG-2026-01-01-001" or "DIP-0099" is still a bare id. Say
-  what it holds — "the memory note on how releases are signed (ENG-2026-01-01-001)" —
-  or, when you do not know, what kind of thing it is: "the details are in a memory
-  note (ENG-2026-01-01-001)". The id itself is always inside the brackets.
+  written in its place, and the code moves into brackets or goes. A label or verb in
+  front does not count: never write "engram ENG-2026-01-01-001", "the memory note on
+  that is ENG-2026-01-01-001", "see ENG-2026-01-01-001", or bare "DIP-0099". Say what
+  it holds — "the memory note on how releases are signed (ENG-2026-01-01-001)" — or,
+  when you do not know, what kind of thing it is: "the details are in a memory note
+  (ENG-2026-01-01-001)". Every internal id MUST appear inside parentheses `(...)` or
+  square brackets `[...]`, never bare in prose, after "is" or ":", or in a footer.
+- **Several decisions go on one decision page.** When the owner has more than one or
+  two decisions to make, put all of them on ONE local decision-board HTML page using
+  the `decision-board` skill (`$DATACORE_STATE/decision-boards/<YYYY-MM-DD>-<slug>.html`)
+  — never answer only as a chat list. Every decision row carries a suggested answer
+  tagged `"suggested"` and a note field. Keep the page local; never publish to a
+  hosted URL.
+- **Reusable scripts live in the permanent tool folders.** Any script worth reusing
+  goes in `.datacore/lib/` (core tools) or `.datacore/modules/<name>/lib/` (module
+  tools). Write it directly there with the `Write` tool and run it with
+  `python3 .datacore/lib/<script>.py …`. Never leave reusable scripts in `/tmp`,
+  `$TMPDIR`, a top-level `scripts/` folder, or only as an inline one-off in chat.
 - **A report is saved before it is answered.** Any audit, review, report or hand-off
   you produce is written to a file in the repository (or filed as an issue) in the
   same turn, before you reply; the reply summarises it and names the path. A report

@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 LIB = Path(__file__).resolve().parents[1]
-WRAPPER = LIB / "hooks" / "plur_inject_wrapper.py"
+WRAPPER = LIB.parent / "modules" / "datacortex" / "lib" / "hooks" / "plur_inject_wrapper.py"
 ROOT = LIB.parents[1]
 QUESTION = "How do trades settle, and what is the house style for commit messages?"
 
