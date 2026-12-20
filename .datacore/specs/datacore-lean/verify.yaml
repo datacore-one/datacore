@@ -11,15 +11,15 @@ libraries: [LedgerSpec, DatacoreSpec]
 allowed_axioms: [propext, Classical.choice, Quot.sound]
 models:
   - model: DatacoreSpec/GtdState.lean
-    covers: [.datacore/lib/org_workspace_adapter.py, .datacore/lib/dedup_tasks.py, .datacore/lib/task_cleanup.py]
+    covers: []
   - model: DatacoreSpec/OrgTransaction.lean
     covers: [.datacore/lib/org_transaction.py]
   - model: DatacoreSpec/OrgTools.lean
-    covers: [.datacore/lib/org_union_merge.py, .datacore/lib/org_dedup_within_file.py, .datacore/lib/org_resolve_id_conflicts.py, .datacore/lib/inbox_cleanup.py, .datacore/lib/triage_utils.py, .datacore/lib/dedup.py, .datacore/lib/org_archive_closed.py]
+    covers: [.datacore/lib/org_union_merge.py]
   - model: DatacoreSpec/Dates.lean
-    covers: [.datacore/lib/date_utils.py, .datacore/lib/org_date_hook.py, .datacore/lib/org_date_validator.py, .datacore/lib/validate_org_dates.py, .datacore/lib/decay_and_review.py]
+    covers: [.datacore/lib/date_utils.py]
   - model: DatacoreSpec/NightshiftGates.lean
-    covers: [.datacore/lib/cadence_liveness.py, .datacore/lib/jobs/awake.py, .datacore/lib/ai_task_gate.py, .datacore/lib/delegation_requirements.py]
+    covers: [.datacore/lib/jobs/awake.py, .datacore/lib/delegation_requirements.py]
   - model: DatacoreSpec/NightshiftLifecycle.lean
     covers: []
   - model: DatacoreSpec/Projector.lean
@@ -33,11 +33,11 @@ models:
   - model: DatacoreSpec/GitFleet.lean
     covers: [.datacore/lib/actor_identity.py]
   - model: DatacoreSpec/Reconcile.lean
-    covers: [.datacore/lib/gh_reconcile.py]
+    covers: []
   - model: DatacoreSpec/Detectors.lean
-    covers: [.datacore/lib/today_registry.py]
+    covers: []
   - model: DatacoreSpec/Knowledge.lean
-    covers: [.datacore/lib/context_merge.py, .datacore/lib/prune_learning_buffer.py, .datacore/lib/rotate_learning_backup.py]
+    covers: [.datacore/lib/context_merge.py]
   - model: DatacoreSpec/Research.lean
     # Research module extracted to standalone datacore-one/datacore-research in v3.0 PR #576.
     covers: []

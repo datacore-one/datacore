@@ -703,6 +703,13 @@ def _send(text, to):
         return False
 
 
+def _load_intent_graph():
+    gtd_lib = Path(__file__).resolve().parents[1] / "modules" / "gtd" / "lib"
+    if gtd_lib.is_dir() and str(gtd_lib) not in sys.path:
+        sys.path.append(str(gtd_lib))
+    from priority_score import IntentGraph
+    return IntentGraph
+
 def main(argv=None, send=None, is_person=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", choices=("check", "who", "outcomes", "canary", "review"))
@@ -732,7 +739,7 @@ def main(argv=None, send=None, is_person=None):
                       verdict_path=a.state_dir / "delegation-canary.json")
     if a.cmd == "review":
         try:
-            from priority_score import IntentGraph
+            IntentGraph = _load_intent_graph()
             graph, errors = IntentGraph.load(a.root), {}
             lanes = {k for k, n in graph.nodes.items() if str(n.switch).strip().lower() == "on"}
         except Exception as exc:  # noqa: BLE001 -- dated wakes still run; nothing is approved without the graph

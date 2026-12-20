@@ -47,7 +47,8 @@ LISTS = ("next_actions.org",)
 GENERATED_ELSEWHERE = ("nightshift.org",)
 REFUSED_DIR = Path(".datacore") / "state" / "projection" / "refused"
 TRIAL = Path(".datacore") / "state" / "projection" / "readonly-trial.json"
-ADAPTER = LIB / "org_workspace_adapter.py"
+_GTD_LIB = LIB.parent / "modules" / "gtd" / "lib"
+ADAPTER = (_GTD_LIB / "org_workspace_adapter.py") if (_GTD_LIB / "org_workspace_adapter.py").exists() else (LIB / "org_workspace_adapter.py")
 
 _regenerating: ContextVar[bool] = ContextVar("org_readonly_regenerating", default=False)
 
@@ -476,6 +477,8 @@ def restore(space) -> str:
 
 
 def _run_adapter(argv):
+    if _GTD_LIB.is_dir() and str(_GTD_LIB) not in sys.path:
+        sys.path.insert(0, str(_GTD_LIB))
     import org_workspace_adapter as adapter
     args = adapter.build_parser().parse_args(argv)
     return adapter.COMMAND_MAP[args.command](args)

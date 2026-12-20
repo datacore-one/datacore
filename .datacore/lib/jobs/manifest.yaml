@@ -78,7 +78,7 @@ jobs:
   - name: box-knowledge-lint
     machine: box
     schedule: "15 6 * * 0"
-    cmd: "python3 ~/Data/.datacore/lib/knowledge_lint.py --all-spaces --state ~/.datacore/state/knowledge-lint.json >> ~/.datacore/cos/knowledge-lint.log 2>&1"
+    cmd: "python3 ~/Data/.datacore/modules/datacortex/lib/knowledge_lint.py --all-spaces --state ~/.datacore/state/knowledge-lint.json >> ~/.datacore/cos/knowledge-lint.log 2>&1"
     # Exit 1 is "ran, found new broken links" -- a finding the regex reports.
     exit_ok: [0, 1]
     on_fail: telegram
@@ -407,7 +407,7 @@ jobs:
   - name: box-today-registration
     machine: box
     schedule: "cron 20 3 * * * on the box"
-    cmd: "python3 ~/Data/.datacore/lib/today_registry.py --validate"
+    cmd: "python3 ~/Data/.datacore/modules/gtd/lib/today_registry.py --validate"
     # A list, not `true`: jobs/run.py builds a set from it and crashes on a bool
     # (found on the mac's twin, 2026-09-22). Exit 1 is "ran, found problems".
     exit_ok: [0, 1]
@@ -433,7 +433,7 @@ jobs:
     # /today (it just merged), and it comes before the person runs /today.
     trigger: join
     schedule: "on join: visitor_join.py runs it after every converged join"
-    cmd: "cd ~/Data && ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/today-registration.log -- python3 ~/Data/.datacore/lib/today_registry.py --validate"
+    cmd: "cd ~/Data && ~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/today-registration.log -- python3 ~/Data/.datacore/modules/gtd/lib/today_registry.py --validate"
     # A list, not `true`: run.py builds a set from it, and `true` crashed the
     # envelope the first time this ran through it (the join, 2026-09-22). The
     # validator exits 1 for "ran, found problems"; the regex below judges that.
@@ -469,7 +469,7 @@ jobs:
     # retire it. If it is still red in a month, the answer is to retire what
     # nobody runs, not to widen the threshold.
     schedule: "cron 40 7 * * * on the box"
-    cmd: "python3 ~/Data/.datacore/lib/cadence_liveness.py"
+    cmd: "python3 ~/Data/.datacore/modules/ventures/lib/cadence_liveness.py"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/cadence-liveness.log"
@@ -1062,7 +1062,7 @@ jobs:
   - name: morning-repair-sweep
     machine: box
     schedule: "0 2 * * *"
-    cmd: "cd ~/Data && DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/morning_repair.py sweep"
+    cmd: "cd ~/Data && DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/lib/morning_repair.py sweep"
     on_fail: telegram
     artifacts:
       # Newest file, judged by age: `{today}` cannot exist between midnight and
@@ -1075,7 +1075,7 @@ jobs:
   - name: morning-repair-recheck
     machine: box
     schedule: "30 3 * * *"
-    cmd: "cd ~/Data && DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/lib/morning_repair.py recheck"
+    cmd: "cd ~/Data && DATACORE_ROOT=~/Data /usr/bin/python3 ~/Data/.datacore/modules/chief-of-staff/lib/morning_repair.py recheck"
     on_fail: telegram
     artifacts:
       # Newest file, judged by age: `{today}` cannot exist before the 03:30 run.
@@ -1908,7 +1908,7 @@ jobs:
     # owner arrives, never on a clock.
     trigger: arrival
     schedule: "on arrival: visitor_join.py runs it after the first converged join of a session"
-    cmd: "/usr/bin/python3 ~/Data/.datacore/lib/extract_recall_events.py --since $(date -v-2d +%F) --quiet >> ~/.plur/observations/extract.log 2>&1"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/datacortex/lib/extract_recall_events.py --since $(date -v-2d +%F) --quiet >> ~/.plur/observations/extract.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.plur/observations/extract.log"
@@ -2013,7 +2013,7 @@ jobs:
     every: day
     after: "08:25"
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick once its window opens (every day, not before its after hour)"
-    cmd: "~/Data/.datacore/lib/open_daily_briefing.sh"
+    cmd: "~/Data/.datacore/modules/chief-of-staff/lib/open_daily_briefing.sh"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/daily-briefing-open.log"
@@ -2033,7 +2033,7 @@ jobs:
     every: day
     after: "08:30"
     schedule: "on arrival: visitor_join.py runs it at the first converged join or tick once its window opens (every day, not before its after hour)"
-    cmd: "/usr/bin/python3 ~/Data/.datacore/lib/morning_journal.py >> ~/.datacore/state/morning-journal.log 2>&1"
+    cmd: "/usr/bin/python3 ~/Data/.datacore/modules/datacortex/lib/morning_journal.py >> ~/.datacore/state/morning-journal.log 2>&1"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/morning-journal.log"   # was launchd's /tmp StandardOutPath
@@ -2073,7 +2073,7 @@ jobs:
     # A stream, not a duty: launchd re-runs it every 300 s, only while awake.
     trigger: awake
     schedule: "while awake: launchd StartInterval 300s stream (io.datacore.state-sync, RunAtLoad)"
-    cmd: "/bin/bash ~/Data/.datacore/lib/sync_state_from_nightshift.sh"
+    cmd: "/bin/bash ~/Data/.datacore/modules/nightshift/lib/sync_state_from_nightshift.sh"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state-sync.log"
