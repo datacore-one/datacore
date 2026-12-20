@@ -247,9 +247,10 @@ if git diff --cached --name-only | grep -q '^roadmap\.yaml$'; then
     [ -f "$_c" ] && { _rv="$_c"; break; }
   done
   if [ -n "$_rv" ]; then
-    if ! python3 "$_rv" >/dev/null 2>&1; then
+    _space_dir=$(git rev-parse --show-toplevel)
+    if ! python3 "$_rv" --space "$_space_dir" >/dev/null 2>&1; then
       printf "\n\033[1;31mROADMAP INVALID\033[0m — see the errors:\n"
-      python3 "$_rv" 2>&1 | tail -20
+      python3 "$_rv" --space "$_space_dir" 2>&1 | tail -20
       fail=1
     fi
   else
