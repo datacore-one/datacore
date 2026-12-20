@@ -7,34 +7,6 @@
     "mccabe": 11,
     "span": 16
   },
-  "agent_wrap_up.py::changed_paths": {
-    "mccabe": 15,
-    "span": 26
-  },
-  "agent_wrap_up.py::main": {
-    "mccabe": 13,
-    "span": 47
-  },
-  "agent_wrap_up.py::wrap_up": {
-    "mccabe": 12,
-    "span": 56
-  },
-  "agent_wrap_up.py::write_journal": {
-    "mccabe": 16,
-    "span": 33
-  },
-  "ai_task_gate.py::main": {
-    "mccabe": 25,
-    "span": 70
-  },
-  "apply_focus_context.py::find_projects": {
-    "mccabe": 11,
-    "span": 34
-  },
-  "apply_focus_context.py::main": {
-    "mccabe": 14,
-    "span": 29
-  },
   "approvals_policy.py::_with_local_overlay": {
     "mccabe": 15,
     "span": 45
@@ -42,74 +14,6 @@
   "approvals_policy.py::load_policy": {
     "mccabe": 65,
     "span": 160
-  },
-  "archive_files.py::archive_file": {
-    "mccabe": 13,
-    "span": 26
-  },
-  "audit_engram_shape.py::collect": {
-    "mccabe": 12,
-    "span": 44
-  },
-  "audit_engram_shape.py::main": {
-    "mccabe": 33,
-    "span": 121
-  },
-  "audit_engram_shape.py::pinned_budget_report": {
-    "mccabe": 22,
-    "span": 80
-  },
-  "audit_engram_shape.py::summarise": {
-    "mccabe": 21,
-    "span": 45
-  },
-  "audit_engram_shape.py::voice_slice": {
-    "mccabe": 11,
-    "span": 14
-  },
-  "audit_recall_coverage.py::audit_file": {
-    "mccabe": 12,
-    "span": 26
-  },
-  "audit_recall_coverage.py::iter_targets": {
-    "mccabe": 19,
-    "span": 38
-  },
-  "audit_recall_coverage.py::main": {
-    "mccabe": 26,
-    "span": 56
-  },
-  "blockers_prompt.py::main": {
-    "mccabe": 12,
-    "span": 77
-  },
-  "bounded_dns.py::resolve": {
-    "mccabe": 11,
-    "span": 25
-  },
-  "cadence_liveness.py::_unrunnable": {
-    "mccabe": 13,
-    "span": 48
-  },
-  "cadence_liveness.py::collect_states": {
-    "mccabe": 27,
-    "span": 93
-  },
-  "cadence_liveness.py::scheduled_state": {
-    "mccabe": 47,
-    "span": 125
-  },
-  "cadence_liveness.py::sunset_reviews": {
-    "mccabe": 19,
-    "span": 34
-  },
-  "command_steps.py::_summary": {
-    "mccabe": 12,
-    "span": 13
-  },
-  "command_steps.py::parse_steps": {
-    "mccabe": 12,
-    "span": 19
   },
   "commit_gate.py::_record": {
     "mccabe": 11,
@@ -146,10 +50,6 @@
   "context_merge.py::shared_layer_refusal": {
     "mccabe": 13,
     "span": 44
-  },
-  "continuation_tasks.py::main": {
-    "mccabe": 12,
-    "span": 24
   },
   "credential_access.py::_cmd_cross_host": {
     "mccabe": 11,
@@ -267,42 +167,6 @@
     "mccabe": 16,
     "span": 49
   },
-  "decay_and_review.py::generate_report": {
-    "mccabe": 12,
-    "span": 108
-  },
-  "decay_and_review.py::load_engram_statements": {
-    "mccabe": 23,
-    "span": 69
-  },
-  "decision_board_collect.py::find_board": {
-    "mccabe": 14,
-    "span": 15
-  },
-  "decision_board_collect.py::records": {
-    "mccabe": 12,
-    "span": 20
-  },
-  "deck_render.py::main": {
-    "mccabe": 11,
-    "span": 63
-  },
-  "deck_render.py::render_slide": {
-    "mccabe": 12,
-    "span": 27
-  },
-  "dedup.py::find_duplicates": {
-    "mccabe": 14,
-    "span": 49
-  },
-  "dedup.py::main": {
-    "mccabe": 9,
-    "span": 54
-  },
-  "dedup_tasks.py::main": {
-    "mccabe": 22,
-    "span": 44
-  },
   "delegation.py::_finding": {
     "mccabe": 19,
     "span": 26
@@ -342,22 +206,6 @@
   "delegation.py::who_text": {
     "mccabe": 11,
     "span": 15
-  },
-  "delegation_receipt.py::_commit": {
-    "mccabe": 13,
-    "span": 44
-  },
-  "delegation_receipt.py::fresh_hours": {
-    "mccabe": 18,
-    "span": 20
-  },
-  "dicom_export.py::export": {
-    "mccabe": 12,
-    "span": 43
-  },
-  "engram_corpus_analysis.py::analyse": {
-    "mccabe": 119,
-    "span": 118
   },
   "env_utils.py::parse_env_file": {
     "mccabe": 15,
@@ -419,14 +267,6 @@
     "mccabe": 16,
     "span": 76
   },
-  "extract_recall_events.py::main": {
-    "mccabe": 27,
-    "span": 99
-  },
-  "extract_recall_events.py::parse_session": {
-    "mccabe": 33,
-    "span": 140
-  },
   "file_utils.py::atomic_write_text_within": {
     "mccabe": 13,
     "span": 91
@@ -439,74 +279,6 @@
     "mccabe": 24,
     "span": 77
   },
-  "find_failed_recalls.py::analyze": {
-    "mccabe": 41,
-    "span": 123
-  },
-  "find_failed_recalls.py::main": {
-    "mccabe": 15,
-    "span": 56
-  },
-  "find_reconnection_candidates.py::main": {
-    "mccabe": 18,
-    "span": 76
-  },
-  "find_reconnection_candidates.py::score_contact": {
-    "mccabe": 11,
-    "span": 48
-  },
-  "firm_journal_line.py::day_line": {
-    "mccabe": 11,
-    "span": 14
-  },
-  "firm_journal_line.py::write_line": {
-    "mccabe": 12,
-    "span": 25
-  },
-  "generated_notes.py::create_note": {
-    "mccabe": 14,
-    "span": 36
-  },
-  "gh_reconcile.py::_check_github_ref_uncached": {
-    "mccabe": 16,
-    "span": 77
-  },
-  "gh_reconcile.py::_extract_bare_refs_from": {
-    "mccabe": 20,
-    "span": 54
-  },
-  "gh_reconcile.py::check_nightshift_output_archived": {
-    "mccabe": 14,
-    "span": 61
-  },
-  "gh_reconcile.py::extract_github_refs": {
-    "mccabe": 14,
-    "span": 52
-  },
-  "gh_reconcile.py::load_config": {
-    "mccabe": 19,
-    "span": 68
-  },
-  "gh_reconcile.py::mark_task_done": {
-    "mccabe": 10,
-    "span": 64
-  },
-  "gh_reconcile.py::parse_org_tasks": {
-    "mccabe": 19,
-    "span": 83
-  },
-  "gh_reconcile.py::reconcile_all": {
-    "mccabe": 26,
-    "span": 103
-  },
-  "gh_reconcile.py::reconcile_file": {
-    "mccabe": 26,
-    "span": 128
-  },
-  "gh_reconcile.py::verify_patterns": {
-    "mccabe": 16,
-    "span": 37
-  },
   "git_compact.py::main": {
     "mccabe": 12,
     "span": 42
@@ -514,10 +286,6 @@
   "git_privacy.py::validate_public_tree": {
     "mccabe": 14,
     "span": 27
-  },
-  "gitea_pull_webhook.py::Handler.do_POST": {
-    "mccabe": 16,
-    "span": 58
   },
   "gitsync.py::_report": {
     "mccabe": 30,
@@ -578,42 +346,6 @@
   "gitsync.py::take_updates": {
     "mccabe": 18,
     "span": 31
-  },
-  "gtd_decision_board.py::_ops": {
-    "mccabe": 22,
-    "span": 50
-  },
-  "gtd_decision_board.py::_prepare": {
-    "mccabe": 19,
-    "span": 34
-  },
-  "gtd_decision_board.py::_validate_rows": {
-    "mccabe": 22,
-    "span": 19
-  },
-  "gtd_decision_board.py::_validate_saved": {
-    "mccabe": 18,
-    "span": 20
-  },
-  "gtd_decision_board.py::build": {
-    "mccabe": 86,
-    "span": 180
-  },
-  "gtd_decision_board.py::classify": {
-    "mccabe": 64,
-    "span": 68
-  },
-  "handover.py::_go": {
-    "mccabe": 36,
-    "span": 102
-  },
-  "handover.py::cmd_checkpoint": {
-    "mccabe": 30,
-    "span": 65
-  },
-  "handover.py::permission_args": {
-    "mccabe": 20,
-    "span": 48
   },
   "harness/adapters/antigravity.py::AntigravityAdapter.pre_tool_use": {
     "mccabe": 12,
@@ -851,61 +583,9 @@
     "mccabe": 11,
     "span": 37
   },
-  "idea_promote.py::main": {
-    "mccabe": 26,
-    "span": 53
-  },
-  "inbox_cleanup.py::clean": {
-    "mccabe": 32,
-    "span": 54
-  },
-  "inbox_cleanup.py::main": {
-    "mccabe": 19,
-    "span": 43
-  },
-  "inbox_dedup.py::dedup": {
-    "mccabe": 14,
-    "span": 43
-  },
-  "inbox_dedup.py::dedup_exact": {
-    "mccabe": 13,
-    "span": 37
-  },
-  "inbox_dedup.py::main": {
-    "mccabe": 12,
-    "span": 36
-  },
-  "inbox_dedup.py::run_all_spaces": {
-    "mccabe": 12,
-    "span": 22
-  },
   "install_identity.py::add_principal": {
     "mccabe": 26,
     "span": 54
-  },
-  "intent_graph_scaffold.py::main": {
-    "mccabe": 13,
-    "span": 46
-  },
-  "intent_graph_scaffold.py::render": {
-    "mccabe": 19,
-    "span": 74
-  },
-  "intent_merge.py::completed": {
-    "mccabe": 12,
-    "span": 36
-  },
-  "intent_merge.py::merge": {
-    "mccabe": 25,
-    "span": 47
-  },
-  "intent_review.py::build": {
-    "mccabe": 32,
-    "span": 135
-  },
-  "intent_tasks.py::place": {
-    "mccabe": 12,
-    "span": 38
   },
   "jobcheck.py::check_artifact": {
     "mccabe": 11,
@@ -959,62 +639,6 @@
     "mccabe": 15,
     "span": 15
   },
-  "journal_parser.py::detect_session_type": {
-    "mccabe": 13,
-    "span": 19
-  },
-  "journal_parser.py::extract_trading_data": {
-    "mccabe": 11,
-    "span": 39
-  },
-  "journal_parser.py::index_journal_file": {
-    "mccabe": 12,
-    "span": 120
-  },
-  "journal_parser.py::parse_journal_file": {
-    "mccabe": 6,
-    "span": 52
-  },
-  "journal_parser.py::scan_journal_files": {
-    "mccabe": 19,
-    "span": 44
-  },
-  "journal_parser.py::sync_journals_to_db": {
-    "mccabe": 19,
-    "span": 78
-  },
-  "journal_repair.py::main": {
-    "mccabe": 13,
-    "span": 29
-  },
-  "journal_repair.py::nest": {
-    "mccabe": 26,
-    "span": 29
-  },
-  "knowledge_commit.py::_commit_off_branch": {
-    "mccabe": 43,
-    "span": 109
-  },
-  "knowledge_commit.py::_commit_selected": {
-    "mccabe": 21,
-    "span": 58
-  },
-  "knowledge_commit.py::commit_to_branch": {
-    "mccabe": 23,
-    "span": 73
-  },
-  "knowledge_lint.py::check_broken_links": {
-    "mccabe": 20,
-    "span": 50
-  },
-  "knowledge_lint.py::main": {
-    "mccabe": 18,
-    "span": 65
-  },
-  "late_api_wrapper.py::LateAPIClient.create_post": {
-    "mccabe": 11,
-    "span": 76
-  },
   "ledger_attest.py::_identity": {
     "mccabe": 12,
     "span": 70
@@ -1031,89 +655,9 @@
     "mccabe": 13,
     "span": 33
   },
-  "markdown_sections.py::append_section": {
-    "mccabe": 18,
-    "span": 25
-  },
-  "markdown_sections.py::normalize_section": {
-    "mccabe": 11,
-    "span": 23
-  },
-  "markdown_sections.py::sections": {
-    "mccabe": 11,
-    "span": 13
-  },
-  "mbox_search.py::body_text": {
-    "mccabe": 19,
-    "span": 45
-  },
-  "mbox_search.py::extract": {
-    "mccabe": 35,
-    "span": 88
-  },
-  "mbox_search.py::main": {
-    "mccabe": 18,
-    "span": 76
-  },
-  "mbox_search.py::search": {
-    "mccabe": 31,
-    "span": 60
-  },
-  "media_index.py::format_index": {
-    "mccabe": 7,
-    "span": 53
-  },
-  "media_store.py::backup": {
-    "mccabe": 15,
-    "span": 33
-  },
-  "media_store.py::main": {
-    "mccabe": 13,
-    "span": 30
-  },
-  "merge_outbox_into_archive.py::main": {
-    "mccabe": 17,
-    "span": 31
-  },
-  "merge_outbox_into_archive.py::plan": {
-    "mccabe": 25,
-    "span": 33
-  },
-  "migrate_recall.py::main": {
-    "mccabe": 14,
-    "span": 45
-  },
   "model_routing.py::pick_model": {
     "mccabe": 18,
     "span": 104
-  },
-  "morning_journal.py::main": {
-    "mccabe": 13,
-    "span": 62
-  },
-  "morning_repair.py::_needs": {
-    "mccabe": 16,
-    "span": 34
-  },
-  "morning_repair.py::_task_line": {
-    "mccabe": 15,
-    "span": 27
-  },
-  "morning_repair.py::delegate": {
-    "mccabe": 25,
-    "span": 74
-  },
-  "morning_repair.py::mail_triage": {
-    "mccabe": 15,
-    "span": 18
-  },
-  "morning_repair.py::recheck": {
-    "mccabe": 37,
-    "span": 66
-  },
-  "morning_repair.py::sweep": {
-    "mccabe": 32,
-    "span": 56
   },
   "needs_gate.py::met": {
     "mccabe": 15,
@@ -1122,34 +666,6 @@
   "needs_gate.py::this_machine": {
     "mccabe": 20,
     "span": 28
-  },
-  "nightshift_archival.py::archive_nightshift_reports": {
-    "mccabe": 19,
-    "span": 118
-  },
-  "nightshift_archival.py::load_settings": {
-    "mccabe": 11,
-    "span": 36
-  },
-  "nightshift_archival.py::main": {
-    "mccabe": 21,
-    "span": 132
-  },
-  "nightshift_queue_board.py::apply": {
-    "mccabe": 19,
-    "span": 33
-  },
-  "nightshift_recover_stranded.py::main": {
-    "mccabe": 19,
-    "span": 40
-  },
-  "nightshift_recover_stranded.py::prune_repo": {
-    "mccabe": 14,
-    "span": 44
-  },
-  "nightshift_recover_stranded.py::recover_repo": {
-    "mccabe": 27,
-    "span": 102
   },
   "observation_metadata.py::append": {
     "mccabe": 13,
@@ -1166,70 +682,6 @@
   "observation_metadata.py::validated": {
     "mccabe": 19,
     "span": 28
-  },
-  "ocr-server/server.py::_ocr_pdf_pages": {
-    "mccabe": 14,
-    "span": 46
-  },
-  "ocr-server/server.py::extract_text_from_pdf": {
-    "mccabe": 21,
-    "span": 63
-  },
-  "org_archive_closed.py::_spans": {
-    "mccabe": 15,
-    "span": 20
-  },
-  "org_archive_closed.py::archive_closed": {
-    "mccabe": 21,
-    "span": 39
-  },
-  "org_date_validator.py::validate_file": {
-    "mccabe": 14,
-    "span": 52
-  },
-  "org_dedup_within_file.py::_dedup": {
-    "mccabe": 24,
-    "span": 66
-  },
-  "org_dedup_within_file.py::split_blocks": {
-    "mccabe": 11,
-    "span": 28
-  },
-  "org_guard.py::shell_write_target": {
-    "mccabe": 31,
-    "span": 40
-  },
-  "org_parser.py::archive_task": {
-    "mccabe": 20,
-    "span": 99
-  },
-  "org_parser.py::index_org_file": {
-    "mccabe": 10,
-    "span": 112
-  },
-  "org_parser.py::parse_deadlines": {
-    "mccabe": 11,
-    "span": 46
-  },
-  "org_parser.py::parse_org_file": {
-    "mccabe": 21,
-    "span": 120
-  },
-  "org_parser.py::query_tasks": {
-    "mccabe": 8,
-    "span": 58
-  },
-  "org_parser.py::scan_org_files": {
-    "mccabe": 11,
-    "span": 34
-  },
-  "org_parser.py::sync_org_to_db": {
-    "mccabe": 13,
-    "span": 69
-  },
-  "org_parser.py::write_clock_entry": {
-    "mccabe": 18,
-    "span": 87
   },
   "org_readonly.py::_commit_taskledger": {
     "mccabe": 29,
@@ -1255,26 +707,6 @@
     "mccabe": 32,
     "span": 50
   },
-  "org_resolve_id_conflicts.py::_resolve": {
-    "mccabe": 20,
-    "span": 52
-  },
-  "org_state_lint.py::lint": {
-    "mccabe": 20,
-    "span": 49
-  },
-  "org_tag_audit.py::audit_file": {
-    "mccabe": 14,
-    "span": 39
-  },
-  "org_tag_audit.py::main": {
-    "mccabe": 11,
-    "span": 33
-  },
-  "org_tag_normalize.py::fix_line": {
-    "mccabe": 17,
-    "span": 53
-  },
   "org_transaction.py::recover": {
     "mccabe": 20,
     "span": 38
@@ -1287,89 +719,9 @@
     "mccabe": 22,
     "span": 52
   },
-  "org_workspace_adapter.py::_admit_to_generated": {
-    "mccabe": 24,
-    "span": 53
-  },
-  "org_workspace_adapter.py::_assignee_from_tags": {
-    "mccabe": 11,
-    "span": 38
-  },
-  "org_workspace_adapter.py::_observed": {
-    "mccabe": 11,
-    "span": 29
-  },
-  "org_workspace_adapter.py::build_parser": {
-    "mccabe": 1,
-    "span": 119
-  },
-  "org_workspace_adapter.py::cmd_add": {
-    "mccabe": 45,
-    "span": 145
-  },
-  "org_workspace_adapter.py::cmd_archive_done": {
-    "mccabe": 11,
-    "span": 41
-  },
-  "org_workspace_adapter.py::cmd_complete": {
-    "mccabe": 15,
-    "span": 45
-  },
-  "org_workspace_adapter.py::cmd_count": {
-    "mccabe": 15,
-    "span": 43
-  },
-  "org_workspace_adapter.py::cmd_deadlines": {
-    "mccabe": 12,
-    "span": 30
-  },
-  "org_workspace_adapter.py::cmd_effort_summary": {
-    "mccabe": 11,
-    "span": 51
-  },
-  "org_workspace_adapter.py::cmd_ensure_ids": {
-    "mccabe": 10,
-    "span": 57
-  },
-  "org_workspace_adapter.py::cmd_list": {
-    "mccabe": 14,
-    "span": 19
-  },
-  "org_workspace_adapter.py::cmd_move": {
-    "mccabe": 26,
-    "span": 75
-  },
-  "org_workspace_adapter.py::cmd_project_health": {
-    "mccabe": 33,
-    "span": 78
-  },
-  "org_workspace_adapter.py::cmd_update": {
-    "mccabe": 31,
-    "span": 97
-  },
-  "org_workspace_adapter.py::cmd_write_clock": {
-    "mccabe": 13,
-    "span": 53
-  },
   "owner_controls.py::wanted": {
     "mccabe": 15,
     "span": 25
-  },
-  "plur_brand_pdf.py::css": {
-    "mccabe": 3,
-    "span": 109
-  },
-  "plur_brand_pdf.py::structure": {
-    "mccabe": 4,
-    "span": 52
-  },
-  "plur_mcp_call.py::main": {
-    "mccabe": 8,
-    "span": 64
-  },
-  "plur_secret_exposure_scan.py::main": {
-    "mccabe": 21,
-    "span": 61
   },
   "plur_store_sync.py::PlurLock.__enter__": {
     "mccabe": 13,
@@ -1407,18 +759,6 @@
     "mccabe": 14,
     "span": 13
   },
-  "plur_token_refresh.py::main": {
-    "mccabe": 31,
-    "span": 110
-  },
-  "post_standup.py::main": {
-    "mccabe": 12,
-    "span": 50
-  },
-  "post_standup.py::own_space_only": {
-    "mccabe": 11,
-    "span": 37
-  },
   "pre_push_scan.py::main": {
     "mccabe": 44,
     "span": 142
@@ -1426,42 +766,6 @@
   "preserved_yaml.py::validate_tree.visit": {
     "mccabe": 15,
     "span": 27
-  },
-  "priority_score.py::IntentGraph._project_gaps": {
-    "mccabe": 17,
-    "span": 29
-  },
-  "priority_score.py::IntentGraph._read_org": {
-    "mccabe": 25,
-    "span": 43
-  },
-  "priority_score.py::IntentGraph._read_spotlight": {
-    "mccabe": 23,
-    "span": 31
-  },
-  "priority_score.py::IntentGraph._read_tag_map": {
-    "mccabe": 13,
-    "span": 52
-  },
-  "priority_score.py::IntentGraph._read_tag_map.entry": {
-    "mccabe": 12,
-    "span": 18
-  },
-  "priority_score.py::IntentGraph._validate_dag": {
-    "mccabe": 11,
-    "span": 18
-  },
-  "priority_score.py::IntentGraph.gaps": {
-    "mccabe": 26,
-    "span": 61
-  },
-  "priority_score.py::IntentGraph.match": {
-    "mccabe": 17,
-    "span": 34
-  },
-  "priority_score.py::_cli": {
-    "mccabe": 16,
-    "span": 40
   },
   "process_run.py::_watch": {
     "mccabe": 12,
@@ -1471,137 +775,13 @@
     "mccabe": 17,
     "span": 42
   },
-  "prune_learning_buffer.py::load_engram_index": {
-    "mccabe": 20,
-    "span": 76
-  },
-  "prune_learning_buffer.py::main": {
-    "mccabe": 9,
-    "span": 83
-  },
-  "prune_learning_buffer.py::prune_file": {
-    "mccabe": 18,
-    "span": 79
-  },
-  "prune_slide_renders.py::main": {
-    "mccabe": 17,
-    "span": 59
-  },
-  "public_download.py::_fetch": {
-    "mccabe": 46,
-    "span": 151
-  },
-  "public_download.py::_fetch.connect": {
-    "mccabe": 12,
-    "span": 34
-  },
-  "public_download.py::declared_proxy": {
-    "mccabe": 12,
-    "span": 23
-  },
-  "query_library.py::search_content": {
-    "mccabe": 5,
-    "span": 69
-  },
   "relay_client.py::post_event": {
     "mccabe": 11,
     "span": 13
   },
-  "review_mining.py::PlaywrightScraperAdapter.fetch": {
-    "mccabe": 25,
-    "span": 112
-  },
-  "review_mining.py::SerpAPIAdapter.fetch": {
-    "mccabe": 28,
-    "span": 91
-  },
-  "review_mining.py::_print_summary": {
-    "mccabe": 21,
-    "span": 50
-  },
-  "review_mining.py::main": {
-    "mccabe": 6,
-    "span": 61
-  },
-  "roadmap_drift.py::main": {
-    "mccabe": 34,
-    "span": 101
-  },
-  "roadmap_init.py::main": {
-    "mccabe": 14,
-    "span": 55
-  },
-  "roadmap_render.py::execution_html": {
-    "mccabe": 19,
-    "span": 94
-  },
-  "roadmap_render.py::render_html": {
-    "mccabe": 23,
-    "span": 197
-  },
-  "roadmap_render.py::render_intents": {
-    "mccabe": 12,
-    "span": 25
-  },
-  "roadmap_render.py::render_milestones": {
-    "mccabe": 29,
-    "span": 65
-  },
-  "roadmap_validate.py::main": {
-    "mccabe": 20,
-    "span": 57
-  },
-  "roadmap_validate.py::report_orphans": {
-    "mccabe": 17,
-    "span": 46
-  },
-  "roadmap_validate.py::validate": {
-    "mccabe": 48,
-    "span": 103
-  },
-  "rotate_learning_backup.py::rotate_spaces": {
-    "mccabe": 15,
-    "span": 30
-  },
   "secret_http.py::urlopen": {
     "mccabe": 15,
     "span": 28
-  },
-  "session_archive.py::archive": {
-    "mccabe": 12,
-    "span": 77
-  },
-  "session_archive.py::main": {
-    "mccabe": 19,
-    "span": 71
-  },
-  "session_archive.py::summarize": {
-    "mccabe": 49,
-    "span": 141
-  },
-  "session_bootstrap.py::main": {
-    "mccabe": 19,
-    "span": 85
-  },
-  "session_cleanup.py::_log_unwrapped_session": {
-    "mccabe": 11,
-    "span": 26
-  },
-  "session_learning_sweep.py::build_prompt": {
-    "mccabe": 6,
-    "span": 60
-  },
-  "session_learning_sweep.py::sweep_once": {
-    "mccabe": 15,
-    "span": 67
-  },
-  "session_time_guardian.py::main": {
-    "mccabe": 14,
-    "span": 47
-  },
-  "session_token_count.py::main": {
-    "mccabe": 16,
-    "span": 101
   },
   "spaces.py::_configuration": {
     "mccabe": 24,
@@ -1634,174 +814,6 @@
   "spaces.py::discover_spaces": {
     "mccabe": 25,
     "span": 96
-  },
-  "speech_transport.py::_audio_from_response": {
-    "mccabe": 13,
-    "span": 23
-  },
-  "speech_transport.py::synthesize_google": {
-    "mccabe": 16,
-    "span": 54
-  },
-  "sprint_files.py::_read_repo": {
-    "mccabe": 11,
-    "span": 29
-  },
-  "sprint_files.py::health": {
-    "mccabe": 31,
-    "span": 71
-  },
-  "sprint_standup_inputs.py::extract": {
-    "mccabe": 18,
-    "span": 89
-  },
-  "sprint_sync.py::main": {
-    "mccabe": 94,
-    "span": 258
-  },
-  "sprint_sync.py::prune_dead_entries": {
-    "mccabe": 18,
-    "span": 40
-  },
-  "sprint_sync.py::sync_queue": {
-    "mccabe": 21,
-    "span": 70
-  },
-  "standup_inputs.py::_load_tasks": {
-    "mccabe": 13,
-    "span": 28
-  },
-  "standup_inputs.py::_read_accomplishments": {
-    "mccabe": 14,
-    "span": 22
-  },
-  "standup_inputs.py::map_accomplishments_to_ids": {
-    "mccabe": 14,
-    "span": 42
-  },
-  "standup_sync.py::_parse_updates_format": {
-    "mccabe": 10,
-    "span": 54
-  },
-  "sync/adapters/gcal_auth.py::_credentials_unlocked": {
-    "mccabe": 17,
-    "span": 77
-  },
-  "sync/adapters/google_calendar.py::GoogleCalendarAdapter._credentials_unlocked": {
-    "mccabe": 14,
-    "span": 42
-  },
-  "sync/adapters/google_calendar.py::GoogleCalendarAdapter._entry_to_org_lines": {
-    "mccabe": 16,
-    "span": 55
-  },
-  "sync/adapters/google_calendar.py::GoogleCalendarAdapter._read_events": {
-    "mccabe": 12,
-    "span": 26
-  },
-  "sync/calendar_admin.py::main": {
-    "mccabe": 7,
-    "span": 62
-  },
-  "system_indexer.py::index_dips": {
-    "mccabe": 9,
-    "span": 53
-  },
-  "system_indexer.py::parse_dip_file": {
-    "mccabe": 11,
-    "span": 55
-  },
-  "system_indexer.py::parse_learning_file": {
-    "mccabe": 15,
-    "span": 75
-  },
-  "tag_migrator.py::main": {
-    "mccabe": 25,
-    "span": 68
-  },
-  "tag_migrator.py::migrate_file": {
-    "mccabe": 18,
-    "span": 103
-  },
-  "tag_migrator.py::rebuild_frontmatter": {
-    "mccabe": 19,
-    "span": 34
-  },
-  "tag_utils.py::_merge_registry": {
-    "mccabe": 21,
-    "span": 40
-  },
-  "tag_validator.py::TagValidator._load_registry": {
-    "mccabe": 16,
-    "span": 49
-  },
-  "tag_validator.py::TagValidator.fix_variants": {
-    "mccabe": 15,
-    "span": 29
-  },
-  "tag_validator.py::TagValidator.generate_report": {
-    "mccabe": 20,
-    "span": 83
-  },
-  "tag_validator.py::TagValidator.get_tag_stats": {
-    "mccabe": 13,
-    "span": 33
-  },
-  "tag_validator.py::TagValidator.validate_notes": {
-    "mccabe": 18,
-    "span": 42
-  },
-  "tag_validator.py::TagValidator.validate_org_files": {
-    "mccabe": 20,
-    "span": 50
-  },
-  "tag_validator.py::main": {
-    "mccabe": 16,
-    "span": 52
-  },
-  "task_audit.py::load_tasks": {
-    "mccabe": 15,
-    "span": 44
-  },
-  "task_audit.py::main": {
-    "mccabe": 90,
-    "span": 194
-  },
-  "task_cleanup.py::apply_actions": {
-    "mccabe": 13,
-    "span": 42
-  },
-  "task_cleanup.py::main": {
-    "mccabe": 14,
-    "span": 39
-  },
-  "task_cleanup.py::plan_digests": {
-    "mccabe": 13,
-    "span": 20
-  },
-  "task_cleanup.py::plan_dup_ids": {
-    "mccabe": 17,
-    "span": 33
-  },
-  "task_cleanup.py::plan_zombies": {
-    "mccabe": 15,
-    "span": 26
-  },
-  "task_surface.py::main": {
-    "mccabe": 18,
-    "span": 44
-  },
-  "task_triage.py::report_clusters": {
-    "mccabe": 16,
-    "span": 36
-  },
-  "task_triage.py::report_coverage": {
-    "mccabe": 11,
-    "span": 24
-  },
-  "task_triage.py::write_doc": {
-    "mccabe": 29,
-    "span": 66
   },
   "taskledger.py::commit_own": {
     "mccabe": 13,
@@ -1887,30 +899,6 @@
     "mccabe": 13,
     "span": 25
   },
-  "tg_format.py::deliver": {
-    "mccabe": 12,
-    "span": 40
-  },
-  "tg_format.py::main": {
-    "mccabe": 16,
-    "span": 34
-  },
-  "today_registry.py::_parse": {
-    "mccabe": 12,
-    "span": 27
-  },
-  "today_registry.py::agent_exists": {
-    "mccabe": 12,
-    "span": 18
-  },
-  "today_registry.py::plan": {
-    "mccabe": 17,
-    "span": 36
-  },
-  "today_registry.py::validate": {
-    "mccabe": 44,
-    "span": 123
-  },
   "tool_containment.py::_commands": {
     "mccabe": 13,
     "span": 24
@@ -1986,201 +974,5 @@
   "tool_policy.py::standing_grant_covers": {
     "mccabe": 17,
     "span": 18
-  },
-  "transcript_user_turns.py::main": {
-    "mccabe": 12,
-    "span": 28
-  },
-  "transcript_user_turns.py::user_turns": {
-    "mccabe": 17,
-    "span": 31
-  },
-  "triage_utils.py::_append_task_body": {
-    "mccabe": 18,
-    "span": 55
-  },
-  "triage_utils.py::_set_task_properties": {
-    "mccabe": 11,
-    "span": 34
-  },
-  "triage_utils.py::create_triage_task": {
-    "mccabe": 16,
-    "span": 83
-  },
-  "update_company_research.py::update_company_file": {
-    "mccabe": 11,
-    "span": 96
-  },
-  "validate_org_dates.py::check_text": {
-    "mccabe": 11,
-    "span": 52
-  },
-  "validate_org_dates.py::main": {
-    "mccabe": 15,
-    "span": 50
-  },
-  "venture_coverage.py::_tasks": {
-    "mccabe": 20,
-    "span": 36
-  },
-  "venture_coverage.py::main": {
-    "mccabe": 23,
-    "span": 64
-  },
-  "weekly_plan_fragment.py::_render": {
-    "mccabe": 12,
-    "span": 30
-  },
-  "wikilink_repair.py::SpaceIndex.__init__": {
-    "mccabe": 13,
-    "span": 33
-  },
-  "wikilink_repair.py::SpaceIndex.classify": {
-    "mccabe": 23,
-    "span": 37
-  },
-  "wikilink_repair.py::main": {
-    "mccabe": 22,
-    "span": 33
-  },
-  "wikilink_repair.py::process_space": {
-    "mccabe": 19,
-    "span": 32
-  },
-  "wrap_up_mechanics.py::cmd_audit": {
-    "mccabe": 50,
-    "span": 133
-  },
-  "wrap_up_mechanics.py::cmd_report": {
-    "mccabe": 11,
-    "span": 38
-  },
-  "wrap_up_mechanics.py::finalize_session_scope": {
-    "mccabe": 43,
-    "span": 199
-  },
-  "wrap_up_mechanics.py::headings_lost": {
-    "mccabe": 11,
-    "span": 21
-  },
-  "wrap_up_mechanics.py::journal_damage_in_worktree": {
-    "mccabe": 15,
-    "span": 48
-  },
-  "wrap_up_mechanics.py::journal_sections_lost": {
-    "mccabe": 13,
-    "span": 45
-  },
-  "wrap_up_mechanics.py::repo_status": {
-    "mccabe": 13,
-    "span": 22
-  },
-  "wrap_up_mechanics.py::scan_processes": {
-    "mccabe": 21,
-    "span": 59
-  },
-  "wrap_up_mechanics.py::session_scope_rows": {
-    "mccabe": 30,
-    "span": 48
-  },
-  "wrap_up_mechanics.py::worktree_rows": {
-    "mccabe": 20,
-    "span": 34
-  },
-  "wrap_up_report.py::_all_pushed": {
-    "mccabe": 14,
-    "span": 11
-  },
-  "wrap_up_report.py::_journals": {
-    "mccabe": 13,
-    "span": 14
-  },
-  "wrap_up_report.py::_token_table": {
-    "mccabe": 11,
-    "span": 27
-  },
-  "wrap_up_report.py::phase_problems": {
-    "mccabe": 12,
-    "span": 26
-  },
-  "wrap_up_report.py::render": {
-    "mccabe": 57,
-    "span": 159
-  },
-  "wrap_up_report.py::validate": {
-    "mccabe": 13,
-    "span": 11
-  },
-  "youtube_transcript.py::fetch_metadata": {
-    "mccabe": 9,
-    "span": 62
-  },
-  "youtube_transcript.py::fetch_transcript": {
-    "mccabe": 13,
-    "span": 80
-  },
-  "youtube_transcript.py::parse_youtube_url": {
-    "mccabe": 14,
-    "span": 58
-  },
-  "youtube_transcript.py::process_url": {
-    "mccabe": 8,
-    "span": 86
-  },
-  "zettel_db.py::_discover_spaces": {
-    "mccabe": 14,
-    "span": 48
-  },
-  "zettel_db.py::detect_author": {
-    "mccabe": 22,
-    "span": 48
-  },
-  "zettel_db.py::detect_file_type": {
-    "mccabe": 24,
-    "span": 65
-  },
-  "zettel_db.py::get_stats": {
-    "mccabe": 11,
-    "span": 72
-  },
-  "zettel_db.py::init_database": {
-    "mccabe": 4,
-    "span": 521
-  },
-  "zettel_db.py::sync_to_root": {
-    "mccabe": 6,
-    "span": 61
-  },
-  "zettel_processor.py::create_stub": {
-    "mccabe": 9,
-    "span": 66
-  },
-  "zettel_processor.py::extract_references": {
-    "mccabe": 11,
-    "span": 47
-  },
-  "zettel_processor.py::full_process": {
-    "mccabe": 9,
-    "span": 51
-  },
-  "zettel_processor.py::inject_backlinks": {
-    "mccabe": 17,
-    "span": 68
-  },
-  "zettel_processor.py::normalize_tag": {
-    "mccabe": 13,
-    "span": 41
-  },
-  "zettel_processor.py::process_file": {
-    "mccabe": 11,
-    "span": 65
-  },
-  "zettel_processor.py::save_to_database": {
-    "mccabe": 5,
-    "span": 77
-  },
-  "zettel_processor.py::scan_space": {
-    "mccabe": 11,
-    "span": 34
   }
 }
