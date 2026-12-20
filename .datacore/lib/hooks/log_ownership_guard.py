@@ -62,6 +62,12 @@ ACTOR_LOG = re.compile(
 # the importer needs a per-machine log — genesis-<machine>.jsonl — not an
 # exemption here.
 SHARED_ROLE_LOGS = {"genesis"}
+# Per-machine tool logs (`ledger/jobcheck@<machine>.jsonl`, `log/jobcheck@<machine>/...`)
+# are owned by the machine named after `@` (disjoint per host, never cross-host).
+MACHINE_SCOPED_TOOLS = {"jobcheck"}
+_HOST_LOG = re.compile(
+    r"^(?:.*/)?(?:ledger|log)/([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)(?:\.jsonl|/[^/]+\.jsonl)$"
+)
 
 
 _RUN_SUFFIX = re.compile(r"-run-\d{4}-\d{2}-\d{2}$")
@@ -234,6 +240,17 @@ def members(root: Path) -> list[str]:
     return out
 
 
+def _machine_tool_owned(path: str, who: str, mine: list[str]) -> bool:
+    if who not in MACHINE_SCOPED_TOOLS:
+        return False
+    hm = _HOST_LOG.match(path)
+    if not hm:
+        return False
+    host = hm.group(2).lower()
+    owners = {host, *_registry_actors(_data_root(), host)}
+    return bool(owners & set(mine))
+
+
 def _foreign_owners(rng: str, files: list[str], mine: list[str]) -> set[str]:
     foreign: set[str] = set()
     for f in files:
@@ -242,7 +259,9 @@ def _foreign_owners(rng: str, files: list[str], mine: list[str]) -> set[str]:
             continue
         owner = next((g for g in m.groups() if g), "")
         who = base_writer(owner)
-        if who not in mine and who not in SHARED_ROLE_LOGS and not never_leaves(rng, f):
+        if (who not in mine and who not in SHARED_ROLE_LOGS
+                and not _machine_tool_owned(f, who, mine)
+                and not never_leaves(rng, f)):
             foreign.add(f)
     return foreign
 
