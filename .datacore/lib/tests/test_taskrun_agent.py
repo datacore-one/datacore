@@ -229,6 +229,8 @@ def test_space_relative_surface_resolves_inside_task_space_and_appears_in_prompt
     os.symlink(space / "ledger", space / "4-archive" / "to-ledger")
 
     task = {**TASK, "space": str(space), "properties": {"SURFACE": "4-archive/drill/2026-12-20/"}}
+    # Even if a stray workdir/4-archive/drill/2026-12-20/ exists, the task's space wins.
+    (tmp_path / "4-archive" / "drill" / "2026-12-20").mkdir(parents=True)
     assert T.landing(task, str(tmp_path), "8-firm/0-inbox") == "8-firm/4-archive/drill/2026-12-20"
     for bad in ("no-such-top/sub/", "escape/sub/", "4-archive/to-ledger/", "ledger/sub/", "../outside/"):
         assert T.landing({**task, "properties": {"SURFACE": bad}}, str(tmp_path), "8-firm/0-inbox") == "8-firm/0-inbox", bad

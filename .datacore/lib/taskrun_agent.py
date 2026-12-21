@@ -34,9 +34,6 @@ def landing(task, workdir, inbox):
         p = Path(word)
         if not _safe_rel(p):
             continue
-        cand = Path(workdir) / p
-        if cand.is_dir() and cand.resolve().is_relative_to(root):
-            return str(p)
         if sroot is not None:
             scand = sroot / p
             resolved = scand.resolve()
@@ -44,6 +41,9 @@ def landing(task, workdir, inbox):
                     and _safe_rel(resolved.relative_to(sroot))
                     and (scand.is_dir() or (sroot / p.parts[0]).is_dir())):
                 return str(resolved.relative_to(root))
+        cand = Path(workdir) / p
+        if cand.is_dir() and cand.resolve().is_relative_to(root):
+            return str(p)
     return inbox
 
 
