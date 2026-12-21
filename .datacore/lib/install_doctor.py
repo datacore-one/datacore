@@ -9,7 +9,7 @@ dependency check can see.
                   the guide's placeholder (`your-name`)
     principals    the registry that binds writers to principals
     space labels  every space says what it is (.datacore/config.yaml space.type)
-    ledger        every space carries an event log (.datacore/events)
+    ledger        every space carries an event log (ledger/ or .datacore/events)
     inbox         the personal inbox the GTD tools write to
     jobs          the job manifest names only machines this install declares
 
@@ -165,10 +165,13 @@ def check_ledger(root: Path) -> dict:
     spaces = _spaces(root)
     if not spaces:
         return _item("ledger", False, "no space: not even 0-personal exists, so there is no event log",
-                     "mkdir -p 0-personal/org 0-personal/.datacore/events")
-    missing = [s for s in spaces if not (s / ".datacore" / "events").is_dir()]
+                     "mkdir -p 0-personal/org 0-personal/ledger")
+    missing = [
+        s for s in spaces
+        if not (s / "ledger").is_dir() and not (s / ".datacore" / "events").is_dir()
+    ]
     if missing:
-        rel = " ".join(f"{s.name}/.datacore/events" for s in missing)
+        rel = " ".join(f"{s.name}/ledger" for s in missing)
         return _item("ledger", False,
                      f"no event log in {', '.join(s.name for s in missing)}: tasks there never reach the history",
                      f"mkdir -p {rel}")
@@ -183,23 +186,36 @@ def check_inbox(root: Path) -> dict:
                  "mkdir -p 0-personal/org && cp .datacore/templates/org/inbox.org.example 0-personal/org/inbox.org")
 
 
-def _manifest_machines_and_servers(root: Path, manifest: Path) -> tuple[list[dict], list[str], set[str]]:
+def _load_manifest_doc(manifest: Path, infra: Path) -> dict:
     import yaml
     if str(LIB) not in sys.path:
         sys.path.insert(0, str(LIB))
-    from jobs.manifest import effective_doc
-    jobs = (effective_doc(manifest) or {}).get("jobs") or []
-    machines = sorted({str(j["machine"]) for j in jobs if isinstance(j, dict) and j.get("machine")})
+    from jobs.manifest import LOCAL_NAME, effective_doc, lists_roster_machines, overlay
+    if manifest.name != LOCAL_NAME:
+        return effective_doc(manifest) or {}
+    local_doc = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+    tracked = manifest.with_name("manifest.yaml")
+    if tracked.is_file() and lists_roster_machines(tracked, infra):
+        return overlay(yaml.safe_load(tracked.read_text(encoding="utf-8")) or {}, local_doc)
+    return local_doc
+
+
+def _manifest_machines_and_servers(root: Path, manifest: Path) -> tuple[list[dict], list[str], set[str]]:
+    import yaml
     infra = _infra(root)
+    jobs = (_load_manifest_doc(manifest, infra) or {}).get("jobs") or []
+    machines = sorted({str(j["machine"]) for j in jobs if isinstance(j, dict) and j.get("machine")})
     servers: set[str] = set()
     if infra.is_file():
-        doc = yaml.safe_load(infra.read_text()) or {}
+        doc = yaml.safe_load(infra.read_text(encoding="utf-8")) or {}
         servers = set((doc.get("servers") or {}).keys())
     return jobs, machines, servers
 
 
 def check_jobs(root: Path) -> dict:
-    manifest = root / ".datacore" / "lib" / "jobs" / "manifest.yaml"
+    local = root / ".datacore" / "lib" / "jobs" / "manifest.local.yaml"
+    tracked = root / ".datacore" / "lib" / "jobs" / "manifest.yaml"
+    manifest = local if local.is_file() else tracked
     if not manifest.is_file():
         return _item("jobs", True, "no job manifest: nothing scheduled to verify")
     try:
@@ -214,7 +230,7 @@ def check_jobs(root: Path) -> dict:
                      f"{', '.join(foreign)} -- they can never run or be verified here",
                      "declare each machine under servers: in .datacore/registry/infrastructure.yaml "
                      "(cp .datacore/registry/infrastructure.yaml.example ...), or keep only this "
-                     "install's jobs in .datacore/lib/jobs/manifest.yaml")
+                     "install's jobs in .datacore/lib/jobs/manifest.local.yaml")
     return _item("jobs", True, f"{len(jobs)} job(s) on {len(machines)} declared machine(s)")
 
 

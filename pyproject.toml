@@ -48,6 +48,7 @@ py-modules = [
     "creds",
     "date_utils",
     "delegation",
+    "delegation_fleet_exercise",
     "delegation_guards",
     "delegation_requirements",
     "env_utils",
