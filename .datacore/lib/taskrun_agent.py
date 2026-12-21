@@ -15,26 +15,47 @@ from taskrun import prop
 ROOT = Path.home() / "Data"
 
 
+def _safe_rel(path: Path) -> bool:
+    return bool(path.parts) and not path.is_absolute() and not any(
+        x in ("..", "ledger", "log") or x.startswith(".") for x in path.parts
+    )
+
+
 def landing(task, workdir, inbox):
-    """Where the work lands: the first folder the task's SURFACE names that exists inside the installation,
+    """Where the work lands: the first folder the task's SURFACE names that exists inside the installation
+    (either relative to workdir, or relative to the task's space under an existing top-level folder of that space),
     else the inbox (owner, 6 December: the task's own SURFACE wins). No hidden folder, no way out by a link."""
     root = Path(workdir).resolve()
+    space = Path(task["space"]) if task.get("space") else None
+    sroot = space.resolve() if space and space.is_dir() else None
+    if sroot is not None and not sroot.is_relative_to(root):
+        sroot = None
     for word in re.findall(r"[\w.\-/]+/", prop(task, "surface") or ""):
         p = Path(word)
-        if (not p.parts or p.is_absolute() or any(x in ("..", "ledger", "log") or x.startswith(".") for x in p.parts)
-                or not (Path(workdir) / p).is_dir()):
+        if not _safe_rel(p):
             continue
-        if (Path(workdir) / p).resolve().is_relative_to(root):
+        cand = Path(workdir) / p
+        if cand.is_dir() and cand.resolve().is_relative_to(root):
             return str(p)
+        if sroot is not None:
+            scand = sroot / p
+            resolved = scand.resolve()
+            if (resolved.is_relative_to(sroot)
+                    and _safe_rel(resolved.relative_to(sroot))
+                    and (scand.is_dir() or (sroot / p.parts[0]).is_dir())):
+                return str(resolved.relative_to(root))
     return inbox
 
 
 def prompt_for(task, inbox, plan_only):
     p = lambda name: prop(task, name) or "(not given)"
+    space_line = ([f"Space: {task['space']} (resolve relative paths in this task inside this space)"]
+                  if task.get("space") else [])
     return "\n".join([
         f"You are the overnight agent. Do this one task now, completely, in one go: {task['title']}",
         "",
         f"Task id: {task['id']}",
+        *space_line,
         f"Done when: {p('done_when')}",
         f"Where the work lands (SURFACE): {p('surface')}",
         f"What you must not do (BOUNDARY): {p('boundary')}",
@@ -45,7 +66,8 @@ def prompt_for(task, inbox, plan_only):
         "",
         "Rules of the run:",
         f"- Write your output files into {inbox}/. In a reports folder name them YYYY-MM-DD-<topic>-report.md; "
-        f"elsewhere nightshift-{task['id'][:8]}-<what>.md. A person reviews them there.",
+        f"elsewhere nightshift-{task['id'][:8]}-<what>.md (unless the task names an exact file). "
+        "A person reviews them there.",
         "- You never commit, push, merge or switch branches in any repository, and you change no task.",
         "- Do not start subagents; this is a one-shot process.",
         "- Anything you could not trace or check, write 'not verified' next to it.",

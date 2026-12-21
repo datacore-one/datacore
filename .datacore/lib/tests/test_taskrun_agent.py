@@ -216,3 +216,33 @@ def test_the_agent_runs_under_the_commit_guard_and_the_runner_does_not(monkeypat
     with pytest.raises(RuntimeError):
         execute({"id": "t1", "title": "x", "space": "."}, False, 1)
     assert seen == ["1"] and "NIGHTSHIFT_RUN" not in os.environ
+
+
+def test_space_relative_surface_resolves_inside_task_space_and_appears_in_prompt(tmp_path):
+    """Shared-space tasks (e.g. 8-firm / 3-firm) use space-relative SURFACE paths like 4-archive/drill/2026-12-20/."""
+    import os
+    space = tmp_path / "8-firm"
+    (space / "0-inbox").mkdir(parents=True)
+    (space / "4-archive").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    os.symlink(tmp_path / "outside", space / "escape")
+    os.symlink(space / "ledger", space / "4-archive" / "to-ledger")
+
+    task = {**TASK, "space": str(space), "properties": {"SURFACE": "4-archive/drill/2026-12-20/"}}
+    assert T.landing(task, str(tmp_path), "8-firm/0-inbox") == "8-firm/4-archive/drill/2026-12-20"
+    for bad in ("no-such-top/sub/", "escape/sub/", "4-archive/to-ledger/", "ledger/sub/", "../outside/"):
+        assert T.landing({**task, "properties": {"SURFACE": bad}}, str(tmp_path), "8-firm/0-inbox") == "8-firm/0-inbox", bad
+
+    class Writes(Fake):
+        def run(self, prompt, **kw):
+            out = space / "4-archive" / "drill" / "2026-12-20" / "out.txt"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("tok")
+            return super().run(prompt, **kw)
+
+    fake = Writes(text="done")
+    outcome, _ = T.live(fake, workdir=str(tmp_path), inbox=None, spent=[].append)(task, False, 60)
+    assert outcome == "finished"
+    prompt = fake.calls[0][0]
+    assert f"Space: {space}" in prompt
+    assert "8-firm/4-archive/drill/2026-12-20/" in prompt
