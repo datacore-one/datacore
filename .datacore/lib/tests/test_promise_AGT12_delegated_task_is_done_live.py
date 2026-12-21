@@ -85,6 +85,7 @@ def test_published_weekly_delegations_finish_within_a_day_of_eligibility(tmp_pat
             if t.get('state')=='CANCELLED':
                 canceller=cancelled_by.get(tid)
                 if canceller and (actor_identity.principal_of(L.actor(canceller))[1] or {}).get('kind')=='human': continue
+            if t.get('state')=='WAITING' and not t.get('approved_by') and str(t.get('waiting_for') or '').startswith('approval'): continue
             if (actor_identity.principal_of(L.actor(t['assignee']))[1] or {}).get('kind')=='human': continue
             created=datetime.fromisoformat(t['created']).timestamp()
             if now-created>7*86400: continue
