@@ -64,14 +64,8 @@ defaults:
       - hyperliquid
 
   vital:
-    # Health dashboard is the local cross-source view (Oura + Withings +
-    # Apple Health merged). The user said "vitals should open the
-    # health dashboard, not Oura" — Oura is one source; the dashboard
-    # is the briefing surface. Single-source wearable web UIs are
-    # alternatives for when you want to drill into raw data.
-    primary: health-dashboard
+    primary: oura-web
     alternatives:
-      - oura-web
       - apple-health
       - withings-web
 
