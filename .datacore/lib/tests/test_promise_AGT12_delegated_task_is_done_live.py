@@ -74,10 +74,18 @@ def test_published_weekly_delegations_finish_within_a_day_of_eligibility(tmp_pat
         assert cloned.returncode==0, f'{role} published history not verified (clone exit {cloned.returncode})'
         tasks,errors=L.state_of(copy)
         assert not errors and not L.check(copy), f'{role} published history has unreadable records'
+        events,_=L.load(copy)
+        cancelled_by={}
+        for ev in L.order(events):
+            if ev.get('type') in {'create','set'} and 'state' in (ev.get('data') or {}):
+                if ev['data']['state']=='CANCELLED': cancelled_by[ev['task']]=ev.get('writer')
+                else: cancelled_by.pop(ev['task'],None)
         for tid,t in tasks.items():
             if L.actor(t.get('created_by'))!=chief or not t.get('assignee') or t['assignee']==chief: continue
-            if t.get('state')=='CANCELLED': continue
-            if (actor_identity.principal_of(t['assignee'])[1] or {}).get('kind')=='human': continue
+            if t.get('state')=='CANCELLED':
+                canceller=cancelled_by.get(tid)
+                if canceller and (actor_identity.principal_of(L.actor(canceller))[1] or {}).get('kind')=='human': continue
+            if (actor_identity.principal_of(L.actor(t['assignee']))[1] or {}).get('kind')=='human': continue
             created=datetime.fromisoformat(t['created']).timestamp()
             if now-created>7*86400: continue
             scheduled_at=datetime.fromisoformat(t['scheduled']) if t.get('scheduled') else None
