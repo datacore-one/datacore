@@ -151,16 +151,6 @@ handlers:
     exec: "open https://app.hyperliquid.xyz/trade"
     detect: ""
 
-  health-dashboard:
-    name: Health dashboard
-    # Local Flask dashboard from the health module — merged Oura +
-    # Withings + Apple Health view. Same port as the trading dashboard
-    # in this user's setup; if the user runs both, they alternate per
-    # session (whichever started first wins port :5050). Path is /v3
-    # so we hit the canonical dashboard route, not the legacy /simple.
-    exec: "open http://localhost:5050/v3"
-    detect: "test -f ~/Data/.datacore/modules/health/lib/dashboard/app.py"
-
   oura-web:
     name: Oura
     exec: "open https://cloud.ouraring.com/"

@@ -839,48 +839,6 @@ module_commands:
     module: crm
     hook_for: research
     status: hook
-  health-today-hook:
-    name: Health Today Hook
-    description: Hook for /today - health reminders and metrics
-    version: 1.0.0
-    source: .datacore/modules/health/commands/today-hook.md
-    module: health
-    hook_for: today
-    status: hook
-  health-tomorrow-hook:
-    name: Health Tomorrow Hook
-    description: Hook for /tomorrow - health preparation
-    version: 1.0.0
-    source: .datacore/modules/health/commands/tomorrow-hook.md
-    module: health
-    hook_for: tomorrow
-    status: hook
-  coach:
-    name: REBT Daily Coaching
-    description: REBT-based coaching for emotional resilience - ABC analysis, disputation, imagery
-    version: 1.0.0
-    source: .datacore/modules/health/commands/coach.md
-    module: health
-    invokes:
-    - agent: coach
-      when: always
-    reads:
-      required: []
-      contextual:
-      - 0-personal/journal/*.md
-      - 0-personal/1-active/coach/sessions/*.md
-    writes:
-    - 0-personal/journal/{date}.md
-    - 0-personal/1-active/coach/sessions/*.md
-    references:
-      dips: []
-      specs: []
-    related:
-    - today
-    - tomorrow
-    - wrap-up
-    status: demoted
-    trigger: I'm stressed|coach me|ABC analysis
   create-presentation:
     name: Create Presentation
     description: Generate presentation using Gamma.app
@@ -1532,13 +1490,6 @@ module_commands:
     status: active
     source: .datacore/modules/github/commands/triage-github.md
     module: github
-  health:
-    name: health
-    description: Start your daily health journey - an ethereal, conversational entry point that surfaces relevant insights and widgets based on your questions.
-    version: 0.1.0
-    status: active
-    source: .datacore/modules/health/commands/health.md
-    module: health
   lens-disclosure:
     name: lens-disclosure
     description: lens-disclosure command
@@ -1831,30 +1782,6 @@ module_commands:
     status: active
     source: .datacore/modules/gstack/skills/sprint/SKILL.md
     module: gstack
-    type: skill
-  health-data-interpretation:
-    name: health-data-interpretation
-    description: Interpret health biometrics — Oura scores, HRV, lab results, body composition. Use personal baselines and population context.
-    version: 0.1.0
-    status: active
-    source: .datacore/modules/health/skills/health-data-interpretation/SKILL.md
-    module: health
-    type: skill
-  privacy-aware-health-analysis:
-    name: privacy-aware-health-analysis
-    description: Handle health data with privacy controls — consent gates, redaction, local routing. Use targeted MCP tools instead of context dumps.
-    version: 0.1.0
-    status: active
-    source: .datacore/modules/health/skills/privacy-aware-health-analysis/SKILL.md
-    module: health
-    type: skill
-  symptom-triage:
-    name: symptom-triage
-    description: Assess reported symptoms for urgency, consider biometric context, recommend next steps. Not a diagnosis tool.
-    version: 0.1.0
-    status: active
-    source: .datacore/modules/health/skills/symptom-triage/SKILL.md
-    module: health
     type: skill
   image-generation-create-image:
     name: create-image
