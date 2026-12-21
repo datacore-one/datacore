@@ -20,17 +20,42 @@ MODULES_DIR = CORE_LIB.parent / "modules"
 
 
 @contextmanager
-def _scoped_path(directory: Path) -> Iterator[None]:
+def _scoped_path(directory: Path, *, prepend: bool = False) -> Iterator[None]:
     """Expose `directory` on `sys.path` only for the duration of an import."""
     entry = str(directory)
-    added = entry not in sys.path
-    if added:
+    inserted_front = False
+    appended = False
+    if prepend:
+        if not sys.path or sys.path[0] != entry:
+            sys.path.insert(0, entry)
+            inserted_front = True
+    elif entry not in sys.path:
         sys.path.append(entry)
+        appended = True
     try:
         yield
     finally:
-        if added and entry in sys.path:
+        if inserted_front:
+            if sys.path and sys.path[0] == entry:
+                sys.path.pop(0)
+            elif entry in sys.path:
+                sys.path.remove(entry)
+        elif appended and entry in sys.path:
             sys.path.remove(entry)
+
+
+def _is_empty_namespace(mod: ModuleType) -> bool:
+    """True for a PEP 420 namespace package (e.g. a leftover __pycache__-only dir)."""
+    return getattr(mod, "__file__", None) is None and getattr(mod, "__path__", None) is not None
+
+
+def _evict_empty_namespaces(module_name: str) -> None:
+    parts = module_name.split(".")
+    for i in range(len(parts), 0, -1):
+        prefix = ".".join(parts[:i])
+        cached = sys.modules.get(prefix)
+        if cached is not None and _is_empty_namespace(cached):
+            sys.modules.pop(prefix, None)
 
 
 def module_lib_dir(owner_module: str, *, root: Path | None = None) -> Path | None:
@@ -47,17 +72,22 @@ def load_optional_module(
     root: Path | None = None,
 ) -> ModuleType | None:
     """Import an optional helper via installed packages first, then module checkout."""
+    mod: ModuleType | None = None
     try:
-        return importlib.import_module(module_name)
+        mod = importlib.import_module(module_name)
     except ImportError:
-        pass
+        mod = None
+    if mod is not None and (not owner_module or not _is_empty_namespace(mod)):
+        return mod
     if not owner_module:
         return None
     lib_dir = module_lib_dir(owner_module, root=root)
     if lib_dir is None:
-        return None
-    with _scoped_path(lib_dir):
+        return mod
+    _evict_empty_namespaces(module_name)
+    with _scoped_path(lib_dir, prepend=True):
         try:
-            return importlib.import_module(module_name)
+            loaded = importlib.import_module(module_name)
+            return loaded if not _is_empty_namespace(loaded) else mod
         except ImportError:
-            return None
+            return mod
