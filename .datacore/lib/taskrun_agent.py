@@ -21,29 +21,40 @@ def _safe_rel(path: Path) -> bool:
     )
 
 
+def _space_root(task, root: Path) -> Path | None:
+    space = Path(task["space"]) if task.get("space") else None
+    sroot = space.resolve() if space and space.is_dir() else None
+    return sroot if (sroot is not None and sroot.is_relative_to(root)) else None
+
+
+def _match_surface_dir(p: Path, root: Path, workdir: Path, sroot: Path | None) -> str | None:
+    if sroot is not None:
+        scand = sroot / p
+        resolved = scand.resolve()
+        if (resolved.is_relative_to(sroot)
+                and _safe_rel(resolved.relative_to(sroot))
+                and (scand.is_dir() or (sroot / p.parts[0]).is_dir())):
+            return str(resolved.relative_to(root))
+    cand = workdir / p
+    if cand.is_dir() and cand.resolve().is_relative_to(root):
+        return str(p)
+    return None
+
+
 def landing(task, workdir, inbox):
     """Where the work lands: the first folder the task's SURFACE names that exists inside the installation
     (either relative to workdir, or relative to the task's space under an existing top-level folder of that space),
     else the inbox (owner, 6 December: the task's own SURFACE wins). No hidden folder, no way out by a link."""
-    root = Path(workdir).resolve()
-    space = Path(task["space"]) if task.get("space") else None
-    sroot = space.resolve() if space and space.is_dir() else None
-    if sroot is not None and not sroot.is_relative_to(root):
-        sroot = None
+    wd = Path(workdir)
+    root = wd.resolve()
+    sroot = _space_root(task, root)
     for word in re.findall(r"[\w.\-/]+/", prop(task, "surface") or ""):
         p = Path(word)
         if not _safe_rel(p):
             continue
-        if sroot is not None:
-            scand = sroot / p
-            resolved = scand.resolve()
-            if (resolved.is_relative_to(sroot)
-                    and _safe_rel(resolved.relative_to(sroot))
-                    and (scand.is_dir() or (sroot / p.parts[0]).is_dir())):
-                return str(resolved.relative_to(root))
-        cand = Path(workdir) / p
-        if cand.is_dir() and cand.resolve().is_relative_to(root):
-            return str(p)
+        hit = _match_surface_dir(p, root, wd, sroot)
+        if hit is not None:
+            return hit
     return inbox
 
 

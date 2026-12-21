@@ -19,29 +19,28 @@ CORE_LIB = Path(__file__).resolve().parent.parent
 MODULES_DIR = CORE_LIB.parent / "modules"
 
 
+def _remove_path_entry(entry: str, *, front: bool) -> None:
+    if front and sys.path and sys.path[0] == entry:
+        sys.path.pop(0)
+    elif entry in sys.path:
+        sys.path.remove(entry)
+
+
 @contextmanager
 def _scoped_path(directory: Path, *, prepend: bool = False) -> Iterator[None]:
     """Expose `directory` on `sys.path` only for the duration of an import."""
     entry = str(directory)
-    inserted_front = False
-    appended = False
-    if prepend:
-        if not sys.path or sys.path[0] != entry:
-            sys.path.insert(0, entry)
-            inserted_front = True
-    elif entry not in sys.path:
+    inserted_front = prepend and (not sys.path or sys.path[0] != entry)
+    appended = (not prepend) and entry not in sys.path
+    if inserted_front:
+        sys.path.insert(0, entry)
+    elif appended:
         sys.path.append(entry)
-        appended = True
     try:
         yield
     finally:
-        if inserted_front:
-            if sys.path and sys.path[0] == entry:
-                sys.path.pop(0)
-            elif entry in sys.path:
-                sys.path.remove(entry)
-        elif appended and entry in sys.path:
-            sys.path.remove(entry)
+        if inserted_front or appended:
+            _remove_path_entry(entry, front=inserted_front)
 
 
 def _is_empty_namespace(mod: ModuleType) -> bool:

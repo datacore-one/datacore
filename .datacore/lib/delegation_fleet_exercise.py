@@ -107,8 +107,25 @@ def _task_spec(frm: str, to: str, day: str) -> tuple[str, str, str, str]:
     return out, tok, title, check
 
 
-def _delegation_allowed(frm: str, to: str) -> tuple[bool, str]:
+def _is_human(principal: str) -> bool:
     import actor_identity
+    return (actor_identity.principal_of(principal)[1] or {}).get("kind") == "human"
+
+
+def _check_principal_limits(sender: str, receiver: str, limits: dict | None) -> tuple[bool, str]:
+    if limits is None:
+        if _is_human(sender):
+            return True, ""
+        return False, f"{sender} is not declared in approvals_policy.principals"
+    allowed = limits.get("may_delegate_to")
+    if allowed is None:
+        return False, f"{sender} has no may_delegate_to rule in approvals_policy"
+    if receiver not in {_principal(x) for x in allowed}:
+        return False, f"{sender} is not allowed to delegate to {receiver} under approvals_policy"
+    return True, ""
+
+
+def _delegation_allowed(frm: str, to: str) -> tuple[bool, str]:
     import approvals_policy
 
     sender, receiver = _principal(frm), _principal(to)
@@ -116,23 +133,10 @@ def _delegation_allowed(frm: str, to: str) -> tuple[bool, str]:
         return False, "sender and receiver must be non-empty principals"
     if sender == receiver:
         return False, f"self-delegation ({sender} -> {receiver}) is forbidden"
-    policy = approvals_policy.load_policy()
-    principals = policy.principals or {}
+    principals = approvals_policy.load_policy().principals or {}
     if not principals:
         return False, "approvals_policy declares no principals"
-    limits = principals.get(sender)
-    if limits is None:
-        is_human = (actor_identity.principal_of(sender)[1] or {}).get("kind") == "human"
-        if is_human:
-            return True, ""
-        return False, f"{sender} is not declared in approvals_policy.principals"
-    allowed = limits.get("may_delegate_to")
-    if allowed is None:
-        return False, f"{sender} has no may_delegate_to rule in approvals_policy"
-    allowed_principals = {_principal(x) for x in allowed}
-    if receiver not in allowed_principals:
-        return False, f"{sender} is not allowed to delegate to {receiver} under approvals_policy"
-    return True, ""
+    return _check_principal_limits(sender, receiver, principals.get(sender))
 
 
 def _drill_tasks(space: Path, day: str) -> dict[str, dict]:
@@ -145,22 +149,26 @@ def _drill_tasks(space: Path, day: str) -> dict[str, dict]:
     }
 
 
-def _verified_round(task: dict, runs: list[dict], receiver: str) -> bool:
-    if task.get("state") not in {"REVIEW", "DONE"}:
-        return False
-    if _principal(task.get("worker")) != receiver:
-        return False
-    tid, check = task.get("id"), task.get("check")
-    if not check:
-        return False
+def _run_entry_matches(entry: dict, tid: str | None, check: str) -> bool:
+    return (
+        entry.get("task") == tid
+        and entry.get("outcome") == "review"
+        and entry.get("check") == check
+        and bool(entry.get("artifact_commit") or entry.get("commit"))
+    )
+
+
+def _receiver_entries(runs: list[dict], receiver: str):
     for r in runs:
-        if r.get("type") != "run" or _principal(r.get("writer")) != receiver:
-            continue
-        for entry in (r.get("data") or {}).get("tasks") or []:
-            if (entry.get("task") == tid and entry.get("outcome") == "review"
-                    and entry.get("check") == check and (entry.get("artifact_commit") or entry.get("commit"))):
-                return True
-    return False
+        if r.get("type") == "run" and _principal(r.get("writer")) == receiver:
+            yield from (r.get("data") or {}).get("tasks") or []
+
+
+def _verified_round(task: dict, runs: list[dict], receiver: str) -> bool:
+    tid, check = task.get("id"), task.get("check")
+    if task.get("state") not in {"REVIEW", "DONE"} or _principal(task.get("worker")) != receiver or not check:
+        return False
+    return any(_run_entry_matches(e, tid, check) for e in _receiver_entries(runs, receiver))
 
 
 def cmd_seed(args) -> int:
@@ -214,9 +222,35 @@ def cmd_seed(args) -> int:
     return 0
 
 
+def _validate_approver(actor: str, writer: str, cos: str | None) -> tuple[bool, str]:
+    import taskledger as L
+    if _is_human(actor):
+        return True, ""
+    if actor != cos:
+        return False, f"REFUSED {actor}: only a human approver or chief of staff may approve drill tasks"
+    if L.actor(writer) != cos:
+        return False, f"REFUSED {writer}: chief of staff approval must be written by {cos}@<host>"
+    return True, ""
+
+
+def _approve_task(led, tid: str, t: dict, *, is_human: bool, cos: str | None, all_tasks: bool, day: str) -> str | None:
+    if t.get("state") in TERMINAL:
+        return None
+    sender, receiver = _principal(t.get("created_by")), _principal(t.get("assignee"))
+    involves_cos = bool(cos and (sender == cos or receiver == cos))
+    if is_human:
+        if not all_tasks and not involves_cos:
+            return None
+        led.set(tid, assignee=t["assignee"])
+        return f"{sender}->{receiver}"
+    if involves_cos:
+        return None
+    led.set(tid, approved_by=f"{cos} (delegation drill {day})")
+    return f"{sender}->{receiver}"
+
+
 def cmd_approve(args) -> int:
     """Record independent approval on seeded drill tasks for `--day`."""
-    import actor_identity
     import roster
     import taskledger as L
 
@@ -227,29 +261,17 @@ def cmd_approve(args) -> int:
         print(f"REFUSED: {exc}")
         return 1
     cos = roster.by_role("chief of staff")
-    is_human = (actor_identity.principal_of(actor)[1] or {}).get("kind") == "human"
-    if not is_human and actor != cos:
-        print(f"REFUSED {actor}: only a human approver or chief of staff may approve drill tasks")
+    ok, msg = _validate_approver(actor, writer, cos)
+    if not ok:
+        print(msg)
         return 1
-    if not is_human and L.actor(writer) != cos:
-        print(f"REFUSED {writer}: chief of staff approval must be written by {cos}@<host>")
-        return 1
-
+    is_human = _is_human(actor)
     led = L.Ledger(space, writer)
-    approved = []
-    for tid, t in sorted(_drill_tasks(space, args.day).items()):
-        if t.get("state") in TERMINAL:
-            continue
-        sender, receiver = _principal(t.get("created_by")), _principal(t.get("assignee"))
-        involves_cos = bool(cos and (sender == cos or receiver == cos))
-        if is_human:
-            if not args.all and not involves_cos:
-                continue
-            led.set(tid, assignee=t["assignee"])
-            approved.append(f"{sender}->{receiver}")
-        elif not involves_cos:
-            led.set(tid, approved_by=f"{cos} (delegation drill {args.day})")
-            approved.append(f"{sender}->{receiver}")
+    approved = [
+        label
+        for tid, t in sorted(_drill_tasks(space, args.day).items())
+        if (label := _approve_task(led, tid, t, is_human=is_human, cos=cos, all_tasks=args.all, day=args.day))
+    ]
     print(f"approved {len(approved)} as {actor}: {', '.join(approved) or 'none'}")
     return 0
 
@@ -271,40 +293,43 @@ def cmd_seeded(args) -> int:
     return 0 if not missing else 1
 
 
+def _expected_keys(day: str) -> list[tuple[str, str]]:
+    return [
+        (_key(_principal(frm), _principal(to), day), _principal(to))
+        for frm, tos in sorted(RING.items())
+        for to in tos
+    ]
+
+
+def _status_row(pair_key: str, receiver: str, t: dict | None, runs: list[dict]) -> dict:
+    if t is None:
+        return {"id": None, "key": pair_key, "state": "UNSEEDED",
+                "assignee": receiver, "worker": "-", "verified": False}
+    return {"id": t.get("id"), "key": pair_key, "state": t.get("state"),
+            "assignee": receiver, "worker": _principal(t.get("worker")) or "-",
+            "verified": _verified_round(t, runs, receiver)}
+
+
+def _collect_status_rows(items: dict[str, dict], day: str, runs: list[dict]) -> list[dict]:
+    by_key = {str(t.get("key") or tid): t for tid, t in items.items()}
+    expected = _expected_keys(day)
+    seen = {k for k, _ in expected}
+    rows = [_status_row(k, recv, by_key.get(k), runs) for k, recv in expected]
+    for k, t in sorted(by_key.items()):
+        if k not in seen:
+            rows.append(_status_row(k, _principal(t.get("assignee")), t, runs))
+    return rows
+
+
 def cmd_status(args) -> int:
     import taskledger as L
 
     space = args.space.resolve()
     items = _drill_tasks(space, args.day)
-    expected_keys = [
-        (_key(_principal(frm), _principal(to), args.day), _principal(to))
-        for frm, tos in sorted(RING.items())
-        for to in tos
-    ]
-    if not items and not expected_keys:
+    rows = _collect_status_rows(items, args.day, list(L.log_entries(space)))
+    if not rows:
         print("nothing seeded for this day")
         return 1
-    by_key = {str(t.get("key") or tid): t for tid, t in items.items()}
-    runs = list(L.log_entries(space))
-    rows = []
-    seen: set[str] = set()
-    for pair_key, receiver in expected_keys:
-        seen.add(pair_key)
-        t = by_key.get(pair_key)
-        if t is None:
-            rows.append({"id": None, "key": pair_key, "state": "UNSEEDED",
-                         "assignee": receiver, "worker": "-", "verified": False})
-        else:
-            rows.append({"id": t.get("id"), "key": pair_key, "state": t.get("state"),
-                         "assignee": receiver, "worker": _principal(t.get("worker")) or "-",
-                         "verified": _verified_round(t, runs, receiver)})
-    for pair_key, t in sorted(by_key.items()):
-        if pair_key in seen:
-            continue
-        receiver = _principal(t.get("assignee"))
-        rows.append({"id": t.get("id"), "key": pair_key, "state": t.get("state"),
-                     "assignee": receiver, "worker": _principal(t.get("worker")) or "-",
-                     "verified": _verified_round(t, runs, receiver)})
     width = max(len(r["key"]) for r in rows)
     for r in rows:
         flag = "ok  " if r["verified"] else "... "
