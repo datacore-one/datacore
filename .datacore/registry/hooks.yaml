@@ -514,12 +514,6 @@ claude_code:
       scope: user
       installed_by: "hand-wired"
     - type: command
-      command: "python3 ~/Data/.datacore/modules/health/lib/hooks/medical_review_gate.py"
-      purpose: "Refuse a medical-record reply that has no Verification status block"
-      scope: user
-      installed_by: "hand-wired"
-      timeout: 20
-    - type: command
       command: "python3 ~/Data/.datacore/modules/provenance/lib/receipt_hook.py"
       purpose: "Provenance: queue an agent receipt for the turn (Stop)"
       scope: user

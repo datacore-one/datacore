@@ -48,5 +48,4 @@ hooks:
   - ventures-today-hook
   - meetings-today-hook
   - crm-today-hook
-  - health-today-hook
   - news-today-hook
