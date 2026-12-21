@@ -496,7 +496,7 @@ jobs:
     # Runs on the box because the box holds both sides: the private module is
     # checked out there and the running copies are in .datacore/lib.
     schedule: "cron 25 7 * * * on the box"
-    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/deploy-drift.log -- env PYTHONPATH=~/Data/.datacore/modules/chief-of-staff /usr/bin/python3 -m cos update-status ~/Data/.datacore/modules/chief-of-staff ~/Data/.datacore/lib"
+    cmd: "~/Data/.datacore/lib/atomic_out.sh ~/.datacore/state/deploy-drift.log -- env PYTHONPATH=\"$HOME/Data/.datacore/modules/chief-of-staff\" /usr/bin/python3 -m cos update-status ~/Data/.datacore/modules/chief-of-staff ~/Data/.datacore/lib"
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/state/deploy-drift.log"
