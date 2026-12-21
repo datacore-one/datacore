@@ -76,7 +76,7 @@ def test_published_weekly_delegations_finish_within_a_day_of_eligibility(tmp_pat
         assert not errors and not L.check(copy), f'{role} published history has unreadable records'
         events,_=L.load(copy)
         cancelled_by={}
-        for ev in L.order(events):
+        for ev in sorted(events,key=L.order):
             if ev.get('type') in {'create','set'} and 'state' in (ev.get('data') or {}):
                 if ev['data']['state']=='CANCELLED': cancelled_by[ev['task']]=ev.get('writer')
                 else: cancelled_by.pop(ev['task'],None)
