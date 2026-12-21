@@ -799,20 +799,6 @@ jobs:
         arg: 'restore-check ok'
         max_age_hours: 170   # weekly
 
-  - name: box-reconcile-timers
-    machine: box
-    schedule: "20 * * * *"
-    cmd: "~/Data/.datacore/modules/dev/lib/ops_reconcile_timers.sh"
-    on_fail: telegram
-    artifacts:
-      # reconcile.log is written only on drift ("a growing log IS the alert"),
-      # so its age says nothing about whether the job runs. The script stamps
-      # every run's exit code here.
-      - path: "~/.datacore/cos/reconcile.last-run"
-        check: regex
-        arg: 'rc=0'
-        max_age_hours: 2
-
   - name: box-token-health
     machine: box
     schedule: "50 6 * * *"
@@ -830,18 +816,6 @@ jobs:
     on_fail: telegram
     artifacts:
       - path: "~/.datacore/cos/lens.log"
-        check: no_crash
-        max_age_hours: 26
-
-  - name: box-setup-verify
-    machine: box
-    schedule: "10 7 * * *"
-    cmd: 'sudo -n ~/Data/.datacore/lib/cos-server-setup.sh --verify 2>&1 | sed "s/^/$(date +%F) /" >> ~/.datacore/cos/verify-daily.log'
-    on_fail: telegram
-    artifacts:
-      # Every line is prefixed with the date by the crontab's sed; the verdicts
-      # themselves are the reliability scoreboard's to read.
-      - path: "~/.datacore/cos/verify-daily.log"
         check: no_crash
         max_age_hours: 26
 
